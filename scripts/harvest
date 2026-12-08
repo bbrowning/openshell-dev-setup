@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Harvest git commits from a source sandbox (e.g. Tier 2) into a target sandbox
+# (e.g. Tier 1) via a streamed git bundle over SSH — zero host bind mounts,
+# zero temp files on macOS APFS.
+#
+# Usage:
+#   ./scripts/harvest <src-sandbox> <src-repo-path> <dst-sandbox> <dst-repo-path> [branch] [workspace]
+#
+# Example:
+#   ./scripts/harvest tier2-exp /sandbox/my-repo tier1-dev /sandbox/my-repo feature/fix
+
+set -euo pipefail
+
+if [[ $# -lt 4 ]]; then
+  echo "Usage: $0 <src-sandbox> <src-repo-path> <dst-sandbox> <dst-repo-path> [branch] [workspace]" >&2
+  exit 1
+fi
+
+SRC_SANDBOX="$1"
+SRC_REPO="$2"
+DST_SANDBOX="$3"
+DST_REPO="$4"
+BRANCH="${5:-HEAD}"
+WORKSPACE="${6:-default}"
+
+SRC_HOST="openshell-${SRC_SANDBOX}.${WORKSPACE}"
+DST_HOST="openshell-${DST_SANDBOX}.${WORKSPACE}"
+TARGET_REF="refs/heads/harvest/${SRC_SANDBOX}/$(echo "$BRANCH" | tr '/' '-')"
+
+echo "==> Streaming git bundle ($BRANCH) from ${SRC_SANDBOX}:${SRC_REPO} -> ${DST_SANDBOX}:${DST_REPO} (${TARGET_REF})..."
+
+ssh "$SRC_HOST" "git -C '$SRC_REPO' bundle create - '$BRANCH'" \
+  | ssh "$DST_HOST" "set -euo pipefail; TMP=\$(mktemp /tmp/harvest.XXXXXX.bundle); trap 'rm -f "\$TMP"' EXIT; cat > "\$TMP"; git -C '$DST_REPO' fetch "\$TMP" '${BRANCH}:${TARGET_REF}'"
+
+echo "==> Harvested into ${DST_SANDBOX}:${DST_REPO} at ref '${TARGET_REF}'."
+echo "    Inspect in ${DST_SANDBOX}: git -C '${DST_REPO}' log --stat '${TARGET_REF}'"

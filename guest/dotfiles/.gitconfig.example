@@ -1,0 +1,16 @@
+# Copy to ~/.gitconfig inside a sandbox and set your name/email.
+[user]
+    name = Your Name
+    email = you@example.com
+
+[init]
+    defaultBranch = main
+
+[pull]
+    rebase = true
+
+[fetch]
+    prune = true
+
+[core]
+    editor = vim

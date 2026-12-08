@@ -1,0 +1,22 @@
+# Repo-scoped GitHub HTTPS push (`git-receive-pack`) snippet.
+#
+# By default, OpenShell's shipped `github` provider allows GET/HEAD/OPTIONS and
+# `POST */git-upload-pack` (clone/fetch) while DENYING `git-receive-pack` (push).
+#
+# Follow `docs/tutorials/github-push-access.mdx` in your OpenShell docs to
+# confirm the exact rule structure for your version, then replace `<org>/<repo>`
+# and hot-reload with:
+#   openshell policy set <sandbox> --policy <merged-policy.yaml> --wait
+
+# Example intent (verify exact schema keys with `openshell` before applying):
+# network_policies:
+#   github_repository_push:
+#     endpoints:
+#       - host: github.com
+#         port: 443
+#         protocol: rest
+#         enforcement: enforce
+#         rules:
+#           - allow:
+#               method: POST
+#               path: /<org>/<repo>.git/git-receive-pack

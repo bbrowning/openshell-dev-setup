@@ -1,0 +1,37 @@
+# Reference list of common package-registry endpoints for `mise`, `uv`, `npm`,
+# `cargo`, and `go`.
+#
+# Because OpenShell's exact `network_policies` YAML schema can evolve between
+# releases, use this as a domain reference and verify exact keys against your
+# installed `openshell` docs (`docs/how-it-works/policies/network-rules.mdx`).
+#
+# Tip: You can attach these rules temporarily while running `mise install` or
+# `mise upgrade`, then tighten egress back down with `openshell policy set`.
+
+# mise & GitHub release downloads:
+#   - mise.jdx.dev:443
+#   - mise-versions.jdx.dev:443
+#   - github.com:443
+#   - api.github.com:443
+#   - objects.githubusercontent.com:443
+#   - release-assets.githubusercontent.com:443
+#
+# Python / uv / PyPI:
+#   - pypi.org:443
+#   - files.pythonhosted.org:443
+#   - astral.sh:443
+#
+# Node / npm:
+#   - nodejs.org:443
+#   - registry.npmjs.org:443
+#
+# Go:
+#   - go.dev:443
+#   - proxy.golang.org:443
+#   - sum.golang.org:443
+#
+# Rust / Cargo:
+#   - static.rust-lang.org:443
+#   - crates.io:443
+#   - index.crates.io:443
+#   - static.crates.io:443

@@ -1,0 +1,12 @@
+# Local overrides and sensitive configs
+*.local.toml
+*.local.yaml
+*.local.yml
+.env
+.env.*
+*.pem
+*.key
+supervisor-auth.json
+
+# macOS
+.DS_Store

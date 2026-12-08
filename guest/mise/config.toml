@@ -1,0 +1,13 @@
+# Fast-moving language runtimes and CLI tools managed inside writable /home/sandbox.
+# Update in place at any time without rebuilding the base OS image:
+#   mise upgrade
+
+[tools]
+node = "22"
+python = "3.13"
+uv = "latest"
+go = "latest"
+rust = "latest"
+gh = "latest"
+yq = "latest"
+ast-grep = "latest"

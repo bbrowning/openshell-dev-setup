@@ -1,0 +1,40 @@
+# Tier 1 (trusted daily development) policy template.
+#
+# Same immutable filesystem layout as policies/base.yaml, intended to be paired
+# with:
+#   1. Your self-hosted LLM provider
+#   2. GitHub PAT provider (with repo-scoped push rules hot-reloaded per repo)
+#   3. Dev package registry egress (mise, npm, PyPI, crates.io, Go proxy)
+#
+# Validate and apply network updates live with:
+#   openshell policy set <sandbox> --policy policies/tier1-dev.yaml --wait
+#
+# NOTE: Merge desired snippets from policies/network-snippets/ into
+# `network_policies` below and validate against your installed `openshell` schema.
+
+version: 1
+
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /bin
+    - /usr
+    - /lib
+    - /proc
+    - /dev/urandom
+    - /etc
+    - /var/log
+  read_write:
+    - /tmp
+    - /dev/null
+    - /home/sandbox
+    - /sandbox
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+
+network_policies: {}

@@ -1,0 +1,29 @@
+# Example OpenShell provider profile for a self-hosted LLM inference endpoint
+# using `Authorization: Bearer <token>` proxy injection.
+#
+# Copy to `llm-selfhosted.profile.local.yaml` (gitignored), update `host` and
+# `binaries` to match your environment, then lint and import:
+#
+#   openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
+#   openshell profile import -f providers/llm-selfhosted.profile.local.yaml
+#
+# IMPORTANT (`OPENAI_BASE_URL` binding rule):
+# The base URL configured in your coding agent MUST match `host` here.
+# If `OPENAI_BASE_URL` points to a different host, OpenShell treats it as
+# endpointless and will NOT inject the credential.
+
+name: llm-selfhosted
+endpoints:
+  - host: llm.internal.example
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    credentials:
+      - auth_style: bearer
+        header_name: Authorization
+        env_vars:
+          - CUSTOM_API_KEY
+    binaries:
+      - /usr/bin/curl
+      - /home/sandbox/.local/share/mise/shims/node
+      - /home/sandbox/.local/share/mise/shims/python

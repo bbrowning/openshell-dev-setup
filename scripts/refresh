@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Zero-host-disk VM-to-VM base-image migration for OpenShell MicroVMs.
+#
+# Creates a new sandbox from an updated base image alongside the old one,
+# streams /home/sandbox (excluding .cache) and optionally /sandbox directly
+# over SSH through Tier 0 RAM (nothing touches macOS APFS), and leaves the
+# old sandbox intact until you verify the new one.
+#
+# Usage:
+#   ./scripts/refresh <old-name> <new-name> [--from <image>] [--policy <path>] [--include-sandbox-dir] [--workspace <ws>]
+
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  echo "Usage: $0 <old-name> <new-name> [--from <image>] [--policy <path>] [--include-sandbox-dir] [--workspace <ws>]" >&2
+  exit 1
+fi
+
+OLD_NAME="$1"
+NEW_NAME="$2"
+shift 2
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+POLICY="policies/base.yaml"
+FROM_IMAGE=""
+INCLUDE_SANDBOX=0
+WORKSPACE="default"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --policy)
+      POLICY="$2"
+      shift 2
+      ;;
+    --from)
+      FROM_IMAGE="$2"
+      shift 2
+      ;;
+    --include-sandbox-dir)
+      INCLUDE_SANDBOX=1
+      shift
+      ;;
+    --workspace)
+      WORKSPACE="$2"
+      shift 2
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+CREATE_ARGS=("$NEW_NAME" --policy "$POLICY" --workspace "$WORKSPACE")
+if [[ -n "$FROM_IMAGE" ]]; then
+  CREATE_ARGS+=(--from "$FROM_IMAGE")
+fi
+
+"$SCRIPT_DIR/create" "${CREATE_ARGS[@]}"
+
+OLD_HOST="openshell-${OLD_NAME}.${WORKSPACE}"
+NEW_HOST="openshell-${NEW_NAME}.${WORKSPACE}"
+
+echo "==> Streaming /home/sandbox from $OLD_NAME -> $NEW_NAME (excluding .cache)..."
+ssh "$OLD_HOST" 'tar -C /home/sandbox --exclude=.cache -czf - .' \
+  | ssh "$NEW_HOST" 'tar -C /home/sandbox -xzf -'
+
+if [[ "$INCLUDE_SANDBOX" -eq 1 ]]; then
+  echo "==> Streaming /sandbox from $OLD_NAME -> $NEW_NAME..."
+  ssh "$OLD_HOST" 'tar -C /sandbox -czf - .' \
+    | ssh "$NEW_HOST" 'tar -C /sandbox -xzf -'
+fi
+
+echo "==> Flushing guest filesystem on $NEW_NAME..."
+openshell sandbox exec -n "$NEW_NAME" -- sync
+
+echo ""
+echo "==> Migration complete. Next steps:"
+echo "    1. Re-attach any providers (LLM, GitHub) and hot-reload network policies on '$NEW_NAME'."
+echo "    2. Connect and verify: ./scripts/ssh $NEW_NAME"
+echo "    3. Once verified, remove the old sandbox:"
+echo "         openshell sandbox stop $OLD_NAME && openshell sandbox delete $OLD_NAME"
+echo "         rm -f ~/.ssh/openshell.d/${OLD_NAME}.${WORKSPACE}.conf"

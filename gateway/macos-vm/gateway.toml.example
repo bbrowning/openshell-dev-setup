@@ -1,0 +1,29 @@
+# Example OpenShell gateway config for Apple Silicon macOS MicroVMs (`vm` driver).
+#
+# Copy to: ~/.config/openshell/gateway.toml
+# Validate: openshell-gateway config preflight --path ~/.config/openshell/gateway.toml
+# Apply:    brew services restart openshell
+#
+# Notes:
+# - `[openshell] version = 2` is mandatory.
+# - `compute_driver = "vm"` is never auto-detected and must be set explicitly.
+# - `enable_bind_mounts` defaults to `false` (zero host paths exposed to guests).
+# - `overlay_disk_mib` is sparse on APFS and CANNOT be resized after sandbox creation,
+#   so pick a generous ceiling upfront. Use plain integers (no commas).
+# - CLI `--cpu` / `--memory` flags are ignored by the `vm` driver; size VMs here.
+# - Omit `guest_tls_ca` and `driver_dir` so Homebrew's local CA and
+#   `libexec/openshell-driver-vm` are picked up automatically.
+
+[openshell]
+version = 2
+
+[openshell.gateway]
+compute_driver = "vm"
+driver_dir = "/opt/homebrew/opt/openshell/libexec"
+
+[openshell.drivers.vm]
+state_dir = "/opt/homebrew/var/openshell/vm-driver"
+default_image = "nvcr.io/nvidia/base/ubuntu:26.04"
+vcpus = 4
+mem_mib = 8192
+overlay_disk_mib = 65536
