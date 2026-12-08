@@ -2,15 +2,15 @@
 
 Version-controlled, gateway-agnostic setup for long-lived, stateful agentic development environments on [OpenShell](https://docs.nvidia.com/openshell/).
 
-Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver (`libkrun` / `Hypervisor.framework`) with **zero host directory bind mounts**, while keeping everything here (`images/`, `policies/`, `providers/`, `guest/`, `docs/`) portable to any OpenShell gateway (Linux, Docker, Podman, or remote Kubernetes). The docs use bare `openshell` CLI commands everywhere -- no wrapper scripts to maintain or audit.
+Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, while keeping everything here portable to any OpenShell gateway.
 
 ## Design Principles
 
-- **Zero host bind mounts:** Keeps guest file I/O off macOS APFS (eliminating endpoint security / CrowdStrike Falcon scan overhead on `git`, `npm`, `cargo`, and agent greps) and preserves strict host isolation.
-- **No real secrets inside sandboxes:** API keys (self-hosted LLM endpoints, GitHub PATs) are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
-- **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile` (`/usr` read-only under Landlock). Fast-moving language runtimes and coding harnesses live in writable `/home/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
+- **Zero host bind mounts:** Keeps guest file I/O off macOS APFS and preserves strict host isolation.
+- **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
+- **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile`. Fast-moving language runtimes and coding harnesses live in writable `/home/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
 - **Two-tier trust model:**
-  - **Tier 1 (`tier1-*`):** Trusted daily dev environments with broader dev egress and repo-scoped GitHub push access.
+  - **Tier 1 (`tier1-*`):** Trusted daily dev environments with broader dev egress and repo-scoped GitHub push access. This keeps dev dependencies and coding assistants off the actual host and into a controlled sandbox, albeit with broader access than Tier 2 below.
   - **Tier 2 (`tier2-*`):** Restricted sandboxes for untrusted repos or autonomous agent runs -- default-deny egress, read-only GitHub access, and git-over-SSH commit harvesting into Tier 1.
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
 
@@ -18,10 +18,10 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver (`
 
 ```text
 openshell-dev-setup/
-|-- images/base/                 # Multi-arch Ubuntu 26.04 base Dockerfile (OS tools + C headers + mise)
+|-- images/base/                 # Multi-arch Ubuntu 26.04 base Dockerfile
 |-- policies/                    # Creation-time filesystem policies & network_policies snippets
-|-- providers/                   # Credential-injection profile templates (no secrets committed)
-|-- guest/                       # Userland config uploaded into /home/sandbox (mise + dotfiles)
+|-- providers/                   # Credential-injection profile templates
+|-- guest/                       # Userland config uploaded into /home/sandbox
 |-- gateway/
 |   |-- macos-vm/                # Apple Silicon MicroVM gateway.toml.example & setup guide
 |   `-- remote-or-linux/         # Using this repo against a remote/Linux/K8s gateway
