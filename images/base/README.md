@@ -10,11 +10,26 @@ Fedora is Red Hat's community distribution: freely redistributable, pullable ano
 
 Everything fast-moving (Node, Python, Go, Rust, `uv`, `gh`, coding harnesses) is installed in writable `/sandbox` via `guest/mise/config.toml` so it can be upgraded in place without rebuilding this image. Deliberately excluded from the first-pass image (add back as needed): `git-lfs`, `cmake`/`ninja`, `rsync`, `fd`, `bat`, `fzf`, editors, `strace`/`lsof`, `gnupg`, `locales` (`C.UTF-8` is available) -- all of these are in the stock Fedora repo if wanted.
 
+## Prebuilt image (most users: skip ahead)
+
+CI builds this `Dockerfile` on every push to `main` and publishes it to ghcr.io:
+
+```text
+ghcr.io/bbrowning/openshell-dev-base:latest    # tracks main
+ghcr.io/bbrowning/openshell-dev-base:sha-<short>  # immutable per-commit build
+```
+
+Both tags are multi-arch (`linux/arm64`, `linux/amd64`). Use `--from ghcr.io/bbrowning/openshell-dev-base:latest` -- no local build needed.
+
+To pin an exact artifact instead of the moving `latest` tag, use the digest: `docker buildx imagetools inspect ghcr.io/bbrowning/openshell-dev-base:latest` and reference `ghcr.io/bbrowning/openshell-dev-base@sha256:...`.
+
+Build this yourself only to customize the OS layer or to avoid ghcr.io. The rest of this file covers building.
+
 ## Building
 
 This `Dockerfile` contains no architecture-specific URLs, and the pinned Fedora 45 index covers all target platforms, so the same source builds for both `linux/arm64` (Apple Silicon MicroVMs) and `linux/amd64` (Linux/remote gateways). Re-check the digest pin in `FROM` when bumping the Fedora release.
 
-`openshell sandbox create --from` accepts a **container image reference or a rootfs tar** -- never a `Dockerfile`. And on the macOS `vm` driver, images are resolved from a local Docker/Podman store (via the Docker-compatible API) or pulled from a registry; Apple `container`'s image store is **not** consulted by the driver. So on a Docker-less Mac, the path is: build -> push to a registry -> reference the image.
+`openshell sandbox create --from` accepts a **container image reference or a rootfs tar** -- never a `Dockerfile`. And on the macOS `vm` driver, images are resolved from a local Docker/Podman store (via the Docker-compatible API) or pulled from a registry; Apple `container`'s image store is **not** consulted by the driver. The prebuilt ghcr.io image avoids this entirely (it is already in a public registry); if you build your own, the path is: build -> push to a registry -> reference the image.
 
 ### Option A: Build with Apple `container` (macOS, no Docker Desktop)
 

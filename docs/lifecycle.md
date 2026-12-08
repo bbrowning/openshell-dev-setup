@@ -36,7 +36,7 @@ Stream `/sandbox` directly VM-to-VM over SSH -- the bytes never touch macOS APFS
 # 1. Create the replacement sandbox alongside the old one
 openshell sandbox create --name tier2-work-v2 --detach \
   --policy policies/base.yaml \
-  --from <your-registry>/openshell-dev-base:latest
+  --from ghcr.io/bbrowning/openshell-dev-base:latest
 openshell sandbox ssh-config tier2-work-v2 >> ~/.ssh/config
 
 # 2. Stream /sandbox (excluding .cache) over SSH

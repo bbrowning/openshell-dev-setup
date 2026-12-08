@@ -23,10 +23,10 @@ driver_dir = "/opt/homebrew/opt/openshell/libexec"
 
 [openshell.drivers.vm]
 state_dir = "/opt/homebrew/var/openshell/vm-driver"
-# Delete this line to fall back to OpenShell's built-in default, or point it at
-# your built openshell-dev-base if you want that by default (requires pushing it
-# to a registry first, or a local Docker/Podman store on the driver host).
-default_image = "registry.fedoraproject.org/fedora:45@sha256:e47224dc2e5474e008d24ee460bd85cc94ff0c1d746504b9e55fa5de5c34767b"
+# Prebuilt openshell-dev base image published by CI (linux/arm64+amd64).
+# Pin `:sha-<short>` or @sha256:... instead of `latest` for reproducibility, or
+# point this at your own fork/registry mirror (see images/base/README.md).
+default_image = "ghcr.io/bbrowning/openshell-dev-base:latest"
 vcpus = 4
 mem_mib = 8192
 overlay_disk_mib = 65536
