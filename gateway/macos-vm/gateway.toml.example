@@ -23,7 +23,10 @@ driver_dir = "/opt/homebrew/opt/openshell/libexec"
 
 [openshell.drivers.vm]
 state_dir = "/opt/homebrew/var/openshell/vm-driver"
-default_image = "nvcr.io/nvidia/base/ubuntu:26.04"
+# Delete this line to fall back to OpenShell's built-in default, or point it at
+# your built openshell-dev-base if you want that by default (requires pushing it
+# to a registry first, or a local Docker/Podman store on the driver host).
+default_image = "registry.fedoraproject.org/fedora:45@sha256:e47224dc2e5474e008d24ee460bd85cc94ff0c1d746504b9e55fa5de5c34767b"
 vcpus = 4
 mem_mib = 8192
 overlay_disk_mib = 65536

@@ -18,7 +18,7 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 
 ```text
 openshell-dev-setup/
-|-- images/base/                 # Multi-arch Ubuntu 26.04 base Dockerfile
+|-- images/base/                 # Multi-arch Fedora base Dockerfile
 |-- policies/                    # Creation-time filesystem policies & network_policies snippets
 |-- providers/                   # Credential-injection profile templates
 |-- guest/                       # Userland config uploaded into /sandbox
