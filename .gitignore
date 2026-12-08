@@ -10,3 +10,6 @@ supervisor-auth.json
 
 # macOS
 .DS_Store
+
+# Local git identity (copy of .gitconfig.example filled in by the user)
+.gitconfig

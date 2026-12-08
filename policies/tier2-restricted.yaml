@@ -4,7 +4,7 @@
 # - Default-deny egress: attach only your LLM provider and (optionally)
 #   read-only GitHub clone/fetch via the shipped `github` provider.
 # - Do NOT enable `git-receive-pack` (push) on Tier 2; harvest reviewed commits
-#   into Tier 1 via `./scripts/harvest`.
+#   into Tier 1 with the `git bundle`-over-SSH snippet in docs/lifecycle.md.
 
 version: 1
 

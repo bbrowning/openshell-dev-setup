@@ -1,29 +1,59 @@
-# Example OpenShell provider profile for a self-hosted LLM inference endpoint
-# using `Authorization: Bearer <token>` proxy injection.
+# Example OpenShell provider profile for a self-hosted, OpenAI-compatible LLM
+# endpoint using `Authorization: Bearer <token>` proxy injection.
 #
-# Copy to `llm-selfhosted.profile.local.yaml` (gitignored), update `host` and
+# Copy to `llm-selfhosted.profile.local.yaml` (gitignored), edit `host` and
 # `binaries` to match your environment, then lint and import:
 #
 #   openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
 #   openshell profile import -f providers/llm-selfhosted.profile.local.yaml
+#   openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
 #
-# IMPORTANT (`OPENAI_BASE_URL` binding rule):
-# The base URL configured in your coding agent MUST match `host` here.
-# If `OPENAI_BASE_URL` points to a different host, OpenShell treats it as
-# endpointless and will NOT inject the credential.
+# The gateway holds no built-in profiles -- import this profile once per gateway
+# before creating the provider. Profile IDs must be lowercase kebab-case.
+#
+# IMPORTANT (endpoint binding rule):
+# OpenShell binds static credentials to the hosts in the profile's `endpoints`.
+# The base URL configured in your coding agent (e.g. OPENAI_BASE_URL) MUST use
+# the exact same `host`. If it points at a different host, the profile is
+# treated as endpointless and the credential binds only through an explicit
+# `credential_binding` in sandbox policy -- or not at all.
+#
+# `binaries` is the least-privilege control. List the real executable paths
+# (verify with `readlink -f`), not names on PATH. OpenShell records a hash of
+# each executable on first use and denies it later if the file changes -- so
+# prefer glob paths for versioned mise installs, as below.
 
-name: llm-selfhosted
+id: llm-selfhosted
+display_name: Self-hosted LLM
+description: Self-hosted OpenAI-compatible inference endpoint with bearer-token injection
+category: inference
+inference_capable: true
+
+credentials:
+  - name: api_token
+    description: Bearer token for the self-hosted endpoint
+    env_vars: [CUSTOM_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: Authorization
+
 endpoints:
   - host: llm.internal.example
     port: 443
+    path: /v1/**
     protocol: rest
     enforcement: enforce
-    credentials:
-      - auth_style: bearer
-        header_name: Authorization
-        env_vars:
-          - CUSTOM_API_KEY
-    binaries:
-      - /usr/bin/curl
-      - /home/sandbox/.local/share/mise/shims/node
-      - /home/sandbox/.local/share/mise/shims/python
+    # read-write = GET/HEAD/OPTIONS/POST/PUT/PATCH, enough for chat completions,
+    # embeddings and models. Tighten with explicit `rules` if you want, e.g.:
+    #   rules:
+    #     - allow: { method: POST, path: /v1/chat/completions }
+    #     - allow: { method: GET,  path: /v1/models }
+    access: read-write
+
+binaries:
+  # curl for smoke tests:
+  - /usr/bin/curl
+  # Node-based agents (versioned mise install path -- adjust with readlink -f):
+  - /home/sandbox/.local/share/mise/installs/node/*/bin/node
+  # Python-based agents / SDKs:
+  - /home/sandbox/.local/share/mise/installs/python/*/bin/python3*

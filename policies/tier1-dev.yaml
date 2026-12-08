@@ -7,10 +7,11 @@
 #   3. Dev package registry egress (mise, npm, PyPI, crates.io, Go proxy)
 #
 # Validate and apply network updates live with:
-#   openshell policy set <sandbox> --policy policies/tier1-dev.yaml --wait
+#   openshell policy lint <merged-policy.yaml>                 # offline check
+#   openshell policy set <sandbox> --policy <merged-policy.yaml> --wait
 #
 # NOTE: Merge desired snippets from policies/network-snippets/ into
-# `network_policies` below and validate against your installed `openshell` schema.
+# `network_policies` below and check the result with `openshell policy lint`.
 
 version: 1
 

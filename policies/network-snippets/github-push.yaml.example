@@ -1,22 +1,60 @@
-# Repo-scoped GitHub HTTPS push (`git-receive-pack`) snippet.
+# Repo-scoped GitHub HTTPS push (`git-receive-pack`) network rules.
 #
-# By default, OpenShell's shipped `github` provider allows GET/HEAD/OPTIONS and
-# `POST */git-upload-pack` (clone/fetch) while DENYING `git-receive-pack` (push).
+# By default, OpenShell's shipped `github` provider allows clone/fetch
+# (`POST */git-upload-pack`) and blocks push (`git-receive-pack`). Merging these
+# rules into a sandbox's base policy grants git push and `gh` REST access for
+# ONE repository only.
 #
-# Follow `docs/tutorials/github-push-access.mdx` in your OpenShell docs to
-# confirm the exact rule structure for your version, then replace `<org>/<repo>`
-# and hot-reload with:
-#   openshell policy set <sandbox> --policy <merged-policy.yaml> --wait
+# This file is a fragment to merge into a complete policy -- it is not a policy by
+# itself. Start from the sandbox's current base policy (policy set replaces the
+# whole thing), merge these rules under `network_policies`, then validate and
+# hot-reload -- network rules apply without recreating the sandbox:
+#
+#   openshell policy get tier1-work --base > policies/tier1-dev.local.yaml
+#   # merge the rules below into its network_policies section
+#   openshell policy lint policies/tier1-dev.local.yaml        # offline check
+#   openshell policy set tier1-work --policy policies/tier1-dev.local.yaml --wait
+#   openshell logs tier1-work --since 5m --source sandbox      # confirm the POST is allowed
+#
+# Replace <org> and <repo>. Keep the filesystem, Landlock, and process sections
+# of the base policy unchanged -- OpenShell rejects removed filesystem paths and
+# changed Landlock or process settings on a running sandbox.
 
-# Example intent (verify exact schema keys with `openshell` before applying):
-# network_policies:
-#   github_repository_push:
-#     endpoints:
-#       - host: github.com
-#         port: 443
-#         protocol: rest
-#         enforcement: enforce
-#         rules:
-#           - allow:
-#               method: POST
-#               path: /<org>/<repo>.git/git-receive-pack
+network_policies:
+  github_repository_push:
+    name: github-repository-push
+    endpoints:
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: "/<org>/<repo>.git/info/refs*"
+          - allow:
+              method: POST
+              path: "/<org>/<repo>.git/git-upload-pack"
+          - allow:
+              method: POST
+              path: "/<org>/<repo>.git/git-receive-pack"
+    binaries:
+      - path: /usr/bin/git
+      - path: /usr/local/bin/git
+
+  github_repository_api:
+    name: github-repository-api
+    endpoints:
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: "*"
+              path: "/repos/<org>/<repo>/**"
+    binaries:
+      - path: /usr/bin/gh
+      - path: /usr/local/bin/gh
+      # This repo's guest/mise/config.toml installs gh into mise; the real path is versioned:
+      - path: /home/sandbox/.local/share/mise/installs/gh/*/bin/gh

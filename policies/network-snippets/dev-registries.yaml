@@ -1,37 +1,150 @@
-# Reference list of common package-registry endpoints for `mise`, `uv`, `npm`,
-# `cargo`, and `go`.
+# Common package-registry network rules for `mise`, `uv`/PyPI, `npm`, `go`, and `cargo`.
 #
-# Because OpenShell's exact `network_policies` YAML schema can evolve between
-# releases, use this as a domain reference and verify exact keys against your
-# installed `openshell` docs (`docs/how-it-works/policies/network-rules.mdx`).
+# This file is a fragment to merge into the `network_policies` section of a full
+# policy file (e.g. policies/tier1-dev.local.yaml) -- it is not a complete policy.
+# To apply on a live sandbox:
 #
-# Tip: You can attach these rules temporarily while running `mise install` or
-# `mise upgrade`, then tighten egress back down with `openshell policy set`.
+#   openshell policy get tier1-work --base > policies/tier1-dev.local.yaml
+#   # merge the rules below into its network_policies section
+#   openshell policy lint policies/tier1-dev.local.yaml        # offline check
+#   openshell policy set tier1-work --policy policies/tier1-dev.local.yaml --wait
+#
+# All endpoints use `access: read-only` (GET/HEAD/OPTIONS) -- downloads work, uploads
+# are denied. npm also sends its security audit as a POST, so run `npm install
+# --no-audit`, or add explicit rules allowing that POST.
+#
+# Binary paths: OpenShell identifies a process by the real path of its executable,
+# not the name on PATH. Paths below assume the layout installed by this repo's
+# guest/mise/config.toml; verify and adjust inside the sandbox with
+# `readlink -f "$(command -v <tool>)"` or `mise which <tool>`. Versioned mise
+# install directories change on every `mise upgrade`, so the rules use globs
+# where the version appears in the path.
 
-# mise & GitHub release downloads:
-#   - mise.jdx.dev:443
-#   - mise-versions.jdx.dev:443
-#   - github.com:443
-#   - api.github.com:443
-#   - objects.githubusercontent.com:443
-#   - release-assets.githubusercontent.com:443
-#
-# Python / uv / PyPI:
-#   - pypi.org:443
-#   - files.pythonhosted.org:443
-#   - astral.sh:443
-#
-# Node / npm:
-#   - nodejs.org:443
-#   - registry.npmjs.org:443
-#
-# Go:
-#   - go.dev:443
-#   - proxy.golang.org:443
-#   - sum.golang.org:443
-#
-# Rust / Cargo:
-#   - static.rust-lang.org:443
-#   - crates.io:443
-#   - index.crates.io:443
-#   - static.crates.io:443
+network_policies:
+  # mise itself: tool metadata and release downloads (install.sh puts mise at /usr/local/bin/mise)
+  mise_tooling:
+    endpoints:
+      - host: mise.jdx.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: mise-versions.jdx.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # mise resolves tools from GitHub releases
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: objects.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: release-assets.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /usr/local/bin/mise
+
+  # Python / uv / PyPI (pip and uv scripts run as the real interpreter -- list it, never the pip path)
+  pypi:
+    endpoints:
+      - host: pypi.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: files.pythonhosted.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # uv installer (only needed when (re)installing uv itself)
+      - host: astral.sh
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /home/sandbox/.local/share/mise/installs/python/*/bin/python3*
+      - path: /home/sandbox/.local/share/mise/installs/uv/*/bin/uv
+      # Fallback if you use a system Python instead of mise-managed:
+      # - path: /usr/bin/python3.12
+
+  # Node / npm (npm is a script -- list the Node interpreter; verify with readlink -f)
+  npm_registry:
+    endpoints:
+      - host: registry.npmjs.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+        allow_encoded_slash: true  # scoped packages like @types/node use %2F paths
+      # Node.js distribution downloads (only needed for node itself, usually via mise above)
+      - host: nodejs.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /home/sandbox/.local/share/mise/installs/node/*/bin/node
+
+  # Go modules (go resolves through the public proxy; GOPROXY=direct also hits github.com)
+  go_modules:
+    endpoints:
+      - host: proxy.golang.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: sum.golang.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: go.dev
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /home/sandbox/.local/share/mise/installs/go/*/bin/go
+
+  # Rust / Cargo (crates.io sparse index + static downloads; rustup fetches toolchains from static.rust-lang.org)
+  cargo_crates:
+    endpoints:
+      - host: index.crates.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: static.crates.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: crates.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: static.rust-lang.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /home/sandbox/.local/share/mise/installs/rust/*/bin/cargo
+      - path: /home/sandbox/.local/share/mise/installs/rustup/*/bin/rustup

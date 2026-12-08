@@ -12,12 +12,16 @@ Everything fast-moving (Node, Python, Go, Rust, `uv`, `gh`, coding harnesses) is
 
 This `Dockerfile` contains no architecture-hardcoded URLs and builds cleanly for both `linux/arm64` (Apple Silicon MicroVMs) and `linux/amd64` (Linux/remote gateways).
 
+`openshell sandbox create --from` accepts a **container image reference or a rootfs tar** -- never a `Dockerfile`. And on the macOS `vm` driver, images are resolved from a local Docker/Podman store (via the Docker-compatible API) or pulled from a registry; Apple `container`'s image store is **not** consulted by the driver. So on a Docker-less Mac, the path is: build -> push to a registry -> reference the image.
+
 ### Option A: Build with Apple `container` (macOS, no Docker Desktop)
 
 ```zsh
 container build --arch arm64 -t <your-registry>/openshell-dev-base:latest ./images/base
 container image push <your-registry>/openshell-dev-base:latest
 ```
+
+Then create sandboxes with `--from <your-registry>/openshell-dev-base:latest` (or set `default_image` in `~/.config/openshell/gateway.toml`).
 
 ### Option B: Multi-arch build with Docker Buildx / Podman
 
@@ -29,12 +33,11 @@ docker buildx build \
   ./images/base
 ```
 
-### Option C: Local Dockerfile via OpenShell (if supported by your active driver)
+Or build/tag locally and let a local Docker/Podman store serve the image to the `vm` driver (no registry required):
 
-```zsh
-openshell sandbox create --name tier2-test --detach \
-  --from ./images/base/Dockerfile \
+```sh
+docker build -t openshell-dev-base:latest ./images/base   # visible to the vm driver via the local Docker store
+openshell sandbox create --name tier2-work --detach \
+  --from openshell-dev-base:latest \
   --policy ./policies/base.yaml
 ```
-
-> **Note:** When using the macOS `vm` driver, verify whether your OpenShell version supports building from a local `Dockerfile` or requires a registry image reference. If a registry image is required, push to an internal registry and set `default_image` in `~/.config/openshell/gateway.toml` or pass `--from <image-ref>`.
