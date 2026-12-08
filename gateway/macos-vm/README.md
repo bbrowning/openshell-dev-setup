@@ -31,11 +31,3 @@ openshell status
 ```
 
 Confirm `openshell status` reports a healthy connection to `https://localhost:17670` and `brew services list` shows `openshell` as `started`.
-
-*(If `brew services` does not pick up `~/.config/openshell/gateway.toml`, inspect `cat "$(command -v openshell-gateway-homebrew-service)"` and verify whether it reads `/opt/homebrew/var/openshell/gateway.toml` instead.)*
-
-## CrowdStrike Falcon Notes
-
-- With `enable_bind_mounts = false` (default), guest file I/O stays inside an opaque `overlay.ext4` disk image -- macOS Endpoint Security does not scan individual `git`, `npm`, `cargo`, or agent file operations inside the VM.
-- Guest processes and in-guest `curl`/`python` executions are isolated inside the Linux MicroVM kernel, avoiding host process-tree false positives.
-- Outbound network traffic leaving the OpenShell supervisor on macOS is still visible to host network inspection, and `openshell-driver-vm` is ad-hoc signed with only `com.apple.security.hypervisor`.
