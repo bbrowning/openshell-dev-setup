@@ -1,39 +1,48 @@
-FROM nvcr.io/nvidia/base/ubuntu:26.04
+# openshell-dev base image (Apple Silicon MicroVM / Linux gateways)
+#
+# Ubuntu 26.04 userspace with the slow-moving OS layer only (shell, git,
+# build toolchain, mise). Everything fast-moving (Node, Python, Go, Rust,
+# coding harnesses) is installed in the writable /sandbox overlay via
+# guest/mise/config.toml at runtime.
+#
+# Conventions (see docs/gotchas.md):
+#   - The workspace is /sandbox; the workload's HOME is /sandbox.
+#   - The sandbox identity (uid 1000 by default, or the image's sandbox
+#     account) is created/preserved by the OpenShell driver -- do not set USER.
+#   - /usr is read-only under Landlock at runtime; keep this image minimal.
+#   - Pin the base image digest for reproducible builds.
 
-ENV DEBIAN_FRONTEND=noninteractive \
-    LANG=en_US.UTF-8 \
-    LC_ALL=en_US.UTF-8
+FROM nvcr.io/nvidia/base/ubuntu:26.04@sha256:a2172e9cbe9328f5dd76a2c1cd28a9ef14623651726f5272113ac28a599ecb55
 
-# 1. Core shell, terminal, git, networking, and inspection tools
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Shell essentials, git, and the build toolchain so userland installs
+# (mise/uv/cargo) never stall against a read-only /usr.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl wget gnupg locales tzdata \
-    git git-lfs openssh-client \
-    tmux zsh bash-completion vim nano less \
-    ripgrep fd-find jq fzf bat tree file rsync \
-    unzip zip tar xz-utils zstd patch diffutils \
-    procps psmisc lsof strace \
-    # 2. Compilers & C headers so mise/uv/cargo/npm native builds succeed on read-only /usr
-    build-essential pkg-config cmake ninja-build \
-    autoconf automake libtool m4 \
-    libssl-dev zlib1g-dev libbz2-dev libreadline-dev \
-    libsqlite3-dev libffi-dev liblzma-dev libyaml-dev \
-    && locale-gen en_US.UTF-8 \
-    # Ubuntu packages fd-find and bat as fdfind/batcat; symlink standard names expected by agents
-    && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
-    && ln -sf /usr/bin/batcat /usr/local/bin/bat \
+    ca-certificates curl \
+    git openssh-client \
+    tmux zsh \
+    ripgrep jq \
+    tar xz-utils zstd unzip \
+    procps \
+    build-essential pkg-config \
+    libssl-dev libffi-dev zlib1g-dev libsqlite3-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# 3. Install mise system-wide (its data, cache, and shims live in writable /home/sandbox)
-RUN curl -fsSL https://mise.jdx.dev/install.sh | MISE_INSTALL_PATH=/usr/local/bin/mise sh
+# Install mise system-wide (its data, cache, and shims live in writable
+# /sandbox/.local/share/mise by default -- do not override MISE_*_DIR).
+# Pin MISE_VERSION; the installer fetches and verifies checksums for it.
+RUN curl -fsSL https://mise.jdx.dev/install.sh \
+    | MISE_INSTALL_PATH=/usr/local/bin/mise MISE_VERSION=2026.12.5 sh
 
-# 4. Expose mise shims and ~/.local/bin globally for non-interactive SSH,
-#    openshell sandbox exec, and coding-agent subprocesses
-ENV MISE_DATA_DIR=/home/sandbox/.local/share/mise \
-    MISE_CACHE_DIR=/home/sandbox/.cache/mise \
-    MISE_CONFIG_DIR=/home/sandbox/.config/mise \
-    PATH="/home/sandbox/.local/share/mise/shims:/home/sandbox/.local/bin:${PATH}"
+# mise's data/cache/config dirs already default to $HOME/.local/... under
+# HOME=/sandbox, so no MISE_*_DIR variables are set. The vm driver ignores
+# Dockerfile ENV values (PATH comes from the guest bootstrap), but Docker and
+# Podman gateways apply image ENV to the workload -- keep the shims on PATH
+# there. Login shells get the same PATH via /etc/profile.d/mise.sh below.
+ENV PATH="/sandbox/.local/share/mise/shims:/sandbox/.local/bin:${PATH}"
 
-# 5. Activate mise for interactive bash/zsh login shells
+# Activate mise for interactive bash/zsh login shells.
 RUN printf '%s\n' \
       'if command -v mise >/dev/null 2>&1; then' \
       '  eval "$(mise activate bash)"' \

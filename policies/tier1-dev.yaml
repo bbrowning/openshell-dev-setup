@@ -28,7 +28,6 @@ filesystem_policy:
   read_write:
     - /tmp
     - /dev/null
-    - /home/sandbox
     - /sandbox
 
 landlock:

@@ -1,4 +1,4 @@
-# Fast-moving language runtimes and CLI tools managed inside writable /home/sandbox.
+# Fast-moving language runtimes and CLI tools managed inside writable /sandbox.
 # Update in place at any time without rebuilding the base OS image:
 #   mise upgrade
 

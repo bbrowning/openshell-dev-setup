@@ -54,6 +54,6 @@ binaries:
   # curl for smoke tests:
   - /usr/bin/curl
   # Node-based agents (versioned mise install path -- adjust with readlink -f):
-  - /home/sandbox/.local/share/mise/installs/node/*/bin/node
+  - /sandbox/.local/share/mise/installs/node/*/bin/node
   # Python-based agents / SDKs:
-  - /home/sandbox/.local/share/mise/installs/python/*/bin/python3*
+  - /sandbox/.local/share/mise/installs/python/*/bin/python3*

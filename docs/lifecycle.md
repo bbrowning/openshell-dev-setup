@@ -17,20 +17,20 @@ ssh openshell-tier2-work.default -t 'tmux -CC new -A -s dev'
 
 ## Patching Userland Tools (Weekly / As Needed)
 
-Language runtimes, `uv`, `gh`, and coding harnesses live in writable `/home/sandbox` under `mise`. Patch them in place without touching the base image:
+Language runtimes, `uv`, `gh`, and coding harnesses live in writable `/sandbox` under `mise`. Patch them in place without touching the base image:
 
 ```bash
 # Inside the sandbox (with dev-registry egress temporarily enabled)
 mise upgrade
 ```
 
-> **Note:** OpenShell records a hash of each executable the first time it takes part in a connection, and denies later connections if the file changes. After `mise upgrade`, re-check any network rules whose `binaries` name a same-path executable, or list versioned install globs such as `/home/sandbox/.local/share/mise/installs/node/*/bin/node` instead. See [`gotchas.md`](gotchas.md).
+> **Note:** OpenShell records a hash of each executable the first time it takes part in a connection, and denies later connections if the file changes. After `mise upgrade`, re-check any network rules whose `binaries` name a same-path executable, or list versioned install globs such as `/sandbox/.local/share/mise/installs/node/*/bin/node` instead. See [`gotchas.md`](gotchas.md).
 
 ## Patching the Base OS Image (Monthly / On OS CVEs)
 
 The macOS `vm` driver does not currently implement `UpdateSandboxConfiguration` (`enable_sandbox_updates`), so base-image updates require creating a new sandbox.
 
-Stream `/home/sandbox` (and optionally `/sandbox`) directly VM-to-VM over SSH -- the bytes never touch macOS APFS:
+Stream `/sandbox` directly VM-to-VM over SSH -- the bytes never touch macOS APFS:
 
 ```zsh
 # 1. Create the replacement sandbox alongside the old one
@@ -39,11 +39,9 @@ openshell sandbox create --name tier2-work-v2 --detach \
   --from <your-registry>/openshell-dev-base:latest
 openshell sandbox ssh-config tier2-work-v2 >> ~/.ssh/config
 
-# 2. Stream /home/sandbox (excluding .cache) over SSH; add /sandbox if you use it
-ssh openshell-tier2-work.default 'tar -C /home/sandbox --exclude=.cache -czf - .' \
-  | ssh openshell-tier2-work-v2.default 'tar -C /home/sandbox -xzf -'
-# ssh openshell-tier2-work.default 'tar -C /sandbox -czf - .' \
-#   | ssh openshell-tier2-work-v2.default 'tar -C /sandbox -xzf -'
+# 2. Stream /sandbox (excluding .cache) over SSH
+ssh openshell-tier2-work.default 'tar -C /sandbox --exclude=.cache -czf - .' \
+  | ssh openshell-tier2-work-v2.default 'tar -C /sandbox -xzf -'
 
 openshell sandbox exec -n tier2-work-v2 -- sync
 ```

@@ -6,10 +6,8 @@
 2. **`include_workdir` defaults to `false` when `filesystem_policy` is present.**
    Always keep `include_workdir: true` explicit in your policy YAML so `/sandbox` stays writable.
 
-3. **Workload `HOME` depends on `run_as_user`.**
-   - Symbolic user (`run_as_user: sandbox`) -> `HOME=/home/sandbox` (not writable under OpenShell's restrictive default policy unless granted in `read_write`).
-   - Numeric UID (`run_as_user: 1000`) -> `HOME=/sandbox`.
-   This repo standardizes on `run_as_user: sandbox` with both `/home/sandbox` and `/sandbox` explicitly in `read_write`.
+3. **Workload `HOME` is `/sandbox`, regardless of `run_as_user`.**
+   OpenShell resolves the process workspace (`/sandbox` by default) and uses it as `HOME` for the workload; the image's own `ENV HOME` and `WORKDIR` are ignored on the `vm` driver. If a workspace ever fails to resolve, a name-based identity falls back to its passwd entry (the driver-created `sandbox` account uses `/sandbox`), and a numeric UID falls back to `/sandbox`. Keep `/sandbox` writable in `read_write` and do not rely on image `ENV` values reaching the workload (see also #13).
 
 4. **CLI `--cpu` and `--memory` flags are ignored on `vm`.**
    Set `vcpus`, `mem_mib`, and `overlay_disk_mib` in `~/.config/openshell/gateway.toml` under `[openshell.drivers.vm]`. `overlay.ext4` cannot be resized after creation (it is sparse on APFS, so pick a generous ceiling like `65536` MiB upfront).
@@ -33,7 +31,10 @@
     `openshell sandbox ssh-config <name>` prints a config block whose `ProxyCommand` verifies the sandbox host key against the fingerprint the gateway publishes, on every connection. Recreating a sandbox under the same name does not leave a stale key or a dangling `~/.ssh/config` entry -- the fingerprint check simply applies to the new sandbox. Either append the block to `~/.ssh/config` yourself, or use `--editor` on `sandbox create`/`sandbox connect` to let OpenShell manage `~/.config/openshell/ssh_config` and the `Include` line for you. Deleting the sandbox makes the alias unusable; remove the block if you like.
 
 11. **Network rule `binaries` match the kernel's executable path -- not the name on `PATH`.**
-    OpenShell identifies a process by the real path of its executable, records a hash of it on first use, and denies later connections if the file changes. Two consequences for `mise`-managed tools: versioned install paths (`/home/sandbox/.local/share/mise/installs/<tool>/<version>/...`) change on every `mise upgrade`, so prefer glob paths there (e.g. `/home/sandbox/.local/share/mise/installs/node/*/bin/node`); and mise shims are rewritten on `mise reshim`, so point rules at the real interpreter/tool binary, not the shim. Confirm paths with `readlink -f` or `mise which <tool>` inside the sandbox.
+    OpenShell identifies a process by the real path of its executable, records a hash of it on first use, and denies later connections if the file changes. Two consequences for `mise`-managed tools: versioned install paths (`/sandbox/.local/share/mise/installs/<tool>/<version>/...`) change on every `mise upgrade`, so prefer glob paths there (e.g. `/sandbox/.local/share/mise/installs/node/*/bin/node`); and mise shims are rewritten on `mise reshim`, so point rules at the real interpreter/tool binary, not the shim. Confirm paths with `readlink -f` or `mise which <tool>` inside the sandbox.
 
 12. **Policy changes replace the whole base policy; provider layers are composed on top.**
     `openshell policy set` replaces the complete base policy, so start from `openshell policy get <sandbox> --base`, edit the YAML, validate with `openshell policy lint <file>` (offline), then `openshell policy set <sandbox> --policy <file> --wait`. Keep the filesystem, Landlock, and process sections unchanged -- OpenShell rejects removed filesystem paths and changed Landlock or process settings on a running sandbox. Network rules hot-reload; only those change on a live sandbox.
+
+13. **The `vm` driver ignores image `ENV`, `USER`, and `WORKDIR`.**
+    The image filesystem is unpacked with `umoci raw unpack` (no config hooks), so `ENV PATH=...` in the Dockerfile never reaches the workload. Workloads get a system-default `PATH` plus whatever you declare at create time; login shells activate mise via `/etc/profile.d/mise.sh` and `/etc/zsh/zshrc`, which covers the documented `ssh ... -t 'tmux -CC ...'` flow and interactive `sandbox exec` sessions, but not non-login subprocesses that bypass login-shell init. Docker and Podman gateways do apply image `ENV`, which is the only reason the Dockerfile keeps `ENV PATH` as a hint.

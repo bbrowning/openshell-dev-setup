@@ -1,8 +1,7 @@
 # Minimal interactive zsh config for OpenShell dev sandboxes
-export EDITOR=vim
-export VISUAL=vim
-export LANG=en_US.UTF-8
-export LC_ALL=en_US.UTF-8
+# (no editor is baked into the base image; install one with mise if you want it)
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
 
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 

@@ -78,8 +78,8 @@ network_policies:
         enforcement: enforce
         access: read-only
     binaries:
-      - path: /home/sandbox/.local/share/mise/installs/python/*/bin/python3*
-      - path: /home/sandbox/.local/share/mise/installs/uv/*/bin/uv
+      - path: /sandbox/.local/share/mise/installs/python/*/bin/python3*
+      - path: /sandbox/.local/share/mise/installs/uv/*/bin/uv
       # Fallback if you use a system Python instead of mise-managed:
       # - path: /usr/bin/python3.12
 
@@ -99,7 +99,7 @@ network_policies:
         enforcement: enforce
         access: read-only
     binaries:
-      - path: /home/sandbox/.local/share/mise/installs/node/*/bin/node
+      - path: /sandbox/.local/share/mise/installs/node/*/bin/node
 
   # Go modules (go resolves through the public proxy; GOPROXY=direct also hits github.com)
   go_modules:
@@ -120,7 +120,7 @@ network_policies:
         enforcement: enforce
         access: read-only
     binaries:
-      - path: /home/sandbox/.local/share/mise/installs/go/*/bin/go
+      - path: /sandbox/.local/share/mise/installs/go/*/bin/go
 
   # Rust / Cargo (crates.io sparse index + static downloads; rustup fetches toolchains from static.rust-lang.org)
   cargo_crates:
@@ -146,5 +146,5 @@ network_policies:
         enforcement: enforce
         access: read-only
     binaries:
-      - path: /home/sandbox/.local/share/mise/installs/rust/*/bin/cargo
-      - path: /home/sandbox/.local/share/mise/installs/rustup/*/bin/rustup
+      - path: /sandbox/.local/share/mise/installs/rust/*/bin/cargo
+      - path: /sandbox/.local/share/mise/installs/rustup/*/bin/rustup

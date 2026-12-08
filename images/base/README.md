@@ -1,16 +1,16 @@
 # Base Sandbox Image
 
-This image provides a full-featured, slow-moving OS layer on Ubuntu 26.04 (`nvcr.io/nvidia/base/ubuntu:26.04`) with:
+This image provides a minimal, slow-moving OS layer on Ubuntu 26.04 (`nvcr.io/nvidia/base/ubuntu:26.04`, digest-pinned) with:
 
-- Terminal and shell essentials (`tmux`, `zsh`, `git`, `ripgrep`, `fd`, `bat`, `jq`, `fzf`, `rsync`).
-- Common C compilers and development headers (`build-essential`, `cmake`, `libssl-dev`, `libffi-dev`, `libsqlite3-dev`, etc.) so userland toolchains never stall against a read-only `/usr`.
-- `mise` installed at `/usr/local/bin/mise`, with `/home/sandbox/.local/share/mise/shims` on global `PATH`.
+- Terminal and shell essentials (`tmux`, `zsh`, `git`, `ripgrep`, `jq`).
+- C toolchain and common development headers (`build-essential`, `pkg-config`, `libssl-dev`, `libffi-dev`, `zlib1g-dev`, `libsqlite3-dev`) so userland toolchains never stall against a read-only `/usr`.
+- `mise` at `/usr/local/bin/mise` (pinned via `MISE_VERSION`, checksum-verified by the installer). Its data, cache, and shims live in writable `/sandbox/.local/share/mise` by default; `/etc/profile.d/mise.sh` and `/etc/zsh/zshrc` activate shims for login shells. On the `vm` driver, Dockerfile `ENV` values never reach the workload, so login-shell activation (or Docker/Podman `ENV`) is how mise gets on `PATH`.
 
-Everything fast-moving (Node, Python, Go, Rust, `uv`, `gh`, coding harnesses) is installed in writable `/home/sandbox` via `guest/mise/config.toml` so it can be upgraded in place without rebuilding this image.
+Everything fast-moving (Node, Python, Go, Rust, `uv`, `gh`, coding harnesses) is installed in writable `/sandbox` via `guest/mise/config.toml` so it can be upgraded in place without rebuilding this image. Deliberately excluded from the first-pass image (add back as needed): `git-lfs`, `cmake`/`ninja`, `rsync`, `fd`, `bat`, `fzf`, editors, `strace`/`lsof`, `gnupg`, `locales` (Ubuntu 26.04 ships `C.UTF-8`).
 
 ## Building
 
-This `Dockerfile` contains no architecture-hardcoded URLs and builds cleanly for both `linux/arm64` (Apple Silicon MicroVMs) and `linux/amd64` (Linux/remote gateways).
+This `Dockerfile` contains no architecture-specific URLs, so the same source should build for both `linux/arm64` (Apple Silicon MicroVMs) and `linux/amd64` (Linux/remote gateways). Note it has **never been built or tested** -- verify your build before relying on it (see the Apple `container` path below), and re-check the digest pin in `FROM` when bumping the Ubuntu tag.
 
 `openshell sandbox create --from` accepts a **container image reference or a rootfs tar** -- never a `Dockerfile`. And on the macOS `vm` driver, images are resolved from a local Docker/Podman store (via the Docker-compatible API) or pulled from a registry; Apple `container`'s image store is **not** consulted by the driver. So on a Docker-less Mac, the path is: build -> push to a registry -> reference the image.
 

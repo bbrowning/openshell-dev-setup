@@ -57,4 +57,4 @@ network_policies:
       - path: /usr/bin/gh
       - path: /usr/local/bin/gh
       # This repo's guest/mise/config.toml installs gh into mise; the real path is versioned:
-      - path: /home/sandbox/.local/share/mise/installs/gh/*/bin/gh
+      - path: /sandbox/.local/share/mise/installs/gh/*/bin/gh
