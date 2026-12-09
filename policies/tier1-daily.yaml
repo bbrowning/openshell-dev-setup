@@ -22,6 +22,13 @@
 # placeholders. Broad egress does not widen credential scope -- the github and
 # LLM providers still bind to their own hosts.
 #
+# Beyond web_broad, a `mise_tooling` block allows /usr/local/bin/mise
+# (read-only) to reach the hosts mise itself resolves tools from (nodejs.org,
+# go.dev, dl.google.com, github.com releases, mise's metadata endpoints).
+# Without it, `mise install` in a fresh sandbox cannot fetch toolchains.
+# The npmjs.org endpoint sets allow_encoded_slash because scoped packages
+# (@scope%2fname) request their metadata that way.
+#
 # Merging repo-scoped GitHub push (fork-scoped fine-grained PAT) on top of this
 # is done with policies/network-snippets/github-push.yaml.example -- push stays
 # denied until you merge it. The broad rule covers clone/fetch/REST over HTTPS
@@ -81,7 +88,7 @@ network_policies:
       - { host: "**.github.io",           port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.gitlab.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
       # --- Package registries & CDNs ---
-      - { host: "**.npmjs.org",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.npmjs.org",           port: 443, protocol: rest, enforcement: enforce, access: full, allow_encoded_slash: true }  # scoped packages (@scope%2fname)
       - { host: "**.npmjs.com",           port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.yarnpkg.com",         port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.pypi.org",            port: 443, protocol: rest, enforcement: enforce, access: full }
@@ -125,3 +132,24 @@ network_policies:
     binaries:
       # Universal binary glob. Immune to mise-upgrade path changes (gotcha #11).
       - path: "**"
+  # Hosts mise itself resolves tools from. Everything above assumes the
+  # installed tool binary makes the connection, but `mise install` and
+  # `mise upgrade` do the resolving as /usr/local/bin/mise -- and the tool
+  # binaries may not exist yet -- so this block binds to mise itself,
+  # read-only. (web_broad covers the registries mise-installed tools then
+  # fetch from; this covers fetching the tools.)
+  mise_tooling:
+    name: mise-tooling
+    endpoints:
+      # mise version resolution + installer metadata
+      - { host: "mise.jdx.dev",            port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      - { host: "mise-versions.jdx.dev",   port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # aqua-backend tools (gh, uv, yq, ast-grep, ...) resolve from GitHub releases
+      - { host: "github.com",              port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # Node.js distributions (mise core:node)
+      - { host: "nodejs.org",              port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # Go toolchain tarballs (mise core:go; go.dev/dl redirects to dl.google.com)
+      - { host: "go.dev",                  port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      - { host: "dl.google.com",           port: 443, protocol: rest, enforcement: enforce, access: read-only }
+    binaries:
+      - path: /usr/local/bin/mise
