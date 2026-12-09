@@ -38,3 +38,6 @@
 
 13. **The `vm` driver ignores image `ENV`, `USER`, and `WORKDIR`.**
     The image filesystem is unpacked with `umoci raw unpack` (no config hooks), so `ENV PATH=...` in the Dockerfile never reaches the workload. Workloads get a system-default `PATH` plus whatever you declare at create time; login shells activate mise via `/etc/profile.d/mise.sh` and `/etc/zshrc`, which covers the documented `ssh ... -t 'tmux -CC ...'` flow and interactive `sandbox exec` sessions, but not non-login subprocesses that bypass login-shell init. Docker and Podman gateways do apply image `ENV`, which is the only reason the Dockerfile keeps `ENV PATH` as a hint.
+
+14. **Landlock blocks PTY allocation unless the devices are allowlisted.**
+    Allow `/dev/ptmx`, `/dev/pts`, `/dev/tty` (read_write) or interactive terminals fail with `EACCES` (e.g., tmux: `create window failed: fork failed: Permission denied`). Filesystem rules are immutable after creation (#1).

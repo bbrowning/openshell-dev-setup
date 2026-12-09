@@ -24,6 +24,10 @@ filesystem_policy:
     - /tmp
     - /dev/null
     - /sandbox
+    # PTYs -- without these, tmux/ssh -t/script fail with EACCES ("Permission denied").
+    - /dev/ptmx
+    - /dev/pts
+    - /dev/tty
 
 landlock:
   compatibility: best_effort
