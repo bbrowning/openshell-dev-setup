@@ -28,13 +28,22 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
 
 ## 2. GitHub PAT (Clone / Fetch / Optional Repo-Scoped Push)
 
-1. Import the built-in `github` profile (one-time per gateway), create and attach the provider:
+1. Lint and import this repo's copy of the `github` profile (one-time per gateway), create and attach the provider:
    ```zsh
-   openshell profile import --url https://raw.githubusercontent.com/ai-openshell/openshell/main/providers/github.yaml --global
+   openshell profile lint   -f providers/github.profile.yaml.example
+   openshell profile import -f providers/github.profile.yaml.example --global
    openshell provider create --name github --type github --credential GITHUB_TOKEN
    openshell sandbox provider attach <sandbox> github --wait
    ```
-   If the example profile's `binaries` don't match your image, copy it, edit the paths, and import the local copy with `-f` instead.
+   The upstream example (`providers/github.yaml` in the openshell repo) names Debian/Alpine paths (`/usr/bin/gh`, ...) and its header says to copy and edit rather than import unchanged. This repo's copy keeps those paths and adds the mise glob for `gh` -- `/sandbox/.local/share/mise/installs/gh/**/bin/gh` -- because the base image installs `gh` via mise (gotcha #11). Note mise's `aqua` backend keeps the upstream tarball layout, so the binary is `.../installs/gh/<version>/gh_<version>_linux_<arch>/bin/gh`, not `.../<version>/bin/gh`. Verify with `mise which gh` inside a sandbox; if your tools land elsewhere, edit the `binaries` list before importing.
+
+   Import is create-only: if the stock `github` profile is already imported on this gateway, don't import this copy. Export the stock profile, fix `binaries`, and re-submit instead (running providers pick up the change on their next config sync):
+   ```zsh
+   openshell profile export github -o yaml --global > github-profile.local.yaml
+   # edit binaries: keep /usr/bin/git and /usr/local/bin/git, add /sandbox/.local/share/mise/installs/gh/**/bin/gh
+   openshell profile update github -f github-profile.local.yaml --global
+   ```
+   Note the read-only REST rules do not constrain Tier 1: `web_broad` in `policies/tier1-daily.yaml` grants full REST on `**.github.com` to every binary, so the fork-scoped PAT's own scope is the write boundary there. The profile's rules do gate Tier 2 (default-deny base) and GraphQL everywhere (`web_broad` is `protocol: rest` and cannot authorize `/graphql`).
 2. Out of the box, this allows `git clone` and `git fetch` over HTTPS while blocking `git push` (`git-receive-pack`).
 3. To allow pushing to a specific repository (typically on Tier 1 only), merge the rules in `policies/network-snippets/github-push.yaml.example` into a copy of the sandbox's current base policy, replacing `<org>` and `<repo>`:
    ```zsh

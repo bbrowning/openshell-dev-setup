@@ -111,7 +111,8 @@ network_policies:
         access: read-only
     binaries:
       - path: /sandbox/.local/share/mise/installs/python/*/bin/python3*
-      - path: /sandbox/.local/share/mise/installs/uv/*/bin/uv
+      # mise's uv comes from the aqua backend: .../installs/uv/<version>/uv-<target-triple>/uv
+      - path: /sandbox/.local/share/mise/installs/uv/*/uv-*/uv
       # Fallback if you use a system Python instead of mise-managed:
       # - path: /usr/bin/python3.12
 

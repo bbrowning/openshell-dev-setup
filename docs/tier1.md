@@ -18,9 +18,10 @@ One long-lived sandbox — `tier1-daily` — for everything you would have done 
 
 1. Gateway: follow [`gateway/macos-vm/README.md`](../gateway/macos-vm/README.md) (or remote-or-linux). Confirm `openshell status` is healthy.
 2. GitHub token for Tier 1 (fine-grained PAT, per [`providers/README.md`](../providers/README.md) section 2a): repo access = *Only select repositories* → your forks only; `Contents: Read and write`, `Pull requests: Read and write`; **Workflows off**; 30–90 day expiry.
-3. Create and attach the GitHub provider, then enable push per repo:
+3. Lint and import this repo's copy of the `github` profile, then create and attach the provider and enable push per repo. Import this copy, not the upstream `--url` profile -- the upstream `binaries` never match mise-installed `gh` on this image (`/sandbox/.local/share/mise/installs/gh/**/bin/gh`), which silently denies GraphQL (many `gh` commands) even though REST works:
    ```zsh
-   openshell profile import --url https://raw.githubusercontent.com/ai-openshell/openshell/main/providers/github.yaml --global
+   openshell profile lint   -f providers/github.profile.yaml.example
+   openshell profile import -f providers/github.profile.yaml.example --global
    openshell provider create --name github --type github --credential GITHUB_TOKEN
    openshell sandbox provider attach tier1-daily github --wait
 
@@ -30,7 +31,9 @@ One long-lived sandbox — `tier1-daily` — for everything you would have done 
    openshell policy lint policies/tier1-daily.local.yaml
    openshell policy set tier1-daily --policy policies/tier1-daily.local.yaml --wait
    ```
-   Clone/fetch/REST work everywhere over HTTPS without this; the snippet is only for push (`git-receive-pack`) and repo-scoped REST. Keep `policies/tier1-daily.local.yaml` out of git (it's gitignored via `*.local.yaml`).
+   If this gateway already imported the stock profile, `profile import` is create-only -- see providers/README.md section 2 for the `profile export` / `profile update` path.
+
+   Clone/fetch works through the provider layer; REST works everywhere over HTTPS (the `web_broad` rule grants full REST on `**.github.com` to every binary -- the profile's read-only REST rules do not narrow Tier 1, so your fork-scoped PAT is the write boundary). GraphQL goes through the profile's read-only rules, which is why `gh` needs the mise `binaries` entry above. The snippet is only for push (`git-receive-pack`); its repo-scoped REST rules are redundant on Tier 1. Keep `policies/tier1-daily.local.yaml` out of git (it's gitignored via `*.local.yaml`).
 4. Self-hosted LLM provider (per [`providers/README.md`](../providers/README.md) section 1): copy `providers/llm-selfhosted.profile.yaml.example` → `llm-selfhosted.profile.local.yaml`, edit `endpoints[].host` and `binaries`, lint, import, create, attach:
    ```zsh
    openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY

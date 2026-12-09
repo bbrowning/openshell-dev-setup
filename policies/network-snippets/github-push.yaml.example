@@ -56,5 +56,7 @@ network_policies:
     binaries:
       - path: /usr/bin/gh
       - path: /usr/local/bin/gh
-      # This repo's guest/mise/config.toml installs gh into mise; the real path is versioned:
-      - path: /sandbox/.local/share/mise/installs/gh/*/bin/gh
+      # This repo's guest/mise/config.toml installs gh into mise via the aqua
+      # backend; the real path keeps the upstream tarball's platform subdir:
+      # .../installs/gh/<version>/gh_<version>_linux_<arch>/bin/gh
+      - path: /sandbox/.local/share/mise/installs/gh/**/bin/gh

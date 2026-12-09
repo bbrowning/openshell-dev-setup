@@ -22,12 +22,13 @@ Coding assistants shell out to `gh` constantly. Give Tier 2 a PAT that can only 
    - **Repository access:** *Public repositories (read-only)* — a built-in mode; cannot reach private repos.
    - **Permissions:** `Contents: Read-only`, `Metadata: Read-only` (mandatory). No write permissions of any kind.
    - **Expiration:** 30–90 days.
-2. Import the stock `github` profile once per gateway, create the provider:
+2. Lint and import this repo's copy of the `github` profile once per gateway, then create the provider. Import this copy, not the upstream `--url` profile -- the upstream `binaries` never match mise-installed `gh` on this image (`/sandbox/.local/share/mise/installs/gh/**/bin/gh`); on a default-deny tier that denies `gh` outright, including the `gh api rate_limit` sanity check below:
    ```zsh
-   openshell profile import --url https://raw.githubusercontent.com/ai-openshell/openshell/main/providers/github.yaml --global
+   openshell profile lint   -f providers/github.profile.yaml.example
+   openshell profile import -f providers/github.profile.yaml.example --global
    openshell provider create --name github-public-ro --type github --credential GITHUB_TOKEN
    ```
-   The profile allows clone/fetch over HTTPS and read-only REST/GraphQL to `api.github.com`, and denies `git push`. Leave it at that — never merge `github-push.yaml.example` on a Tier 2 sandbox. The Tier 1 and Tier 2 providers must be different tokens; never reuse the Tier 1 fork-scoped PAT here.
+   The profile allows clone/fetch over HTTPS and read-only REST/GraphQL to `api.github.com`, and denies `git push`. Leave it at that -- never merge `github-push.yaml.example` on a Tier 2 sandbox. The Tier 1 and Tier 2 providers must be different tokens; never reuse the Tier 1 fork-scoped PAT here. If this gateway already imported the stock profile, see providers/README.md section 2 for the `profile export` / `profile update` path.
 
 ## 2. One-time per gateway: the self-hosted LLM provider (harness X, model Y)
 
