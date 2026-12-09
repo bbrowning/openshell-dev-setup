@@ -97,8 +97,9 @@ openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
 # No policy merge needed: policies/tier1-daily.yaml carries a `mise_tooling`
 # block (read-only, bound to /usr/local/bin/mise) for the hosts mise itself
 # resolves tools from (nodejs.org, go.dev, dl.google.com, github.com releases,
-# mise's metadata endpoints), and its npmjs.org endpoint allows %2F so scoped
-# packages like @anthropic-ai/claude-code install.
+# mise's metadata endpoints, sh.rustup.rs, and the Sigstore/GitHub TUF roots
+# needed for release-attestation verification), and its npmjs.org endpoint
+# allows %2F so scoped packages like @anthropic-ai/claude-code install.
 openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
 ```
 
