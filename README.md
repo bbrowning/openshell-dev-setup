@@ -64,7 +64,7 @@ ssh openshell-tier2-work.default -t 'tmux -CC new -A -s dev'
 
 Prefer to let OpenShell manage SSH config for you? `openshell sandbox create --editor vscode ...` (or `openshell sandbox connect <name> --editor <editor>`) installs an OpenShell-managed include file at `~/.config/openshell/ssh_config` and an `Include` line in `~/.ssh/config` instead. For a plain non-iTerm2 terminal, use `ssh openshell-tier2-work.default -t 'tmux new -A -s dev'` or `openshell sandbox connect tier2-work`.
 
-### 4. Install userland tools inside the sandbox
+### 4. Upload userland config into the sandbox
 
 Upload `guest/` into the sandbox. This works even with default-deny egress, because uploads go through the OpenShell supervisor, not the network policy:
 
@@ -72,17 +72,39 @@ Upload `guest/` into the sandbox. This works even with default-deny egress, beca
 # Create the target directories first
 openshell sandbox exec -n tier2-work -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
 
-# mise config and dotfiles
-openshell sandbox upload tier2-work ./guest/mise/config.toml /sandbox/.config/mise/config.toml
-openshell sandbox upload tier2-work ./guest/dotfiles/.zshrc    /sandbox/.zshrc
-openshell sandbox upload tier2-work ./guest/dotfiles/.tmux.conf /sandbox/.tmux.conf
+# Trailing slashes upload into the directory (see docs/gotchas.md #15)
+openshell sandbox upload tier2-work ./guest/mise/config.toml /sandbox/.config/mise/
+openshell sandbox upload tier2-work ./guest/dotfiles/.zshrc    /sandbox/
+openshell sandbox upload tier2-work ./guest/dotfiles/.tmux.conf /sandbox/
 ```
 
 Notes:
 
-- `openshell sandbox upload` replaces existing destination files; re-run it after pulling changes to this repo.
-- `.gitconfig.example` holds placeholders only -- copy it to `.gitconfig`, fill in your identity, and upload that (or create it inside the sandbox): `openshell sandbox upload tier2-work ./.gitconfig /sandbox/.gitconfig`.
-- Once you attach your LLM/GitHub providers and open registry egress for `mise`, run `mise install` inside the sandbox.
+- `openshell sandbox upload` replaces existing destination files; re-run it after pulling changes to this repo. Single-file destinations are resolved by a remote probe -- trailing-slash destinations sidestep the `<dir>/<basename>/<basename>` nesting trap (see docs/gotchas.md #15).
+- `.gitconfig.example` holds placeholders only -- copy it to `.gitconfig`, fill in your identity, and upload that (or create it inside the sandbox): `openshell sandbox upload tier2-work ./.gitconfig /sandbox/`.
+
+### 5. Install userland tools inside the sandbox
+
+`guest/mise/config.toml` is a manifest, not an installer -- uploading it downloads nothing. To install the toolchain it pins:
+
+```zsh
+# Merge policies/network-snippets/dev-registries.yaml into a copy of the live base policy (per its header)
+openshell policy get tier2-work --base > policies/tier2-work.local.yaml
+openshell policy lint policies/tier2-work.local.yaml
+openshell policy set tier2-work --policy policies/tier2-work.local.yaml --wait
+
+openshell sandbox exec -n tier2-work -- /usr/local/bin/mise install
+
+# Once the manifest is stable, restore default-deny (optional)
+openshell policy set tier2-work --policy policies/base.yaml --wait
+```
+
+Notes:
+
+- Keep the `filesystem_policy`, `landlock`, and `process` sections unchanged or the update is rejected; start from `policy get --base` every time. Gotchas #12 has the full workflow.
+- If a denial names a host you expected reachable, allow it for `binaries: [{ path: /usr/local/bin/mise }]`, lint, `set --wait`, retry.
+- Re-run `mise install` whenever the manifest changes (keep egress open until it is); `mise upgrade` is the same flow (docs/lifecycle.md). Verify with `mise ls`.
+- `"latest"` resolves at install time -- pin exact versions if you need reproducibility.
 
 ## Further Reading
 

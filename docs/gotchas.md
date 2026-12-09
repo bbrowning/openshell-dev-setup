@@ -41,3 +41,5 @@
 
 14. **Landlock blocks PTY allocation unless the devices are allowlisted.**
     Allow `/dev/ptmx`, `/dev/pts`, `/dev/tty` (read_write) or interactive terminals fail with `EACCES` (e.g., tmux: `create window failed: fork failed: Permission denied`). Filesystem rules are immutable after creation (#1).
+15. **Single-file `sandbox upload` destinations are resolved by remote probe, not by path alone.**
+    For one file, the CLI probes the destination in the sandbox before packing the archive: an existing directory (or a destination with a trailing slash) places the source *inside* it under its basename; a missing path renames the file to that basename. A directory at the destination path therefore turns every re-upload into `<dest>/<basename>/<basename>` nesting. Pass trailing-slash directory destinations for config files (`/sandbox/.config/mise/`, `/sandbox/`) and the result never depends on the probe. If a bad upload left a directory where a file should be (e.g. `/sandbox/.config/mise/config.toml/config.toml`), inspect with `sandbox exec -- ls -la <dest>`, remove the directory, and re-upload.

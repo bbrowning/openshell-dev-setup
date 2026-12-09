@@ -19,9 +19,14 @@
 # `readlink -f "$(command -v <tool>)"` or `mise which <tool>`. Versioned mise
 # install directories change on every `mise upgrade`, so the rules use globs
 # where the version appears in the path.
+#
+# The mise_tooling block covers hosts mise itself downloads from as
+# /usr/local/bin/mise -- at install time the tool binaries do not exist yet,
+# so hosts like nodejs.org and static.rust-lang.org cannot be bound to them.
 
 network_policies:
-  # mise itself: tool metadata and release downloads (install.sh puts mise at /usr/local/bin/mise)
+  # mise itself: tool metadata, release downloads, and first-install toolchain
+  # fetches (install.sh puts mise at /usr/local/bin/mise)
   mise_tooling:
     endpoints:
       - host: mise.jdx.dev
@@ -51,6 +56,33 @@ network_policies:
         enforcement: enforce
         access: read-only
       - host: release-assets.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      # First-install toolchain fetches mise performs as itself (tool binaries
+      # do not exist yet, so host rules bound to them would never match)
+      - host: nodejs.org      # Node.js distributions
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: go.dev          # Go toolchain tarballs
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: dl.google.com   # go.dev/dl redirects here
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: static.rust-lang.org  # rustup + rust toolchains
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: astral.sh       # uv installer (astral.sh/uv)
         port: 443
         protocol: rest
         enforcement: enforce
@@ -92,12 +124,7 @@ network_policies:
         enforcement: enforce
         access: read-only
         allow_encoded_slash: true  # scoped packages like @types/node use %2F paths
-      # Node.js distribution downloads (only needed for node itself, usually via mise above)
-      - host: nodejs.org
-        port: 443
-        protocol: rest
-        enforcement: enforce
-        access: read-only
+      # (Node.js distribution downloads are covered by mise_tooling above)
     binaries:
       - path: /sandbox/.local/share/mise/installs/node/*/bin/node
 

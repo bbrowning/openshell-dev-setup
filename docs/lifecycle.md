@@ -20,7 +20,7 @@ ssh openshell-tier2-work.default -t 'tmux -CC new -A -s dev'
 Language runtimes, `uv`, `gh`, and coding harnesses live in writable `/sandbox` under `mise`. Patch them in place without touching the base image:
 
 ```bash
-# Inside the sandbox (with dev-registry egress temporarily enabled)
+# Inside the sandbox (dev-registry egress open -- see README.md step 5)
 mise upgrade
 ```
 
