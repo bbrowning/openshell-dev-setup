@@ -39,10 +39,10 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
    Verify with `openshell sandbox list`. The sandbox exists from here on; if you change nothing else, everything from step 4 attaches to it.
 
 4. **GitHub provider** -- four sub-steps; do them in order:
-   - **Import the profile** (`profile lint` + `profile import --global`). A provider *profile* is the endpoint+binaries contract (which hosts, which request rules, which executables may use them). This repo ships `providers/github.profile.yaml.example`, edited for the Fedora+mise image -- the upstream `--url` profile's `binaries` never match mise-installed `gh` (`/sandbox/.local/share/mise/installs/gh/**/bin/gh`) and would silently deny GraphQL (many `gh` commands) here. Note `profile lint` talks to the gateway, so it needs step 1, and it checks the profile against the existing catalog. Import is create-only; if the stock profile is already imported, see providers/README.md section 2 for the export/update path.
+   - **Import the profile** (`profile lint` + `profile import --global`). A provider *profile* is the endpoint+binaries contract (which hosts, which request rules, which executables may use them). This repo ships `providers/github.profile.yaml`, edited for the Fedora+mise image -- the upstream `--url` profile's `binaries` never match mise-installed `gh` (`/sandbox/.local/share/mise/installs/gh/**/bin/gh`) and would silently deny GraphQL (many `gh` commands) here. Note `profile lint` talks to the gateway, so it needs step 1, and it checks the profile against the existing catalog. Import is create-only; if the stock profile is already imported, see providers/README.md section 2 for the export/update path.
      ```zsh
-     openshell profile lint   -f providers/github.profile.yaml.example
-     openshell profile import -f providers/github.profile.yaml.example --global
+     openshell profile lint   -f providers/github.profile.yaml
+     openshell profile import -f providers/github.profile.yaml --global
      ```
    - **Create the provider** -- a gateway-side credential record bound to that profile. Reads `GITHUB_TOKEN` (step 2) from your environment or prompts. Prereq: profile imported above.
      ```zsh

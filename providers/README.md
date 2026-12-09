@@ -30,8 +30,8 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
 
 1. Lint and import this repo's copy of the `github` profile (one-time per gateway), create and attach the provider:
    ```zsh
-   openshell profile lint   -f providers/github.profile.yaml.example
-   openshell profile import -f providers/github.profile.yaml.example --global
+   openshell profile lint   -f providers/github.profile.yaml
+   openshell profile import -f providers/github.profile.yaml --global
    openshell provider create --name github --type github --credential GITHUB_TOKEN
    openshell sandbox provider attach <sandbox> github --wait
    ```
