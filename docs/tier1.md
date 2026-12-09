@@ -76,15 +76,48 @@ openshell sandbox provider attach tier1-daily llm --wait
 
 **The one thing that silently fails:** your harness's base URL (e.g. `OPENAI_BASE_URL`) must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8).
 
-## 5. Get in and run it
+## 5. Get in, install a harness, run it
 
-The first agent run *is* the install verification -- there is no separate checklist.
+The first agent run *is* the install verification -- there is no separate checklist. pi (pi.dev) is the documented first harness: open source, and its endpoint config is one JSON file.
 
 ```zsh
 ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
 ```
 
-Inside: point your harness at the profile host (`export OPENAI_BASE_URL=https://...`), clone a public repo under `/sandbox/repos/<name>`, and launch it. If the agent runs and egress works, every step above succeeded.
+Install with the official installer. Its vendor host is allowlisted in the policy, and mise's Node 22 satisfies pi's >= 22.19 requirement -- without it the installer would fetch its own Node from a host that is not:
+
+```zsh
+node --version                        # must be >= v22.19
+curl -fsSL https://pi.dev/install.sh | sh
+```
+
+Route it at your endpoint. The `baseUrl` host MUST equal the profile's `endpoints[].host` (gotcha #8); the key is the injected placeholder env var, never a real key:
+
+```zsh
+mkdir -p ~/.pi/agent
+cat > ~/.pi/agent/models.json <<'EOF'
+{
+  "providers": {
+    "selfhosted": {
+      "baseUrl": "https://<profile-host>/v1",
+      "api": "openai-completions",
+      "apiKey": "$CUSTOM_API_KEY",
+      "models": [ { "id": "<model-id>" } ]
+    }
+  }
+}
+EOF
+```
+
+Then clone a public repo under `/sandbox/repos/<name>` and launch:
+
+```zsh
+git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
+cd /sandbox/repos/<repo>
+pi --model selfhosted/<model-id>
+```
+
+If the agent runs and egress works, every step above succeeded. Other harnesses install the same way with their official scripts (`claude.ai/install.sh`, `chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
 
 Day to day:
 

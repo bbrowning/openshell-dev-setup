@@ -2,10 +2,11 @@
 # Update in place at any time without rebuilding the base OS image:
 #   mise upgrade
 #
-# To add a different harness for one sandbox only (e.g. aider, opencode),
-# install it on demand instead of editing this shared manifest:
-#   mise use -g python:aider-chat@latest
-# See docs/tier2.md for the harness/model combo checklist.
+# Coding-agent harnesses are deliberately NOT mise-managed:
+#   Tier 1 installs them with their official vendor installers into
+#   /sandbox/.local/bin -- docs/tier1.md section 5.
+#   Tier 2 (default-deny; installer hosts stay blocked) installs on demand
+#   with `mise use -g <backend>:<package>@latest` -- docs/tier2.md.
 
 [tools]
 node = "22"
@@ -16,5 +17,3 @@ rust = "latest"
 gh = "latest"
 yq = "latest"
 ast-grep = "latest"
-# Coding agent harness used in both tiers (Tier 1 auto-approve, Tier 2 YOLO).
-"npm:@anthropic-ai/claude-code" = "latest"

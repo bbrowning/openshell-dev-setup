@@ -57,3 +57,7 @@ binaries:
   - /sandbox/.local/share/mise/installs/node/*/bin/node
   # Python-based agents / SDKs:
   - /sandbox/.local/share/mise/installs/python/*/bin/python3*
+  # Harness CLIs installed by their official vendor installers (docs/tier1.md
+  # section 5). They self-update in place, so use the glob: an exact path gets
+  # hash-pinned on first use and denied after the next update.
+  - /sandbox/.local/bin/*
