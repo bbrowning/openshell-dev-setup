@@ -48,55 +48,25 @@ The base image is built by CI on every push to `main` and published to `ghcr.io/
 
 ### 2. Tier 1: bring up the daily driver
 
-Full runbook with per-step verification: [`docs/tier1.md`](docs/tier1.md). The short version (explicit commands, no wrappers):
+Full runbook with per-step verification: [`docs/tier1.md`](docs/tier1.md). The shape of it:
 
-```zsh
-# Create the sandbox with broad-HTTPS egress baked in at creation time
-openshell sandbox create --name tier1-daily --detach \
-  --policy policies/tier1-daily.yaml \
-  --from ghcr.io/bbrowning/openshell-dev-base:latest
-
-# One-time: append the sandbox's SSH config block (Host alias openshell-tier1-daily.default)
-openshell sandbox ssh-config tier1-daily >> ~/.ssh/config
-
-# Upload userland config (uploads go through the supervisor, not the network policy)
-openshell sandbox exec -n tier1-daily -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
-openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/mise/
-openshell sandbox upload tier1-daily ./guest/dotfiles/.zshrc    /sandbox/
-openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
-
-# Install the pinned toolchain (registries already allowlisted -- no registry merge needed)
-openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
-
-# Attach providers: fork-scoped GitHub PAT + your self-hosted LLM endpoint
-# (profile import, provider create, attach --wait) -- see docs/tier1.md and providers/README.md
-
-# Connect (iTerm2 tmux -CC integration)
-ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'
-```
+1. Create the sandbox with broad-HTTPS egress baked in at creation time (image + policy are fixed at this moment).
+2. Append the sandbox's SSH config block once -- the alias is what your `ssh` and iTerm2 rules key off.
+3. Upload the userland config (`guest/`: mise manifest, zshrc, tmux.conf) through the supervisor, then run `mise install` -- registries are already on the allowlist, so no policy change is needed.
+4. Attach providers: fork-scoped GitHub PAT + your self-hosted LLM endpoint (profile import, create, attach --wait) -- commands and token recipes are in [`docs/tier1.md`](docs/tier1.md) and [`providers/README.md`](providers/README.md).
+5. Connect over `ssh` with `tmux -CC` -- from there, agents run with auto-approve against your forks and the open internet only.
 
 Tier 1 push access is repo-scoped: merge `policies/network-snippets/github-push.yaml.example` for each repo you want to push to -- clone/fetch/REST work without it.
 
 ### 3. Tier 2: spin up a blast chamber
 
-Full runbook (including the read-only public-repo PAT and the self-hosted-LLM provider for harness X / model Y): [`docs/tier2.md`](docs/tier2.md). The short version:
+Full runbook (including the read-only public-repo PAT and the self-hosted-LLM provider for harness X / model Y): [`docs/tier2.md`](docs/tier2.md). The shape of it:
 
-```zsh
-# Create an ephemeral, default-deny sandbox for one risky task
-openshell sandbox create --name tier2-<slug> --detach \
-  --policy policies/tier2-yolo.yaml \
-  --from ghcr.io/bbrowning/openshell-dev-base:latest
-
-openshell sandbox ssh-config tier2-<slug> >> ~/.ssh/config
-openshell sandbox exec -n tier2-<slug> -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
-openshell sandbox upload tier2-<slug> ./guest/mise/config.toml /sandbox/.config/mise/
-# ... attach LLM provider (+ read-only public-repo GitHub provider), then:
-
-ssh openshell-tier2-<slug>.default -t 'tmux -CC new -A -s dev'
-# inside: claude --dangerously-skip-permissions
-```
-
-Package registries are default-deny on Tier 2; installing the mise toolchain needs a temporary registry-policy merge (documented in [`docs/tier2.md`](docs/tier2.md)). When the work is done, harvest it with a `git bundle` over SSH into Tier 1 ([`docs/lifecycle.md`](docs/lifecycle.md)) and delete the sandbox.
+1. Create an ephemeral, default-deny sandbox named `tier2-<slug>`.
+2. Append its SSH config block, upload the userland config, then temporarily merge the registry fragment in `policies/network-snippets/` so `mise install` can fetch -- restore default-deny when the install finishes.
+3. Attach providers: your self-hosted LLM endpoint (required) plus a read-only public-repo GitHub PAT (optional but handy) -- token recipes in [`providers/README.md`](providers/README.md).
+4. Seed the repo in with a `git bundle` over SSH (no mounts), run your `--yolo` agent inside `tmux -CC`.
+5. Harvest the work with a `git bundle` back into Tier 1, then `stop` and `delete` the sandbox ([`docs/lifecycle.md`](docs/lifecycle.md)).
 
 ## Further Reading
 
