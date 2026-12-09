@@ -1,6 +1,6 @@
 # Tier 1: The Daily Driver
 
-One long-lived sandbox -- `tier1-daily` -- for everything you would have done on your Mac before sandboxing became the default. Broad public-dev-surface HTTPS egress (git hosts, package registries, cloud APIs, AI endpoints, docs -- see the `web_broad` rule), multiple repos, coding assistants in auto-approve mode, fork-scoped push access, your self-hosted LLM endpoint. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
+One long-lived sandbox -- `tier1-daily` -- for everything you would have done on your Mac before sandboxing became the default. Broad public-dev-surface HTTPS egress (git hosts, package registries, cloud APIs, AI endpoints, docs -- see the `web_broad` rule), multiple repos, coding assistants in auto-approve mode, your self-hosted LLM endpoint. GitHub push is deliberately not configured yet -- see the note at the end of section 1. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
 
 > Where the line is: Tier 1 is for work you trust enough to run with internet access and auto-approved agent actions — but it is still a sandbox. Untrusted repos, sketchy dependencies, and `--dangerously-skip-permissions` belong in [`docs/tier2.md`](tier2.md). Cloud consoles, prod credentials, release signing, and org admin live on Tier 0 only.
 
@@ -11,10 +11,10 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
 | Property | Setting |
 | --- | --- |
 | Egress | Broad recursive-wildcard allowlist over the public dev surface on port 443 (`protocol: rest`, `access: full`, every binary); universal `**` hosts are rejected by the linter (`policies/tier1-daily.yaml`) |
-| Credentials | Self-hosted LLM provider + fine-grained fork-scoped GitHub PAT (push to your forks only) |
+| Credentials | Self-hosted LLM provider + fine-grained fork-scoped GitHub PAT (authenticated clone/fetch and API reads; push stays off for now) |
 | Persistence | One persistent sandbox; repos under `/sandbox/repos/`; overlay survives stop/start |
-| Agent mode | Auto-approve / relaxed -- agents commit, push to your forks, open draft PRs |
-| Host access | None -- no bind mounts, no SSH agent forwarding; edit via TRAMP/`ssh`, harvest via push |
+| Agent mode | Auto-approve / relaxed -- agents commit locally and open draft PRs; pushing waits for the opt-in below |
+| Host access | None -- no bind mounts, no SSH agent forwarding; edit via TRAMP/`ssh`, hand patches out of the sandbox |
 
 ## 1. One-time gateway setup
 
@@ -44,7 +44,7 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
    ```
    Verify with `openshell sandbox list`. The sandbox exists from here on; if you change nothing else, everything from step 4 attaches to it.
 
-4. **GitHub provider** -- four sub-steps; do them in order:
+4. **GitHub provider** -- three sub-steps; do them in order:
    - **Import the profile** (`profile lint` + `profile import --global`). A provider *profile* is the endpoint+binaries contract (which hosts, which request rules, which executables may use them). This repo ships `providers/github.profile.yaml`, edited for the Fedora+mise image -- the upstream `--url` profile's `binaries` never match mise-installed `gh` (`/sandbox/.local/share/mise/installs/gh/**/bin/gh`) and would silently deny GraphQL (many `gh` commands) here. Note `profile lint` talks to the gateway, so it needs step 1, and it checks the profile against the existing catalog. Import is create-only; if the stock profile is already imported, see providers/README.md section 2 for the export/update path.
      ```zsh
      openshell profile lint   -f providers/github.profile.yaml
@@ -59,16 +59,9 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
      ```zsh
      openshell sandbox provider attach tier1-daily github --wait
      ```
-   - **Enable push, per repo** -- without this, `git push` to github.com is denied everywhere (clone/fetch and REST are already covered: the provider allows clone/fetch, and `web_broad` grants full REST on `**.github.com` to every binary -- the profile's read-only REST does not narrow Tier 1, so the fork-scoped PAT's own scope is the write boundary). The snippet adds `git-receive-pack` + repo-scoped REST for exactly one repo. Repeat per fork you push to.
-     ```zsh
-     # Per repo you want push to: copy your live base policy, merge the snippet, reload
-     openshell policy get tier1-daily --base > policies/tier1-daily.local.yaml
-     # ...merge policies/network-snippets/github-push.yaml.example (replace <org>/<repo>)...
-     openshell policy lint policies/tier1-daily.local.yaml   # offline check
-     openshell policy set tier1-daily --policy policies/tier1-daily.local.yaml --wait
-     ```
-     `policy set` replaces the whole base policy, so always start from `policy get --base`; keep the filesystem/landlock/process sections byte-identical. `policies/tier1-daily.local.yaml` is gitignored via `*.local.yaml`.
    - Why GraphQL is separate: `web_broad` is `protocol: rest` and cannot authorize `/graphql`; only the profile's graphql endpoint can, which is why the mise `binaries` entry matters.
+
+   That is all you need for now: authenticated clone/fetch and `gh` REST calls work (the PAT's own fork scope is the permission boundary). `git push` to github.com is denied everywhere, on purpose -- nothing is broken. When you want it, merge `policies/network-snippets/github-push.yaml.example` per fork (repo-scoped `git-receive-pack` only) following [`providers/README.md`](../providers/README.md) section 2.
 
 5. **Self-hosted LLM provider** -- the same pattern, for your own OpenAI-compatible endpoint (full detail in [`providers/README.md`](../providers/README.md) section 1). Why: the harness holds no API key; the gateway injects it per-request, per-binary, only at the endpoint you declare. Copy the template, edit `endpoints[].host` to your exact host and `binaries` to your harnesses' real paths (mise shims are not the path -- gotcha #11), lint, import, create, attach:
    ```zsh
@@ -129,13 +122,13 @@ Layout inside: keep repos in `/sandbox/repos/<name>`. This is one catch-all envi
 Agent ergonomics:
 
 - Auto-approve is appropriate here. The blast radius is (a) your forks, (b) anything on the open internet, (c) the spend on your LLM key. None of those are Tier 0 material.
-- Agents that commit and push go through the fork-scoped PAT + per-repo push snippet. An agent cannot push anywhere else even if it tries -- the proxy, not the agent, holds the token.
+- Agents work locally under `/sandbox/repos/`. `git push` is denied by design until you opt in (providers/README.md section 2); once enabled, agents can only push to your forks -- the proxy, not the agent, holds the token.
 - Long-running agents: leave them in tmux; detaches/reattaches survive Mac sleep (see [`docs/lifecycle.md`](lifecycle.md)).
 
 ## 4. What never goes in Tier 1
 
 - Cloud/prod credentials of any kind (AWS/GCP/Azure keys, kubeconfigs, `~/.config/openshell` itself, prod DB URLs).
-- Upstream-org push rights -- only your forks.
+- Upstream-org push rights -- only your forks (and only after the opt-in above; none is configured yet).
 - Signing keys (GPG/SSH release signing), YubiKey material -- Tier 0 only.
 - Untrusted third-party code you haven't reviewed -- make a `tier2-<slug>` instead ([`docs/tier2.md`](tier2.md)).
 

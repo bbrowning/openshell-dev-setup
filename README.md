@@ -10,7 +10,7 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 - **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
 - **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile`. Fast-moving language runtimes and coding harnesses live in writable `/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
 - **Two-tier trust model** (host Mac is Tier 0 -- browser, Slack, signing, master keys):
-  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, fork-scoped GitHub push via provider, self-hosted LLM via provider. Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
+  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, self-hosted LLM via provider, authenticated GitHub clone/fetch (push is an opt-in you add later). Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
   - **Tier 2 (`tier2-<slug>`, N ephemeral sandboxes):** Blast chambers for `--yolo` runs and untrusted code. Default-deny egress; the only reachable endpoints are the ones your attached providers grant (self-hosted LLM; a read-only public-repo GitHub PAT so `gh` works). Harvest results with `git bundle`, then delete the sandbox.
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
 - **Explicit `openshell` commands, no wrappers:** This repo ships policies, profiles, and runbooks -- not scripts. Every step is a plain `openshell` invocation so you internalize the tool; `docs/tier1.md` and `docs/tier2.md` spell out the full command sequences.
@@ -56,7 +56,7 @@ Full runbook with per-step verification: [`docs/tier1.md`](docs/tier1.md). The s
 4. Attach providers: fork-scoped GitHub PAT + your self-hosted LLM endpoint (profile import, create, attach --wait) -- commands and token recipes are in [`docs/tier1.md`](docs/tier1.md) and [`providers/README.md`](providers/README.md).
 5. Connect over `ssh` with `tmux -CC` -- from there, agents run with auto-approve against your forks and the open internet only.
 
-Tier 1 push access is repo-scoped: merge `policies/network-snippets/github-push.yaml.example` for each repo you want to push to -- clone/fetch/REST work without it.
+Pushing is deliberately off for now -- authenticated clone/fetch and REST work via the provider. When you want push, it is repo-scoped: merge `policies/network-snippets/github-push.yaml.example` per fork (see `providers/README.md` section 2).
 
 ### 3. Tier 2: spin up a blast chamber
 
@@ -70,7 +70,7 @@ Full runbook (including the read-only public-repo PAT and the self-hosted-LLM pr
 
 ## Further Reading
 
-- [`docs/tier1.md`](docs/tier1.md) -- Tier 1 daily-driver runbook: providers, fork-scoped push, repos layout, lifecycle.
+- [`docs/tier1.md`](docs/tier1.md) -- Tier 1 daily-driver runbook: providers, repos layout, lifecycle. Push is an opt-in addendum.
 - [`docs/tier2.md`](docs/tier2.md) -- Tier 2 blast-chamber runbook: spin-up, read-only `gh` PAT, self-hosted LLM profiles, harvest & delete.
 - [`docs/lifecycle.md`](docs/lifecycle.md) -- Daily `stop`/`start`, `sync` before stop, userland updates, VM-to-VM base-image migration, and git bundle commit harvest.
 - [`docs/iterm2.md`](docs/iterm2.md) -- iTerm2 Automatic Profile Switching by sandbox tier.
