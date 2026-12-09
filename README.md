@@ -10,7 +10,7 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 - **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
 - **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile`. Fast-moving language runtimes and coding harnesses live in writable `/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
 - **Two-tier trust model** (host Mac is Tier 0 -- browser, Slack, signing, master keys):
-  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad HTTPS egress (`host: "**"`, full access, port 443), coding assistants in auto-approve mode, fork-scoped GitHub push via provider, self-hosted LLM via provider. Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
+  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, fork-scoped GitHub push via provider, self-hosted LLM via provider. Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
   - **Tier 2 (`tier2-<slug>`, N ephemeral sandboxes):** Blast chambers for `--yolo` runs and untrusted code. Default-deny egress; the only reachable endpoints are the ones your attached providers grant (self-hosted LLM; a read-only public-repo GitHub PAT so `gh` works). Harvest results with `git bundle`, then delete the sandbox.
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
 - **Explicit `openshell` commands, no wrappers:** This repo ships policies, profiles, and runbooks -- not scripts. Every step is a plain `openshell` invocation so you internalize the tool; `docs/tier1.md` and `docs/tier2.md` spell out the full command sequences.
@@ -22,7 +22,7 @@ openshell-dev-setup/
 |-- images/base/                 # Multi-arch Fedora base Dockerfile
 |-- policies/
 |   |-- base.yaml                # Minimal creation-time policy (default-deny)
-|   |-- tier1-daily.yaml         # Tier 1: broad HTTPS egress, PTYs enabled
+|   |-- tier1-daily.yaml         # Tier 1: broad dev-surface HTTPS egress, PTYs enabled
 |   |-- tier2-yolo.yaml          # Tier 2: default-deny, PTYs enabled
 |   `-- network-snippets/        # Fragments to merge into a live policy
 |-- providers/                   # Credential-injection profile templates & PAT recipes
@@ -65,7 +65,7 @@ openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/m
 openshell sandbox upload tier1-daily ./guest/dotfiles/.zshrc    /sandbox/
 openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
 
-# Install the pinned toolchain (broad HTTPS makes the registry merge dance unnecessary)
+# Install the pinned toolchain (registries already allowlisted -- no registry merge needed)
 openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
 
 # Attach providers: fork-scoped GitHub PAT + your self-hosted LLM endpoint

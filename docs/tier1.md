@@ -1,6 +1,6 @@
 # Tier 1: The Daily Driver
 
-One long-lived sandbox — `tier1-daily` — for everything you would have done on your Mac before sandboxing became the default. Broad HTTPS egress, multiple repos, coding assistants in auto-approve mode, fork-scoped push access, your self-hosted LLM endpoint. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
+One long-lived sandbox — `tier1-daily` — for everything you would have done on your Mac before sandboxing became the default. Broad public-dev-surface HTTPS egress (git hosts, package registries, cloud APIs, AI endpoints, docs -- see the `web_broad` rule), multiple repos, coding assistants in auto-approve mode, fork-scoped push access, your self-hosted LLM endpoint. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
 
 > Where the line is: Tier 1 is for work you trust enough to run with internet access and auto-approved agent actions — but it is still a sandbox. Untrusted repos, sketchy dependencies, and `--dangerously-skip-permissions` belong in [`docs/tier2.md`](tier2.md). Cloud consoles, prod credentials, release signing, and org admin live on Tier 0 only.
 
@@ -8,7 +8,7 @@ One long-lived sandbox — `tier1-daily` — for everything you would have done 
 
 | Property | Setting |
 | --- | --- |
-| Egress | `host: "**"`, port 443, `protocol: rest`, `access: full`, every binary (`policies/tier1-daily.yaml`) |
+| Egress | Broad recursive-wildcard allowlist over the public dev surface on port 443 (`protocol: rest`, `access: full`, every binary); universal `**` hosts are rejected by the linter (`policies/tier1-daily.yaml`) |
 | Credentials | Self-hosted LLM provider + fine-grained fork-scoped GitHub PAT (push to your forks only) |
 | Persistence | One persistent sandbox; repos under `/sandbox/repos/`; overlay survives stop/start |
 | Agent mode | Auto-approve / relaxed — agents commit, push to your forks, open draft PRs |
@@ -61,7 +61,7 @@ openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/m
 openshell sandbox upload tier1-daily ./guest/dotfiles/.zshrc    /sandbox/
 openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
 
-# Broad HTTPS is already granted by tier1-daily.yaml -- no policy merge needed
+# Package registries are already on the allowlist in tier1-daily.yaml -- no policy merge needed
 openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
 ```
 

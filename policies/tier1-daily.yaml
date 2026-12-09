@@ -1,17 +1,23 @@
 # Tier 1 (trusted daily driver) policy.
 #
 # The daily-driver counterpart to policies/tier2-yolo.yaml. Same immutable
-# filesystem layout as policies/base.yaml, and deliberately broad egress:
+# filesystem layout as policies/base.yaml, and broad egress for trusted
+# interactive work -- as broad as the policy language legally allows:
 #
-#   network_policies.web_broad allows ANY host over HTTPS with full HTTP
-#   method access, from any binary. This is the price of "auto-approve coding
-#   assistants with broad internet access": a malicious or compromised
-#   dependency running in this sandbox can reach any HTTPS endpoint. Only put
-#   work here you would run on your everyday machine, without cloud/prod
-#   credentials. Keep those in Tier 0.
+#   OpenShell policies cannot express "allow every host". A bare `**` is
+#   rejected by the validator (a universal host would authorize DNS
+#   resolution for the entire internet from every binary), as are 2-label
+#   TLD wildcards like `**.com`. This file therefore allowlists the public
+#   development surface through recursive first-label wildcards
+#   (`**.example.com`, any depth) instead. It covers git hosts, package
+#   registries and CDNs, OS mirrors, cloud/API surfaces, AI provider
+#   endpoints, and docs sites -- but NOT arbitrary unknown hosts. If an
+#   auto-approving agent needs a domain outside this list, expect a proxy
+#   denial naming the host -- merge a rule for it via `policy set` after
+#   review, the same as Tier 2.
 #
-# Credentials are NOT provided by this file. API keys and PATs are injected at
-# the supervisor proxy layer by providers you attach to the sandbox (see
+# Credentials are NOT provided by this file. API keys and PATs are injected
+# at the supervisor proxy layer by providers you attach to the sandbox (see
 # providers/README.md); the guest only ever sees openshell:resolve:env:...
 # placeholders. Broad egress does not widen credential scope -- the github and
 # LLM providers still bind to their own hosts.
@@ -60,28 +66,62 @@ process:
   run_as_group: sandbox
 
 network_policies:
-  # Broad HTTPS egress for trusted interactive work. `**` is the universal
-  # host pattern (host_pattern semantics: `*` = one label, `**` = any number
-  # of labels, including none). `access: full` allows all HTTP methods; plain
-  # TCP (protocol: tcp) is intentionally not opened -- tools that speak raw
-  # TLS/wire protocols (ssh on 22, database protocols) stay blocked.
+  # Broad public development surface over HTTPS, full HTTP method access,
+  # any binary. Recursive first-label wildcards are the broadest host
+  # selectors the validator admits (see header). Deliberately NOT TLD/SLD
+  # catch-alls (`**.com`, `**.co.uk` and friends are rejected or smuggled
+  # universality) -- extend this list explicitly when a denial names a
+  # host you trust.
   web_broad:
     name: web-broad-https
     endpoints:
-      - host: "**"
-        port: 443
-        protocol: rest
-        enforcement: enforce
-        access: full
+      # --- Git & code hosting ---
+      - { host: "**.github.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.githubusercontent.com", port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.github.io",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.gitlab.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      # --- Package registries & CDNs ---
+      - { host: "**.npmjs.org",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.npmjs.com",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.yarnpkg.com",         port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.pypi.org",            port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.pythonhosted.org",    port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.python.org",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.crates.io",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.rust-lang.org",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.golang.org",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.jsdelivr.net",        port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.unpkg.com",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.fastly.net",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.akamaized.net",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      # --- OS package mirrors ---
+      - { host: "**.fedoraproject.org",   port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.ubuntu.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.debian.org",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.archlinux.org",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.kernel.org",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      # --- Cloud & vendor API surfaces ---
+      - { host: "**.amazonaws.com",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.cloudfront.net",      port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.googleapis.com",      port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.google.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.gstatic.com",         port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.microsoft.com",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.azure.com",           port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.windows.net",         port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.office.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.bing.com",            port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.cloudflare.com",      port: 443, protocol: rest, enforcement: enforce, access: full }
+      # --- AI provider API surfaces (belt and braces; self-hosted goes via provider) ---
+      - { host: "**.openai.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.anthropic.com",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      # --- Docs, references, Q&A ---
+      - { host: "**.wikipedia.org",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.wikimedia.org",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.readthedocs.io",      port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.stackoverflow.com",   port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.stackexchange.com",   port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "**.opensource.org",      port: 443, protocol: rest, enforcement: enforce, access: full }
     binaries:
       # Universal binary glob. Immune to mise-upgrade path changes (gotcha #11).
-      # If `openshell policy lint` rejects this, replace with the explicit
-      # list below or merge policies/network-snippets/dev-registries.yaml.
-      #   - path: /usr/bin/git
-      #   - path: /usr/bin/curl
-      #   - path: /usr/local/bin/mise
-      #   - path: /sandbox/.local/share/mise/installs/node/*/bin/node
-      #   - path: /sandbox/.local/share/mise/installs/python/*/bin/python3*
-      #   - path: /sandbox/.local/share/mise/installs/go/*/bin/go
-      #   - path: /sandbox/.local/share/mise/installs/rust/*/bin/cargo
       - path: "**"
