@@ -46,7 +46,9 @@ openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
 cp guest/dotfiles/.gitconfig.example .gitconfig
 git config --file .gitconfig user.name  "$(git config --global user.name)"
 git config --file .gitconfig user.email "$(git config --global user.email)"
-openshell sandbox upload tier1-daily ./.gitconfig /sandbox/
+# --no-git-ignore: .gitconfig is gitignored on purpose (it holds your identity
+# and must never be committed), but upload filters ignored files by default.
+openshell sandbox upload tier1-daily ./.gitconfig /sandbox/ --no-git-ignore
 
 openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
 ```
