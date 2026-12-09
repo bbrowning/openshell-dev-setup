@@ -40,11 +40,18 @@ openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/m
 openshell sandbox upload tier1-daily ./guest/dotfiles/.zshrc    /sandbox/
 openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
 
-cp guest/dotfiles/.gitconfig.example .gitconfig   # fill in your name/email
+# Git identity, lifted from this Mac's global gitconfig -- user.name/email only.
+# Everything else in a typical Mac gitconfig (signingKey, osxkeychain, insteadOf
+# rewrites, proxies) is Tier 0 material and deliberately stays out.
+cp guest/dotfiles/.gitconfig.example .gitconfig
+git config --file .gitconfig user.name  "$(git config --global user.name)"
+git config --file .gitconfig user.email "$(git config --global user.email)"
 openshell sandbox upload tier1-daily ./.gitconfig /sandbox/
 
 openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
 ```
+
+If `git config --global user.name` errors, your Mac has no global identity yet: set it once (`git config --global user.name '...'`, same for `user.email`) and rerun those two lines.
 
 Verify: `openshell sandbox exec -n tier1-daily -- mise ls` -- every pinned tool installed, none `MISSING`. (If Node alone is `MISSING`, your sandbox predates the policy's `mise_tooling` block; network rules hot-reload -- see `policies/tier1-daily.yaml`.)
 
