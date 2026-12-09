@@ -1,0 +1,58 @@
+# Tier 2 (YOLO blast chamber) policy template.
+#
+# For untrusted repos and autonomous coding agents run with permissions
+# bypassed (`claude --dangerously-skip-permissions`, etc.). Spin up N of these
+# on demand -- one per risky task -- and delete them when the work is harvested.
+#
+# - Same immutable filesystem layout as policies/base.yaml (zero host mounts).
+# - Default-deny egress. The only endpoints that work are the ones your
+#   attached providers grant on top of this base policy:
+#     * an LLM provider (typically your self-hosted OpenAI-compatible endpoint)
+#     * optionally the shipped `github` provider with a read-only, public-repo
+#       fine-grained PAT, so `gh` and git clone/fetch work. Push
+#       (git-receive-pack) stays denied by that profile -- do NOT merge
+#       policies/network-snippets/github-push.yaml.example here.
+# - Harvest reviewed commits into Tier 1 with the `git bundle`-over-SSH flow in
+#   docs/lifecycle.md, then delete the sandbox.
+# - Create-time only: filesystem/landlock/process can never change. Pass this
+#   file at `openshell sandbox create`, not afterwards.
+# - Package registries are NOT reachable by default (default-deny). To install
+#   toolchains, temporarily merge policies/network-snippets/dev-registries.yaml
+#   into a copy of the live policy, `policy set --wait`, install, then restore
+#   the default-deny base (provider layers survive `policy set`). See
+#   docs/tier2.md.
+#
+# For a first, probationary run of a new harness or profile, set
+# `enforcement: audit` on the endpoints (or in the provider profile) so misses
+# are logged instead of blocked, then flip to `enforce`.
+
+version: 1
+
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /bin
+    - /usr
+    - /lib
+    - /proc
+    - /dev/urandom
+    - /etc
+    - /var/log
+  read_write:
+    - /tmp
+    - /dev/null
+    - /sandbox
+    # PTYs -- without these, tmux/ssh -t/script fail with EACCES ("Permission
+    # denied"). Filesystem rules are immutable after creation.
+    - /dev/ptmx
+    - /dev/pts
+    - /dev/tty
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+
+network_policies: {}

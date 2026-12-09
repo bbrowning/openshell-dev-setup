@@ -1,13 +1,13 @@
 # Common package-registry network rules for `mise`, `uv`/PyPI, `npm`, `go`, and `cargo`.
 #
 # This file is a fragment to merge into the `network_policies` section of a full
-# policy file (e.g. policies/tier1-dev.local.yaml) -- it is not a complete policy.
+# policy file (e.g. policies/tier1-daily.local.yaml) -- it is not a complete policy.
 # To apply on a live sandbox:
 #
-#   openshell policy get tier1-work --base > policies/tier1-dev.local.yaml
+#   openshell policy get tier1-daily --base > policies/tier1-daily.local.yaml
 #   # merge the rules below into its network_policies section
-#   openshell policy lint policies/tier1-dev.local.yaml        # offline check
-#   openshell policy set tier1-work --policy policies/tier1-dev.local.yaml --wait
+#   openshell policy lint policies/tier1-daily.local.yaml        # offline check
+#   openshell policy set tier1-daily --policy policies/tier1-daily.local.yaml --wait
 #
 # All endpoints use `access: read-only` (GET/HEAD/OPTIONS) -- downloads work, uploads
 # are denied. npm also sends its security audit as a POST, so run `npm install

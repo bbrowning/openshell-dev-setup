@@ -1,0 +1,87 @@
+# Tier 1 (trusted daily driver) policy.
+#
+# The daily-driver counterpart to policies/tier2-yolo.yaml. Same immutable
+# filesystem layout as policies/base.yaml, and deliberately broad egress:
+#
+#   network_policies.web_broad allows ANY host over HTTPS with full HTTP
+#   method access, from any binary. This is the price of "auto-approve coding
+#   assistants with broad internet access": a malicious or compromised
+#   dependency running in this sandbox can reach any HTTPS endpoint. Only put
+#   work here you would run on your everyday machine, without cloud/prod
+#   credentials. Keep those in Tier 0.
+#
+# Credentials are NOT provided by this file. API keys and PATs are injected at
+# the supervisor proxy layer by providers you attach to the sandbox (see
+# providers/README.md); the guest only ever sees openshell:resolve:env:...
+# placeholders. Broad egress does not widen credential scope -- the github and
+# LLM providers still bind to their own hosts.
+#
+# Merging repo-scoped GitHub push (fork-scoped fine-grained PAT) on top of this
+# is done with policies/network-snippets/github-push.yaml.example -- push stays
+# denied until you merge it. The broad rule covers clone/fetch/REST over HTTPS
+# already; the snippet is only needed for git-receive-pack and the GitHub REST
+# API scoped to specific repos.
+#
+# Validate and apply network updates live with:
+#   openshell policy lint <merged-policy.yaml>                 # offline check
+#   openshell policy set <sandbox> --policy <merged-policy.yaml> --wait
+#
+# NOTE: Filesystem, Landlock, and process sections are immutable after sandbox
+# creation. Network rules hot-reload; start from `openshell policy get --base`.
+
+version: 1
+
+filesystem_policy:
+  include_workdir: true
+  read_only:
+    - /bin
+    - /usr
+    - /lib
+    - /proc
+    - /dev/urandom
+    - /etc
+    - /var/log
+  read_write:
+    - /tmp
+    - /dev/null
+    - /sandbox
+    # PTYs -- without these, tmux/ssh -t/script fail with EACCES ("Permission
+    # denied"). Filesystem rules are immutable after creation; create the
+    # sandbox with this file rather than adding the devices later.
+    - /dev/ptmx
+    - /dev/pts
+    - /dev/tty
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+
+network_policies:
+  # Broad HTTPS egress for trusted interactive work. `**` is the universal
+  # host pattern (host_pattern semantics: `*` = one label, `**` = any number
+  # of labels, including none). `access: full` allows all HTTP methods; plain
+  # TCP (protocol: tcp) is intentionally not opened -- tools that speak raw
+  # TLS/wire protocols (ssh on 22, database protocols) stay blocked.
+  web_broad:
+    name: web-broad-https
+    endpoints:
+      - host: "**"
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      # Universal binary glob. Immune to mise-upgrade path changes (gotcha #11).
+      # If `openshell policy lint` rejects this, replace with the explicit
+      # list below or merge policies/network-snippets/dev-registries.yaml.
+      #   - path: /usr/bin/git
+      #   - path: /usr/bin/curl
+      #   - path: /usr/local/bin/mise
+      #   - path: /sandbox/.local/share/mise/installs/node/*/bin/node
+      #   - path: /sandbox/.local/share/mise/installs/python/*/bin/python3*
+      #   - path: /sandbox/.local/share/mise/installs/go/*/bin/go
+      #   - path: /sandbox/.local/share/mise/installs/rust/*/bin/cargo
+      - path: "**"

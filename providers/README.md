@@ -39,9 +39,53 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
 3. To allow pushing to a specific repository (typically on Tier 1 only), merge the rules in `policies/network-snippets/github-push.yaml.example` into a copy of the sandbox's current base policy, replacing `<org>` and `<repo>`:
    ```zsh
    # policy set replaces the COMPLETE base policy -- start from the live one
-   openshell policy get <sandbox> --base > policies/tier1-dev.local.yaml
+   openshell policy get <sandbox> --base > policies/tier1-daily.local.yaml
    # ...merge the snippet into its network_policies section...
-   openshell policy lint policies/tier1-dev.local.yaml        # offline check
-   openshell policy set <sandbox> --policy policies/tier1-dev.local.yaml --wait
+   openshell policy lint policies/tier1-daily.local.yaml        # offline check
+   openshell policy set <sandbox> --policy policies/tier1-daily.local.yaml --wait
    ```
    `--wait` blocks until the sandbox applies the new revision. Network policy changes hot-reload without recreating the sandbox; keep the filesystem, Landlock, and process sections unchanged or the update is rejected.
+
+## 2a. GitHub PAT for Tier 1 (fork-scoped, push to your forks)
+
+Same flow as section 2 with a Tier 1-appropriate fine-grained PAT (GitHub Settings -> Developer settings -> Fine-grained tokens):
+
+* **Repository access:** *Only select repositories* -> pick **only your personal forks**.
+* **Permissions:** `Contents: Read and write`, `Pull requests: Read and write`.
+* **Explicitly OFF:** `Workflows` (blocks `.github/workflows/` tampering), `Administration`, and any org-level permissions.
+* **Expiration:** 30-90 days. Pass via `GITHUB_TOKEN`; never `gh auth login` (broad OAuth) or classic PATs.
+
+Clone/fetch works out of the box; push to your forks requires the repo-scoped snippet merge in section 2, per fork.
+
+## 2b. GitHub PAT for Tier 2 (public repos, strictly read-only)
+
+Coding assistants shell out to `gh` constantly, so Tier 2 gets a read-only PAT -- never the Tier 1 token.
+
+Create a fine-grained PAT (GitHub Settings -> Developer settings -> Fine-grained tokens) with:
+
+* **Repository access:** *Public repositories (read-only)* -- this is a built-in access mode; you cannot accidentally scope it to private repos.
+* **Permissions:** `Contents: Read-only`, `Metadata: Read-only` (mandatory). Nothing else. No write permissions of any kind.
+* **Expiration:** 30-90 days.
+
+Attach the stock `github` provider to the Tier 2 sandbox:
+
+```zsh
+openshell provider create --name github-public-ro --type github --credential GITHUB_TOKEN
+openshell sandbox provider attach tier2-<slug> github-public-ro --wait
+```
+
+Out of the box the profile allows clone/fetch over HTTPS and `api.github.com` REST/GraphQL **read-only**, and blocks `git push` (`git-receive-pack`). Leave it that way: do **not** merge `github-push.yaml.example` on a Tier 2 sandbox. If a Tier 2 agent needs to hand its work back, it emits a `git bundle` (or a patch) over SSH to the host -- see docs/lifecycle.md.
+
+## 3. Tier 2 LLM Providers (harness X, model Y, on demand)
+
+Tier 2 is model- and harness-agnostic. The pattern is always the same:
+
+1. Point the harness at your self-hosted OpenAI-compatible endpoint and make sure its base URL's host **exactly** matches the `endpoints[].host` in the provider profile (gotcha #8). If it doesn't, OpenShell treats the profile as endpointless and binds no credential there.
+2. Make sure every binary that should reach that endpoint is in the profile's `binaries` (real paths, globs allowed; `readlink -f "$(command -v <tool>)"` to verify). mise-managed Node/Python harness installs change paths on upgrade, so prefer globs like `/sandbox/.local/share/mise/installs/node/*/bin/node`.
+3. `openshell profile lint` + `import -f` (once per gateway), `openshell provider create`, `openshell sandbox provider attach <sandbox> <provider> --wait`.
+
+One provider profile covers all OpenAI-compatible harnesses (Claude Code pointed at your endpoint via `OPENAI_BASE_URL`, aider, opencode, ...). For non-OpenAI wire formats, import a second profile (the upstream repo ships `anthropic.yaml`, `claude-code.yaml`, `openrouter.yaml`, ...). Keep one provider per credential; attach whichever the current Tier 2 run needs at `create`-attach time, or after the fact with `provider attach --wait`.
+
+The stock `providers/llm-selfhosted.profile.yaml.example` in this repo is the starting point. To gate a *new* harness for the first time, set `enforcement: audit` in the profile endpoints while you confirm which paths it actually hits, then flip to `enforce` and re-import.
+
+Because each Tier 2 sandbox is ephemeral, there is no image to rebuild per harness/model: `mise use -g <backend>:<package>@latest` installs the harness into writable `/sandbox` at spin-up time.

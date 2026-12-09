@@ -13,3 +13,4 @@ supervisor-auth.json
 
 # Local git identity (copy of .gitconfig.example filled in by the user)
 .gitconfig
+*.bundle

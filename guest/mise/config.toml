@@ -1,6 +1,11 @@
 # Fast-moving language runtimes and CLI tools managed inside writable /sandbox.
 # Update in place at any time without rebuilding the base OS image:
 #   mise upgrade
+#
+# To add a different harness for one sandbox only (e.g. aider, opencode),
+# install it on demand instead of editing this shared manifest:
+#   mise use -g python:aider-chat@latest
+# See docs/tier2.md for the harness/model combo checklist.
 
 [tools]
 node = "22"
@@ -11,3 +16,5 @@ rust = "latest"
 gh = "latest"
 yq = "latest"
 ast-grep = "latest"
+# Coding agent harness used in both tiers (Tier 1 auto-approve, Tier 2 YOLO).
+"npm:@anthropic-ai/claude-code" = "latest"

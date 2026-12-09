@@ -9,23 +9,28 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 - **Zero host bind mounts:** Keeps guest file I/O off macOS APFS and preserves strict host isolation.
 - **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
 - **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile`. Fast-moving language runtimes and coding harnesses live in writable `/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
-- **Two-tier trust model:**
-  - **Tier 1 (`tier1-*`):** Trusted daily dev environments with broader dev egress and repo-scoped GitHub push access. This keeps dev dependencies and coding assistants off the actual host and into a controlled sandbox, albeit with broader access than Tier 2 below.
-  - **Tier 2 (`tier2-*`):** Restricted sandboxes for untrusted repos or autonomous agent runs -- default-deny egress, read-only GitHub access, and git-over-SSH commit harvesting into Tier 1.
+- **Two-tier trust model** (host Mac is Tier 0 -- browser, Slack, signing, master keys):
+  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad HTTPS egress (`host: "**"`, full access, port 443), coding assistants in auto-approve mode, fork-scoped GitHub push via provider, self-hosted LLM via provider. Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
+  - **Tier 2 (`tier2-<slug>`, N ephemeral sandboxes):** Blast chambers for `--yolo` runs and untrusted code. Default-deny egress; the only reachable endpoints are the ones your attached providers grant (self-hosted LLM; a read-only public-repo GitHub PAT so `gh` works). Harvest results with `git bundle`, then delete the sandbox.
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
+- **Explicit `openshell` commands, no wrappers:** This repo ships policies, profiles, and runbooks -- not scripts. Every step is a plain `openshell` invocation so you internalize the tool; `docs/tier1.md` and `docs/tier2.md` spell out the full command sequences.
 
 ## Repository Layout
 
 ```text
 openshell-dev-setup/
 |-- images/base/                 # Multi-arch Fedora base Dockerfile
-|-- policies/                    # Creation-time filesystem policies & network_policies snippets
-|-- providers/                   # Credential-injection profile templates
+|-- policies/
+|   |-- base.yaml                # Minimal creation-time policy (default-deny)
+|   |-- tier1-daily.yaml         # Tier 1: broad HTTPS egress, PTYs enabled
+|   |-- tier2-yolo.yaml          # Tier 2: default-deny, PTYs enabled
+|   `-- network-snippets/        # Fragments to merge into a live policy
+|-- providers/                   # Credential-injection profile templates & PAT recipes
 |-- guest/                       # Userland config uploaded into /sandbox
 |-- gateway/
 |   |-- macos-vm/                # Apple Silicon MicroVM gateway.toml.example & setup guide
 |   `-- remote-or-linux/         # Using this repo against a remote/Linux/K8s gateway
-`-- docs/                        # Daily lifecycle, iTerm2 profile switching, and known gotchas
+`-- docs/                        # tier1/tier2 runbooks, lifecycle, iTerm2 switching, gotchas
 ```
 
 ## Quickstart
@@ -35,79 +40,68 @@ openshell-dev-setup/
 - **macOS (Apple Silicon MicroVM):** Follow [`gateway/macos-vm/README.md`](gateway/macos-vm/README.md).
 - **Linux / Docker / Podman / Remote gateway:** Follow [`gateway/remote-or-linux/README.md`](gateway/remote-or-linux/README.md).
 
-### 2. Create your first sandbox
-
 The base image is built by CI on every push to `main` and published to `ghcr.io/bbrowning/openshell-dev-base` (linux/arm64 and linux/amd64) -- nothing to build locally:
 
-```zsh
-# Create a detached sandbox with an upfront-writable /sandbox workspace
-openshell sandbox create --name tier2-work --detach --policy policies/base.yaml \
-  --from ghcr.io/bbrowning/openshell-dev-base:latest
-```
-
 - `latest` tracks `main`. For a reproducible pin, use an immutable `sha-<short>` tag or the image digest -- see [`images/base/README.md`](images/base/README.md).
-- To customize the OS layer or build your own (Apple `container`, multi-arch Buildx, or a local Docker/Podman store), see [`images/base/README.md`](images/base/README.md), then set `default_image` in `~/.config/openshell/gateway.toml` -- or pass `--from <your-image>` instead.
-- **Note (macOS `vm` driver):** `--from` accepts an image reference or a rootfs tar -- never a `Dockerfile`. Pulling from ghcr.io works with no Docker installed. Only building your own image requires registry access, because Apple `container`'s local image store is not visible to the driver.
+- To customize the OS layer or build your own, see [`images/base/README.md`](images/base/README.md), then set `default_image` in `~/.config/openshell/gateway.toml` -- or pass `--from <your-image>` instead.
+- **Note (macOS `vm` driver):** `--from` accepts an image reference or a rootfs tar -- never a `Dockerfile`. Pulling from ghcr.io works with no Docker installed.
 
-### 3. Connect with SSH + `tmux -CC`
+### 2. Tier 1: bring up the daily driver
 
-OpenShell gives every sandbox its own host key and verifies it against the gateway fingerprint on **every** connection, so a recreated sandbox under the same name is checked against its new key automatically.
+Full runbook with per-step verification: [`docs/tier1.md`](docs/tier1.md). The short version (explicit commands, no wrappers):
 
 ```zsh
-# One-time: append the sandbox's SSH config block to ~/.ssh/config
-# (Host alias is openshell-<name>.<workspace>; workspace defaults to "default")
-openshell sandbox ssh-config tier2-work >> ~/.ssh/config
+# Create the sandbox with broad-HTTPS egress baked in at creation time
+openshell sandbox create --name tier1-daily --detach \
+  --policy policies/tier1-daily.yaml \
+  --from ghcr.io/bbrowning/openshell-dev-base:latest
+
+# One-time: append the sandbox's SSH config block (Host alias openshell-tier1-daily.default)
+openshell sandbox ssh-config tier1-daily >> ~/.ssh/config
+
+# Upload userland config (uploads go through the supervisor, not the network policy)
+openshell sandbox exec -n tier1-daily -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
+openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/mise/
+openshell sandbox upload tier1-daily ./guest/dotfiles/.zshrc    /sandbox/
+openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
+
+# Install the pinned toolchain (broad HTTPS makes the registry merge dance unnecessary)
+openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
+
+# Attach providers: fork-scoped GitHub PAT + your self-hosted LLM endpoint
+# (profile import, provider create, attach --wait) -- see docs/tier1.md and providers/README.md
 
 # Connect (iTerm2 tmux -CC integration)
-ssh openshell-tier2-work.default -t 'tmux -CC new -A -s dev'
+ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'
 ```
 
-Prefer to let OpenShell manage SSH config for you? `openshell sandbox create --editor vscode ...` (or `openshell sandbox connect <name> --editor <editor>`) installs an OpenShell-managed include file at `~/.config/openshell/ssh_config` and an `Include` line in `~/.ssh/config` instead. For a plain non-iTerm2 terminal, use `ssh openshell-tier2-work.default -t 'tmux new -A -s dev'` or `openshell sandbox connect tier2-work`.
+Tier 1 push access is repo-scoped: merge `policies/network-snippets/github-push.yaml.example` for each repo you want to push to -- clone/fetch/REST work without it.
 
-### 4. Upload userland config into the sandbox
+### 3. Tier 2: spin up a blast chamber
 
-Upload `guest/` into the sandbox. This works even with default-deny egress, because uploads go through the OpenShell supervisor, not the network policy:
+Full runbook (including the read-only public-repo PAT and the self-hosted-LLM provider for harness X / model Y): [`docs/tier2.md`](docs/tier2.md). The short version:
 
 ```zsh
-# Create the target directories first
-openshell sandbox exec -n tier2-work -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
+# Create an ephemeral, default-deny sandbox for one risky task
+openshell sandbox create --name tier2-<slug> --detach \
+  --policy policies/tier2-yolo.yaml \
+  --from ghcr.io/bbrowning/openshell-dev-base:latest
 
-# Trailing slashes upload into the directory (see docs/gotchas.md #15)
-openshell sandbox upload tier2-work ./guest/mise/config.toml /sandbox/.config/mise/
-openshell sandbox upload tier2-work ./guest/dotfiles/.zshrc    /sandbox/
-openshell sandbox upload tier2-work ./guest/dotfiles/.tmux.conf /sandbox/
+openshell sandbox ssh-config tier2-<slug> >> ~/.ssh/config
+openshell sandbox exec -n tier2-<slug> -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
+openshell sandbox upload tier2-<slug> ./guest/mise/config.toml /sandbox/.config/mise/
+# ... attach LLM provider (+ read-only public-repo GitHub provider), then:
+
+ssh openshell-tier2-<slug>.default -t 'tmux -CC new -A -s dev'
+# inside: claude --dangerously-skip-permissions
 ```
 
-Notes:
-
-- `openshell sandbox upload` replaces existing destination files; re-run it after pulling changes to this repo. Single-file destinations are resolved by a remote probe -- trailing-slash destinations sidestep the `<dir>/<basename>/<basename>` nesting trap (see docs/gotchas.md #15).
-- `.gitconfig.example` holds placeholders only -- copy it to `.gitconfig`, fill in your identity, and upload that (or create it inside the sandbox): `openshell sandbox upload tier2-work ./.gitconfig /sandbox/`.
-
-### 5. Install userland tools inside the sandbox
-
-`guest/mise/config.toml` is a manifest, not an installer -- uploading it downloads nothing. To install the toolchain it pins:
-
-```zsh
-# Merge policies/network-snippets/dev-registries.yaml into a copy of the live base policy (per its header)
-openshell policy get tier2-work --base > policies/tier2-work.local.yaml
-openshell policy lint policies/tier2-work.local.yaml
-openshell policy set tier2-work --policy policies/tier2-work.local.yaml --wait
-
-openshell sandbox exec -n tier2-work -- /usr/local/bin/mise install
-
-# Once the manifest is stable, restore default-deny (optional)
-openshell policy set tier2-work --policy policies/base.yaml --wait
-```
-
-Notes:
-
-- Keep the `filesystem_policy`, `landlock`, and `process` sections unchanged or the update is rejected; start from `policy get --base` every time. Gotchas #12 has the full workflow.
-- If a denial names a host you expected reachable, allow it for `binaries: [{ path: /usr/local/bin/mise }]`, lint, `set --wait`, retry.
-- Re-run `mise install` whenever the manifest changes (keep egress open until it is); `mise upgrade` is the same flow (docs/lifecycle.md). Verify with `mise ls`.
-- `"latest"` resolves at install time -- pin exact versions if you need reproducibility.
+Package registries are default-deny on Tier 2; installing the mise toolchain needs a temporary registry-policy merge (documented in [`docs/tier2.md`](docs/tier2.md)). When the work is done, harvest it with a `git bundle` over SSH into Tier 1 ([`docs/lifecycle.md`](docs/lifecycle.md)) and delete the sandbox.
 
 ## Further Reading
 
+- [`docs/tier1.md`](docs/tier1.md) -- Tier 1 daily-driver runbook: providers, fork-scoped push, repos layout, lifecycle.
+- [`docs/tier2.md`](docs/tier2.md) -- Tier 2 blast-chamber runbook: spin-up, read-only `gh` PAT, self-hosted LLM profiles, harvest & delete.
 - [`docs/lifecycle.md`](docs/lifecycle.md) -- Daily `stop`/`start`, `sync` before stop, userland updates, VM-to-VM base-image migration, and git bundle commit harvest.
 - [`docs/iterm2.md`](docs/iterm2.md) -- iTerm2 Automatic Profile Switching by sandbox tier.
 - [`docs/gotchas.md`](docs/gotchas.md) -- Immutable Landlock paths, `HOME` resolution, VM sizing, network rule `binaries` path matching, and `OPENAI_BASE_URL` binding.
