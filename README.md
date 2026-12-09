@@ -10,7 +10,7 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 - **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
 - **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile`. Fast-moving language runtimes and coding harnesses live in writable `/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
 - **Two-tier trust model** (host Mac is Tier 0 -- browser, Slack, signing, master keys):
-  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, self-hosted LLM via provider, authenticated GitHub clone/fetch (push is an opt-in you add later). Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
+  - **Tier 1 (`tier1-daily`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, self-hosted LLM via provider, public GitHub clone/fetch with no credential (attach the fork-scoped PAT for private repos and authenticated `gh`; push is an opt-in you add later). Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
   - **Tier 2 (`tier2-<slug>`, N ephemeral sandboxes):** Blast chambers for `--yolo` runs and untrusted code. Default-deny egress; the only reachable endpoints are the ones your attached providers grant (self-hosted LLM; a read-only public-repo GitHub PAT so `gh` works). Harvest results with `git bundle`, then delete the sandbox.
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
 - **Explicit `openshell` commands, no wrappers:** This repo ships policies, profiles, and runbooks -- not scripts. Every step is a plain `openshell` invocation so you internalize the tool; `docs/tier1.md` and `docs/tier2.md` spell out the full command sequences.
@@ -48,15 +48,12 @@ The base image is built by CI on every push to `main` and published to `ghcr.io/
 
 ### 2. Tier 1: bring up the daily driver
 
-Full runbook with per-step verification: [`docs/tier1.md`](docs/tier1.md). The shape of it:
+Full runbook: [`docs/tier1.md`](docs/tier1.md). About 15 minutes, first agent run included. The shape of it:
 
-1. Create the sandbox with broad-HTTPS egress baked in at creation time (image + policy are fixed at this moment).
-2. Append the sandbox's SSH config block once -- the alias is what your `ssh` and iTerm2 rules key off.
-3. Upload the userland config (`guest/`: mise manifest, zshrc, tmux.conf) through the supervisor, then run `mise install` -- registries are already on the allowlist, so no policy change is needed.
-4. Attach providers: fork-scoped GitHub PAT + your self-hosted LLM endpoint (profile import, create, attach --wait) -- commands and token recipes are in [`docs/tier1.md`](docs/tier1.md) and [`providers/README.md`](providers/README.md).
-5. Connect over `ssh` with `tmux -CC` -- from there, agents run with auto-approve against your forks and the open internet only.
-
-Pushing is deliberately off for now -- authenticated clone/fetch and REST work via the provider. When you want push, it is repo-scoped: merge `policies/network-snippets/github-push.yaml.example` per fork (see `providers/README.md` section 2).
+1. Gateway up (one of the gateway guides above), then create the sandbox -- broad-HTTPS egress is baked in at creation time, and image + policy are fixed at this moment.
+2. Append the sandbox's SSH config block once, upload the userland config (`guest/`: mise manifest, zshrc, tmux.conf), and run `mise install` -- registries are already on the allowlist, so no policy change is needed.
+3. Attach your self-hosted LLM provider (profile import, create, attach --wait) and connect over `ssh` with `tmux -CC` -- point a harness at the profile host, run it, and that first agent session is the install check.
+4. GitHub auth is a later step, not a blocker: public repos clone over plain https with no credential. Attach the fork-scoped PAT when you want private repos or authenticated `gh`; push is a repo-scoped opt-in after that (merge `policies/network-snippets/github-push.yaml.example` per fork -- see `providers/README.md` section 2).
 
 ### 3. Tier 2: spin up a blast chamber
 
