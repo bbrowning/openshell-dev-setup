@@ -26,8 +26,9 @@
 # (read-only) to reach the hosts mise itself resolves tools from (nodejs.org,
 # go.dev, dl.google.com, github.com releases, mise's metadata endpoints,
 # sh.rustup.rs, and the Sigstore/GitHub TUF trust roots that release
-# attestation verification needs). Without it, `mise install` in a fresh
-# sandbox cannot fetch toolchains or verify attested release artifacts.
+# attestation verification needs, plus api.osv.dev for `mise audit`). Without
+# it, `mise install` in a fresh sandbox cannot fetch toolchains, verify
+# attested release artifacts, or run audit checks.
 # The npmjs.org endpoint sets allow_encoded_slash because scoped packages
 # (@scope%2fname) request their metadata that way.
 #
@@ -160,5 +161,7 @@ network_policies:
       # verification (aqua-backend tools: gh, uv, yq, ast-grep, ...)
       - { host: "tuf-repo-cdn.sigstore.dev", port: 443, protocol: rest, enforcement: enforce, access: read-only }
       - { host: "tuf-repo.github.com",     port: 443, protocol: rest, enforcement: enforce, access: read-only }
+      # OSV vulnerability database -- queried by `mise audit` (install hints)
+      - { host: "api.osv.dev",             port: 443, protocol: rest, enforcement: enforce, access: read-only }
     binaries:
       - path: /usr/local/bin/mise
