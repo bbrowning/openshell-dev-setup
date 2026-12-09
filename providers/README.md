@@ -18,10 +18,11 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
    openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
    ```
-3. Create the provider and attach it to a sandbox. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. Prefer reading from a 600-mode file or your keychain via substitution; history then records only the command, never the value:
+3. Store the key in the macOS Keychain, then create the provider. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. The keychain solves both (`security` prompts for input; nothing enters argv or history):
    ```zsh
-   # macOS: security find-generic-password -s openshell-llm -w   # prints to stdout
-   CUSTOM_API_KEY="$(cat ~/secrets/llm-api-key)" openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
+   security add-generic-password -a "$USER" -s openshell-llm -w   # prompted once; never in argv/history
+   CUSTOM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+     openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
    openshell sandbox provider attach <sandbox> llm --wait
    ```
 
@@ -33,10 +34,12 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
    ```zsh
    openshell profile lint   -f providers/github.profile.yaml
    openshell profile import -f providers/github.profile.yaml --global
-   GITHUB_TOKEN="$(cat ~/secrets/github-token)" openshell provider create --name github --type github --credential GITHUB_TOKEN
+   security add-generic-password -a "$USER" -s openshell-github -w   # prompted once; never in argv/history
+   GITHUB_TOKEN="$(security find-generic-password -s openshell-github -w)" \
+     openshell provider create --name github --type github --credential GITHUB_TOKEN
    openshell sandbox provider attach <sandbox> github --wait
    ```
-   Never paste the literal token: `--credential KEY=VALUE` lands it in your shell history and `ps` output. Read it from a 600-mode file or keychain via substitution (macOS: `security find-generic-password -s openshell-github -w`); `--credential KEY` then resolves it from the environment just for that command.
+   The CLI has no prompt -- `--credential KEY` reads the value from the local environment (unset is an error); `--credential KEY=VALUE` lands it in your shell history and `ps`. The keychain satisfies both the prompt constraint and the secrecy one: `security` reads the value interactively on write, and `find-generic-password -w` only prints it inside command substitution.
    The upstream example (`providers/github.yaml` in the openshell repo) names Debian/Alpine paths (`/usr/bin/gh`, ...) and its header says to copy and edit rather than import unchanged. This repo's copy keeps those paths and adds the mise glob for `gh` -- `/sandbox/.local/share/mise/installs/gh/**/bin/gh` -- because the base image installs `gh` via mise (gotcha #11). Note mise's `aqua` backend keeps the upstream tarball layout, so the binary is `.../installs/gh/<version>/gh_<version>_linux_<arch>/bin/gh`, not `.../<version>/bin/gh`. Verify with `mise which gh` inside a sandbox; if your tools land elsewhere, edit the `binaries` list before importing.
 
    Import is create-only: if the stock `github` profile is already imported on this gateway, don't import this copy. Export the stock profile, fix `binaries`, and re-submit instead (running providers pick up the change on their next config sync):
@@ -78,10 +81,12 @@ Create a fine-grained PAT (GitHub Settings -> Developer settings -> Fine-grained
 * **Permissions:** `Contents: Read-only`, `Metadata: Read-only` (mandatory). Nothing else. No write permissions of any kind.
 * **Expiration:** 30-90 days.
 
-Attach the stock `github` provider to the Tier 2 sandbox:
+Attach the read-only PAT to the Tier 2 sandbox (store it as its own Keychain item -- reuse `openshell-github` only for the Tier 1 token, never share them):
 
 ```zsh
-openshell provider create --name github-public-ro --type github --credential GITHUB_TOKEN
+security add-generic-password -a "$USER" -s openshell-github-tier2 -w
+GITHUB_TOKEN="$(security find-generic-password -s openshell-github-tier2 -w)" \
+  openshell provider create --name github-public-ro --type github --credential GITHUB_TOKEN
 openshell sandbox provider attach tier2-<slug> github-public-ro --wait
 ```
 

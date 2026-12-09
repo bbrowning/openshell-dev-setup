@@ -26,7 +26,9 @@ Coding assistants shell out to `gh` constantly. Give Tier 2 a PAT that can only 
    ```zsh
    openshell profile lint   -f providers/github.profile.yaml
    openshell profile import -f providers/github.profile.yaml --global
-   openshell provider create --name github-public-ro --type github --credential GITHUB_TOKEN
+   security add-generic-password -a "$USER" -s openshell-github-tier2 -w
+   GITHUB_TOKEN="$(security find-generic-password -s openshell-github-tier2 -w)" \
+     openshell provider create --name github-public-ro --type github --credential GITHUB_TOKEN
    ```
    The profile allows clone/fetch over HTTPS and read-only REST/GraphQL to `api.github.com`, and denies `git push`. Leave it at that -- never merge `github-push.yaml.example` on a Tier 2 sandbox. The Tier 1 and Tier 2 providers must be different tokens; never reuse the Tier 1 fork-scoped PAT here. If this gateway already imported the stock profile, see providers/README.md section 2 for the `profile export` / `profile update` path.
 

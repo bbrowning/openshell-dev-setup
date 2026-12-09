@@ -20,14 +20,17 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
 
 1. **Gateway** -- the control plane: it runs your sandboxes, and it (not the sandbox) holds your credentials and injects them at its proxy so agents never see real keys. Prereq: a supported host (Apple Silicon macOS via the `vm` driver, or remote/Linux). Do: follow [`gateway/macos-vm/README.md`](../gateway/macos-vm/README.md) (or remote-or-linux), then confirm with `openshell status` that the gateway is healthy. Everything else on this page fails in confusing ways before this works.
 
-2. **GitHub token** -- a fine-grained PAT, *only your forks*, contents + pull-requests read/write, Workflows off, 30-90 day expiry (full recipe, including what the permissions mean, is in [`providers/README.md`](../providers/README.md) section 2a). Why now: `openshell provider create --credential GITHUB_TOKEN` (step 4) reads the token from your environment at that moment. **Never paste the literal token into a command line** (or export it with the value inline) -- your shell history and `ps` are not secret stores. Instead, keep the token in a 600-mode file (or your OS keychain) and hand it over via command substitution:
+2. **GitHub token, stored in the Keychain** -- a fine-grained PAT, *only your forks*, contents + pull-requests read/write, Workflows off, 30-90 day expiry (full recipe, including what the permissions mean, is in [`providers/README.md`](../providers/README.md) section 2a). Store it once; the login keychain keeps it encrypted at rest and unlocked at login:
    ```zsh
-   # token lives in ~/secrets/github-token (chmod 600); history records only the substitution
-   export GITHUB_TOKEN="$(cat ~/secrets/github-token)"
-   # or, without exporting beyond this one command:
-   GITHUB_TOKEN="$(cat ~/secrets/github-token)" openshell provider create --name github --type github --credential GITHUB_TOKEN
+   security add-generic-password -a "$USER" -s openshell-github -w
+   # trailing -w: you are prompted for the token (paste it once).
+   # Nothing enters your shell history, argv, or a plaintext file.
    ```
-   Other stores work the same way: `security find-generic-password -s openshell-github -w` (macOS Keychain), `fnox exec -- openshell provider create ...` if you keep secrets in fnox, or your password manager's CLI. The gateway stores it; the guest only ever sees an `openshell:resolve:env:GITHUB_TOKEN` placeholder. Unset afterwards with `unset GITHUB_TOKEN` if you exported it just for this.
+   Verify it landed:
+   ```zsh
+   security find-generic-password -s openshell-github -w
+   ```
+   (Prints the token; paste that as the check, then forget about it until the token rotates.)
 
 3. **Create the sandbox** -- unpacks the pinned base image (`ghcr.io/bbrowning/openshell-dev-base`) with the creation-time network/filesystem policy. This is the moment image + policy freeze: the filesystem rules (writable `/sandbox`, Landlock, PTYs) cannot change afterwards; getting more space means a [VM-to-VM migration](lifecycle.md), not an in-place resize. Prereq: step 1 done, run from the repo root (the commands name `policies/tier1-daily.yaml` and `./guest/` relative paths). Do:
    ```zsh
@@ -47,9 +50,10 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
      openshell profile lint   -f providers/github.profile.yaml
      openshell profile import -f providers/github.profile.yaml --global
      ```
-   - **Create the provider** -- a gateway-side credential record bound to that profile. Reads `GITHUB_TOKEN` (step 2) from your environment or prompts. Prereq: profile imported above.
+   - **Create the provider** -- a gateway-side credential record bound to that profile. Pulls `GITHUB_TOKEN` from the Keychain inline -- one command, token never typed:
      ```zsh
-     openshell provider create --name github --type github --credential GITHUB_TOKEN
+     GITHUB_TOKEN="$(security find-generic-password -s openshell-github -w)" \
+       openshell provider create --name github --type github --credential GITHUB_TOKEN
      ```
    - **Attach it to the sandbox** -- composes the profile's endpoint layer into the sandbox's effective policy and gives *new* processes the placeholder env var. Prereq: sandbox exists (step 3), provider created above. `--wait` blocks until the sandbox acknowledges, so the next command is safe.
      ```zsh
@@ -71,7 +75,9 @@ Work through section 1 in order. Each step assumes the previous ones are done; t
    # edit providers/llm-selfhosted.profile.local.yaml: endpoints[].host, binaries
    openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
-   CUSTOM_API_KEY="$(cat ~/secrets/llm-api-key)" openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
+   security add-generic-password -a "$USER" -s openshell-llm -w   # prompted for the key, once
+   CUSTOM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+     openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
    openshell sandbox provider attach tier1-daily llm --wait
    ```
    Your harness's base URL (e.g. `OPENAI_BASE_URL`) must use the exact `host` from the profile, or no credential is ever injected (gotcha #8).
