@@ -18,9 +18,10 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
    openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
    ```
-3. Create the provider (prompts for or reads `CUSTOM_API_KEY` on the host) and attach it to a sandbox:
+3. Create the provider and attach it to a sandbox. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. Prefer reading from a 600-mode file or your keychain via substitution; history then records only the command, never the value:
    ```zsh
-   openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
+   # macOS: security find-generic-password -s openshell-llm -w   # prints to stdout
+   CUSTOM_API_KEY="$(cat ~/secrets/llm-api-key)" openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
    openshell sandbox provider attach <sandbox> llm --wait
    ```
 
@@ -32,9 +33,10 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
    ```zsh
    openshell profile lint   -f providers/github.profile.yaml
    openshell profile import -f providers/github.profile.yaml --global
-   openshell provider create --name github --type github --credential GITHUB_TOKEN
+   GITHUB_TOKEN="$(cat ~/secrets/github-token)" openshell provider create --name github --type github --credential GITHUB_TOKEN
    openshell sandbox provider attach <sandbox> github --wait
    ```
+   Never paste the literal token: `--credential KEY=VALUE` lands it in your shell history and `ps` output. Read it from a 600-mode file or keychain via substitution (macOS: `security find-generic-password -s openshell-github -w`); `--credential KEY` then resolves it from the environment just for that command.
    The upstream example (`providers/github.yaml` in the openshell repo) names Debian/Alpine paths (`/usr/bin/gh`, ...) and its header says to copy and edit rather than import unchanged. This repo's copy keeps those paths and adds the mise glob for `gh` -- `/sandbox/.local/share/mise/installs/gh/**/bin/gh` -- because the base image installs `gh` via mise (gotcha #11). Note mise's `aqua` backend keeps the upstream tarball layout, so the binary is `.../installs/gh/<version>/gh_<version>_linux_<arch>/bin/gh`, not `.../<version>/bin/gh`. Verify with `mise which gh` inside a sandbox; if your tools land elsewhere, edit the `binaries` list before importing.
 
    Import is create-only: if the stock `github` profile is already imported on this gateway, don't import this copy. Export the stock profile, fix `binaries`, and re-submit instead (running providers pick up the change on their next config sync):
