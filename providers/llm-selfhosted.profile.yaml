@@ -2,35 +2,39 @@
 # Anthropic-wire) LLM gateway with `Authorization: Bearer <token>` proxy
 # injection.
 #
-# THE CONTRACT (consumed by every harness config; docs/tier1.md section 4):
-#   LLM_API_KEY   the credential, exposed in the guest as an
-#                 `openshell:resolve:` placeholder -- the real key only ever
-#                 exists on the gateway and is stamped on the wire by its
-#                 proxy for the binaries below.
-#   LLM_BASE_URL  the endpoint root (`https://<internal-host>`), exported in
-#                 the sandbox from ~/.llm.env, generated on the Mac from the
-#                 Keychain. Any harness base URL must use this exact host
+# THE CONTRACT (normative statement: providers/README.md section 1):
+#   LLM_API_KEY   the only secret. The real key lives in one macOS Keychain
+#                 item (openshell-llm-api-key) and never enters a sandbox --
+#                 the guest sees only the `openshell:resolve:` placeholder
+#                 injected by provider attach; the gateway proxy stamps the
+#                 real key on the wire for the binaries below.
+#   LLM_BASE_URL  the endpoint root (`https://<llm-host>`), exported in the
+#                 sandbox from the uploaded ~/.llm.env (`provider attach`
+#                 delivers only the placeholder, so the host rides that
+#                 file). Any harness base URL must use this exact host
 #                 (gotcha #8) or no credential is ever injected.
-#   LLM_MODEL     the served model id, exported the same way, for harness
-#                 configs that need it spelled out (pi's models.json).
-# Alias LLM_API_KEY into whatever name a given harness expects (pi's
-# models.json `apiKey`, codex `env_key`, `ANTHROPIC_API_KEY`, ...) -- the
-# placeholder is inert, so aliasing it is safe everywhere; the proxy
-# authorizes by binary + host, not by the client's key name.
+# Model ids are NOT part of the contract: they are discovered in-guest via
+# GET $LLM_BASE_URL/v1/models and typed into whichever harness you run --
+# nothing on the Mac knows them.
+# Alias the placeholder into whatever env/config name a given harness
+# expects (pi's models.json `apiKey`, codex `env_key`, `ANTHROPIC_API_KEY`,
+# ...) -- the placeholder is inert, so aliasing it is safe everywhere; the
+# proxy authorizes by binary + host, not by the client's key name.
 #
-# The gateway's hostname is COMPANY-INTERNAL and must never be committed.
-# This file is the committed template; `<llm-host>` is its only
-# substitution. One-time per Mac:
+# The gateway's hostname is COMPANY-INTERNAL and must never be committed
+# (this repo may go public) -- but it is not a secret, so it gets no
+# Keychain ceremony: one plain environment variable on the Mac, set once in
+# your shell profile. This file is the committed template; `<llm-host>` is
+# its only substitution.
 #
-#   security add-generic-password -a "$USER" -s openshell-llm-host -w
+#   export OPENSHELL_LLM_HOST=<llm-host>        # once, in ~/.zshrc; bare, no scheme
 #
 # Generate the real (gitignored) profile, then lint and import it (once per
 # gateway -- the import is create-only; to change an already-imported
 # profile, see the `profile export` / `profile update` flow in
 # providers/README.md section 2):
 #
-#   LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
-#   sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
+#   sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
 #     > providers/llm-selfhosted.profile.local.yaml
 #   openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
 #   openshell profile import -f providers/llm-selfhosted.profile.local.yaml

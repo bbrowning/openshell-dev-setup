@@ -26,15 +26,13 @@ fi
 alias ll='ls -lah'
 alias gs='git status -sb'
 
-# --- Self-hosted LLM contract (providers/llm-selfhosted.profile.yaml) ---
-# ~/.llm.env is generated on the Mac from the Keychain and uploaded
-# (docs/tier1.md section 4); it exports LLM_BASE_URL and LLM_MODEL.
-# LLM_API_KEY is the openshell:resolve: placeholder injected by provider
-# attach -- the real key is only ever stamped on the wire by the gateway proxy.
+# --- Self-hosted LLM contract (providers/README.md section 1) ---
+# ~/.llm.env is generated on the Mac and uploaded (docs/tier1.md section 4);
+# it exports LLM_BASE_URL. LLM_API_KEY is the openshell:resolve: placeholder
+# injected by provider attach -- the real key is only ever stamped on the
+# wire by the gateway proxy. Harness wiring is deliberately NOT here: this
+# file is generic guest infrastructure, and pointing a harness at the
+# contract is yours to do per its own docs (docs/tier1.md section 5).
+# ~/.llm.env is generated and gitignored, so personal harness env exports
+# (e.g. ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL) ride that file, not this one.
 [ -f ~/.llm.env ] && source ~/.llm.env
-
-# Claude Code against the self-hosted endpoint: no per-launch setup needed,
-# same as running it on the host. The base URL host must equal the profile's
-# endpoints[].host (gotcha #8); the key value is the inert placeholder.
-export ANTHROPIC_API_KEY="$LLM_API_KEY"
-export ANTHROPIC_BASE_URL="$LLM_BASE_URL"

@@ -34,30 +34,30 @@ Coding assistants shell out to `gh` constantly. Give Tier 2 a PAT that can only 
 
 ## 2. One-time per gateway: the self-hosted LLM provider (harness X, model Y)
 
-You can spin up Tier 2 with any harness pointed at any of your self-hosted models; the mechanics are always the same (full detail in [`providers/README.md`](../providers/README.md) section 3). The endpoint hostname is company-internal and lives in the Mac's Keychain, so the real profile is generated from the committed template -- if you already set up the `llm` provider for Tier 1 on this gateway, everything below except the attach is done; skip to the last line.
+You can spin up Tier 2 with any harness pointed at any of your self-hosted models; the mechanics are always the same (full detail in [`providers/README.md`](../providers/README.md) section 3). The endpoint hostname is company-internal, so the real profile is generated from the committed template -- but it is not a secret: it rides the plain `OPENSHELL_LLM_HOST` env var you set up on the Mac ([`providers/README.md`](../providers/README.md) section 1; Tier 1 section 4). If you already set up the `llm` provider for Tier 1 on this gateway, everything below except the attach is done; skip to the last line.
 
-1. Generate the real (gitignored) profile from the committed template (`<llm-host>` is its only substitution):
+1. Generate the real (gitignored) profile from the committed template (`<llm-host>` is its only substitution, from the `OPENSHELL_LLM_HOST` env var):
    ```zsh
-   LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
-   LLM_HOST="${LLM_HOST#*://}"   # tolerate an accidentally stored scheme; the profile wants a bare host
-   sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
+   sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
      > providers/llm-selfhosted.profile.local.yaml
    ```
-   - `endpoints[].host` = the exact host your harnesses use (any harness base URL must match it, gotcha #8); the generated profile equals the Keychain hostname.
+   - `endpoints[].host` = the exact host your harnesses use (any harness base URL must match it, gotcha #8); the generated profile equals `$OPENSHELL_LLM_HOST`.
    - `binaries` = globs of the launchers that may reach the endpoint. The template covers Node and Python harnesses plus officially-installed harness CLIs (`/sandbox/.local/bin/*`); add more lines if your harness is something else.
-2. Lint, import (once per gateway), create, attach:
+2. Lint, import (once per gateway), create, attach, and push the contract into the guest (`provider attach` delivers only the placeholder, so the endpoint root rides `~/.llm.env`, sourced by the `.bashrc` you upload in section 3):
    ```zsh
    openshell profile lint -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
    LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
      openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
+   printf 'export LLM_BASE_URL=https://%s\n' "$OPENSHELL_LLM_HOST" > /tmp/.llm.env
+   openshell sandbox upload tier2-<slug> /tmp/.llm.env /sandbox/
    openshell sandbox provider attach tier2-<slug> llm --wait
    ```
 
 Notes for mixing harnesses and models:
 
 - One provider = one credential + one endpoint host. Two models behind the same host and key = same provider, just a different `OPENAI_MODEL`/`--model` flag at launch — nothing to re-attach. Two endpoints = two providers; attach both.
-- Claude Code against a self-hosted endpoint: `claude-code` works with `OPENAI_BASE_URL` pointed at your host. For non-OpenAI wire formats, import the matching upstream profile (`anthropic.yaml`, `claude-code.yaml`, ...) instead of the self-hosted one.
+- Claude Code against a self-hosted endpoint: `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY` per the pointer table in [`providers/README.md`](../providers/README.md) section 3.
 - New harness, first run: set `enforcement: audit` in the profile endpoints while you discover which hosts/paths it hits, watch `openshell logs tier2-<slug> --source sandbox`, then flip to `enforce` and re-import.
 - The harness itself installs at spin-up time: `mise use -g npm:@anthropic-ai/claude-code@latest`, or `mise use -g python:aider-chat@latest`, etc. — no image rebuild needed.
 

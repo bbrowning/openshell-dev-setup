@@ -62,18 +62,20 @@ You can clone public repos right now; no credential is involved.
 
 ## 4. LLM provider
 
-Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract (full rationale in [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY` is the injected placeholder credential, `LLM_BASE_URL` the endpoint root. The endpoint hostname is company-internal -- it lives in the Mac's Keychain, never in this repo -- so the real profile is generated from the committed template, and `<llm-host>` is its only substitution.
+Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract is exactly two values (normative statement: [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY`, the injected placeholder credential, and `LLM_BASE_URL`, the endpoint root. The endpoint hostname is company-internal, so it must never be committed -- but it is not a secret: it is a plain environment variable on the Mac, no Keychain ceremony. Model ids are not part of the contract at all; you discover them in-guest (section 5) and type them into whichever harness you run.
 
 ```zsh
-# One-time per Mac: the Keychain items (prompted once each; never argv/history)
-security add-generic-password -a "$USER" -s openshell-llm-host    -w   # the internal hostname, bare (no https:// prefix)
-security add-generic-password -a "$USER" -s openshell-llm-api-key -w   # the API key
-security add-generic-password -a "$USER" -s openshell-llm-model   -w   # the model id your endpoint serves
+# One-time per Mac: the single secret (prompted once; never argv/history)
+security add-generic-password -a "$USER" -s openshell-llm-api-key -w
 
-# Generate the real (gitignored) profile, then lint and import (once per gateway)
-LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
-LLM_HOST="${LLM_HOST#*://}"   # tolerate an accidentally stored scheme; every consumer wants a bare host
-sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
+# One-time per Mac, in ~/.zshrc: the endpoint host, bare (no https:// prefix)
+export OPENSHELL_LLM_HOST=<llm-host>
+```
+
+Generate the real (gitignored) profile from the committed template, then lint and import it (once per gateway):
+
+```zsh
+sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
   > providers/llm-selfhosted.profile.local.yaml
 openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
 openshell profile import -f providers/llm-selfhosted.profile.local.yaml
@@ -84,71 +86,53 @@ LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
 openshell sandbox provider attach tier1-daily llm --wait
 ```
 
-Per sandbox, one guest-side file must still be pushed: `~/.llm.env` carries the internal hostname for anything that takes an endpoint env var (`provider attach` itself delivers only the `LLM_API_KEY` placeholder -- nothing inside the sandbox can reconstruct the host). It is the `.gitconfig` pattern from section 3 again: generated from the Keychain, uploaded, done. Without it, `claude` sends requests to api.anthropic.com with a placeholder key. Harness-specific config files (pi's `models.json`, ...) are built from the contract *inside* the sandbox, each in its harness's own step below.
+Per sandbox, one guest-side file must still be pushed: `~/.llm.env` carries the endpoint root (`provider attach` delivers only the `LLM_API_KEY` placeholder -- nothing inside the sandbox can reconstruct the host). It is the `.gitconfig` pattern from section 3 again: generated on the Mac, uploaded, done -- and yours to extend, since personal harness env exports ride it too (the shipped `.bashrc` stays generic).
 
 ```zsh
-LLM_MODEL="$(security find-generic-password -s openshell-llm-model -w)"
-printf 'export LLM_BASE_URL=https://%s\nexport LLM_MODEL=%s\n' \
-  "$LLM_HOST" "$LLM_MODEL" > /tmp/.llm.env
+printf 'export LLM_BASE_URL=https://%s\n' "$OPENSHELL_LLM_HOST" > /tmp/.llm.env
 openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
 ```
 
-**The one thing that silently fails:** any harness base URL must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8). In practice: `~/.llm.env`, the generated profile, and pi's `models.json` must all derive from the same Keychain item, and pi's config appends `/v1` to that same host.
+**The one thing that silently fails:** any harness base URL must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8). The profile and `~/.llm.env` are both generated from the single `$OPENSHELL_LLM_HOST` value, so they agree by construction; the failure mode left is hand-typing the host somewhere else.
 
 ## 5. Get in, install a harness, run it
 
-The first agent run *is* the install verification -- there is no separate checklist. pi (pi.dev) is the documented first harness: open source, and its config is written from the contract below -- no Mac-side detour, nothing to remember.
+The first agent run *is* the install verification -- there is no separate checklist. The boundary: this repo delivers the contract (placeholder + endpoint root) and the smoke test; wiring a specific harness is yours, per that harness's own docs (pointers in [`providers/README.md`](../providers/README.md) section 3). Claude Code is the documented path -- install is one command, and the contract is two env var names, no config file.
 
 ```zsh
 ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
 ```
 
-Install with the official installer. If the proxy denies the connect on a sandbox running an older policy, re-apply it once from the Mac (`openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart), and do not approve OpenShell's pending suggested rule instead -- one-offs live only in the sandbox and vanish on the next `policy set` (gotcha #12). mise's Node 22 satisfies pi's >= 22.19 requirement -- without it the installer would fetch its own Node from a host that is not:
-
-```zsh
-node --version                        # must be >= v22.19
-curl -fsSL https://pi.dev/install.sh | sh
-```
-
-Verify the contract is live before wiring anything -- an empty variable bakes silently into the config below (`source ~/.bashrc` first if the shell predates the uploads):
+Verify the contract is live before launching anything -- an empty variable fails silently at request time (`source ~/.bashrc` first if the shell predates the uploads):
 
 ```zsh
 echo "$LLM_API_KEY"    # openshell:resolve:... placeholder, from provider attach
 echo "$LLM_BASE_URL"   # https://<host>, single scheme, from ~/.llm.env
-echo "$LLM_MODEL"      # the model id, from ~/.llm.env
 curl -s "$LLM_BASE_URL/v1/models" -H "Authorization: Bearer $LLM_API_KEY" | jq -r '.data[].id'
 ```
 
-Your model list printing means credential injection and egress both work, and it is the source of the model ids below.
-
-Wire pi to the contract: `LLM_BASE_URL` comes from the uploaded `~/.llm.env` (its host equals the profile host, gotcha #8), and the key stays pi's own interpolation of the placeholder. `models.json` is a static catalog -- pi never reads `/v1/models` -- so list the ids you will use, verbatim from the smoke test above; `/model` reloads the file, so adding another id later is a one-line edit:
+Your model list printing means credential injection and egress both work -- and it is the source of the model ids you type into the harness. Install Claude Code with its official installer (if the proxy denies the fetch on a sandbox running an older policy, re-apply it once from the Mac -- `openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart -- and do not approve OpenShell's pending suggested rule instead; one-offs live only in the sandbox and vanish on the next `policy set`, gotcha #12):
 
 ```zsh
-mkdir -p ~/.pi/agent
-cat > ~/.pi/agent/models.json <<EOF
-{
-  "\$schema": "https://pi.dev/schemas/models.schema.json",
-  "providers": {
-    "selfhosted": {
-      "baseUrl": "$LLM_BASE_URL/v1",
-      "api": "openai-completions",
-      "apiKey": "\$LLM_API_KEY",
-      "models": [ { "id": "$LLM_MODEL" } ]
-    }
-  }
-}
-EOF
+curl -fsSL https://claude.ai/install.sh | sh
 ```
 
-Then clone a public repo under `/sandbox/repos/<name>` and launch:
+Launch under the two env var names Claude Code expects -- the key value is the inert placeholder, and the base URL host matches the profile by construction (gotcha #8):
+
+```zsh
+ANTHROPIC_API_KEY="$LLM_API_KEY" ANTHROPIC_BASE_URL="$LLM_BASE_URL" claude
+```
+
+Model choice stays with the harness -- `claude --model <id>` or its in-app picker, using the ids the smoke test printed; nothing upstream pins a single model, so swapping between your served ids is a launch-time decision.
+
+Then clone a public repo under `/sandbox/repos/<name>` and run claude from inside it:
 
 ```zsh
 git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
 cd /sandbox/repos/<repo>
-pi --model selfhosted/$LLM_MODEL
 ```
 
-If the agent runs and egress works, every step above succeeded. `claude` needs no in-shell setup: the uploaded `.bashrc` already exports `ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL` from the contract, so `curl -fsSL https://claude.ai/install.sh | sh` and run it. Other harnesses install the same way with their official scripts (`chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
+If the agent runs and egress works, every step above succeeded. Other harnesses install the same way with their official scripts (`pi.dev/install.sh`, `chatgpt.com/codex/install.sh`, `opencode.ai/install`) and take the same two contract values -- wiring pointers in [`providers/README.md`](../providers/README.md) section 3; gotcha #8 and the profile's `binaries` globs apply to all of them.
 
 Day to day:
 
