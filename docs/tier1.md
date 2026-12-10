@@ -129,7 +129,9 @@ cat > ~/.pi/agent/models.json <<EOF
       "baseUrl": "$LLM_BASE_URL/v1",
       "api": "openai-completions",
       "apiKey": "\$LLM_API_KEY",
-      "models": [ { "id": "<model-id>" } ]
+      "models": [
+        { "id": "rits/zai-org/glm-5-3" }
+      ]
     }
   }
 }
@@ -141,7 +143,7 @@ Then clone a public repo under `/sandbox/repos/<name>` and launch:
 ```zsh
 git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
 cd /sandbox/repos/<repo>
-pi --model selfhosted/<model-id>
+pi --model selfhosted/rits/zai-org/glm-5-3
 ```
 
 If the agent runs and egress works, every step above succeeded. `claude` needs no in-shell setup: the uploaded `.bashrc` already exports `ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL` from the contract, so `curl -fsSL https://claude.ai/install.sh | sh` and run it. Other harnesses install the same way with their official scripts (`chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
