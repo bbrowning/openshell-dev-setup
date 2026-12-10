@@ -88,6 +88,8 @@ network_policies:
     name: web-broad-https
     endpoints:
       # --- Git & code hosting ---
+      # github.com bare: https clones talk to github.com directly; `**.github.com` cannot match the apex.
+      - { host: "github.com",             port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.github.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.githubusercontent.com", port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.github.io",           port: 443, protocol: rest, enforcement: enforce, access: full }
@@ -127,18 +129,14 @@ network_policies:
       # --- AI provider API surfaces (belt and braces; self-hosted goes via provider) ---
       - { host: "**.openai.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.anthropic.com",       port: 443, protocol: rest, enforcement: enforce, access: full }
-      # --- Coding-agent harness installers: the official install/update script
-      # hosts (claude.ai/install.sh, chatgpt.com/codex/install.sh,
-      # opencode.ai/install, pi.dev/install.sh). The binaries themselves arrive
-      # from endpoints already allowed above or below: downloads.claude.ai
-      # (**.claude.ai), releases.openai.com (**.openai.com), GitHub release
-      # redirects (**.githubusercontent.com), registry.npmjs.org. pi's installer
-      # uses the mise-installed Node (>= 22.19) when present, so nodejs.org
-      # stays scoped to the mise_tooling block. ---
+      # --- Coding-agent harness installers (official install/update scripts;
+      # their binaries arrive from hosts already allowed above). Apex hosts
+      # are listed bare because `**.` wildcards do not match the domain itself. ---
+      - { host: "claude.ai",              port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.claude.ai",           port: 443, protocol: rest, enforcement: enforce, access: full }
-      - { host: "**.chatgpt.com",         port: 443, protocol: rest, enforcement: enforce, access: full }
-      - { host: "**.opencode.ai",         port: 443, protocol: rest, enforcement: enforce, access: full }
-      - { host: "**.pi.dev",              port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "chatgpt.com",            port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "opencode.ai",            port: 443, protocol: rest, enforcement: enforce, access: full }
+      - { host: "pi.dev",                 port: 443, protocol: rest, enforcement: enforce, access: full }
       # --- Docs, references, Q&A ---
       - { host: "**.wikipedia.org",       port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.wikimedia.org",       port: 443, protocol: rest, enforcement: enforce, access: full }

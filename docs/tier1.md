@@ -99,7 +99,7 @@ The first agent run *is* the install verification -- there is no separate checkl
 ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
 ```
 
-Install with the official installer. Its vendor host is allowlisted in the policy -- but a sandbox created or last policy-applied before a policy change still runs the old copy: if the proxy denies the connect, apply the current policy once from the Mac (`openshell policy lint policies/tier1-daily.yaml && openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart). If OpenShell offers a pending suggested rule for the denied host, do not approve it -- one-off approvals live only in the sandbox's copy and silently vanish on the next `policy set` (gotcha #12); the repo policy is the reviewed place. mise's Node 22 satisfies pi's >= 22.19 requirement -- without it the installer would fetch its own Node from a host that is not:
+Install with the official installer. If the proxy denies the connect on a sandbox running an older policy, re-apply it once from the Mac (`openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart), and do not approve OpenShell's pending suggested rule instead -- one-offs live only in the sandbox and vanish on the next `policy set` (gotcha #12). mise's Node 22 satisfies pi's >= 22.19 requirement -- without it the installer would fetch its own Node from a host that is not:
 
 ```zsh
 node --version                        # must be >= v22.19
