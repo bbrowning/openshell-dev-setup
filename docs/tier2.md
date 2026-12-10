@@ -73,7 +73,8 @@ openshell sandbox ssh-config tier2-$SLUG >> ~/.ssh/config
 
 openshell sandbox exec -n tier2-$SLUG -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
 openshell sandbox upload tier2-$SLUG ./guest/mise/config.toml /sandbox/.config/mise/
-openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.zshrc    /sandbox/
+openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.bashrc       /sandbox/
+openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.bash_profile /sandbox/
 openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.tmux.conf /sandbox/
 
 # Providers: self-hosted LLM (required) + read-only public GitHub (optional but handy)

@@ -1,20 +1,26 @@
-# Minimal interactive zsh config for OpenShell dev sandboxes
-# (no editor is baked into the base image; install one with mise if you want it)
+# Minimal interactive bash config for OpenShell dev sandboxes.
+# The sandbox account's shell is bash (driver account defaults), so this is
+# the file every entry path reads -- tmux panes and `ssh <sandbox>` without a
+# command are LOGIN shells (.bash_profile), `bash`/`sandbox exec` are covered
+# by .bashrc directly. (No editor is baked into the base image.)
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 
-HISTFILE="$HOME/.zsh_history"
+HISTFILE="$HOME/.bash_history"
 HISTSIZE=50000
-SAVEHIST=50000
-setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE
+HISTFILESIZE=50000
+HISTCONTROL=ignoreboth        # ignore dups and leading-space commands
+shopt -s histappend
+# Approximate SHARE_HISTORY: append each command immediately, read others' lines each prompt
+PROMPT_COMMAND='history -a; history -n; '"${PROMPT_COMMAND:-}"
 
-# Include hostname (%m = OPENSHELL_SANDBOX) for iTerm2 Automatic Profile Switching
-PROMPT='%F{cyan}%n@%m%f %F{blue}%~%f %# '
+# Include hostname (\h) for iTerm2 Automatic Profile Switching
+PS1='\[\e[36m\]\u@\h\[\e[0m\] \[\e[34m\]\w\[\e[0m\] \$ '
 
 if command -v mise >/dev/null 2>&1; then
-  eval "$(mise activate zsh)"
+  eval "$(mise activate bash)"
 fi
 
 alias ll='ls -lah'

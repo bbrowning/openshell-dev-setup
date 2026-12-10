@@ -37,7 +37,8 @@ openshell sandbox exec -n tier1-daily -- mkdir -p /sandbox/.config/mise /sandbox
 
 # Trailing slashes on single-file destinations (gotcha #15)
 openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/mise/
-openshell sandbox upload tier1-daily ./guest/dotfiles/.zshrc    /sandbox/
+openshell sandbox upload tier1-daily ./guest/dotfiles/.bashrc       /sandbox/
+openshell sandbox upload tier1-daily ./guest/dotfiles/.bash_profile /sandbox/
 openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
 
 # Git identity, lifted from this Mac's global gitconfig -- user.name/email only.
@@ -106,7 +107,7 @@ node --version                        # must be >= v22.19
 curl -fsSL https://pi.dev/install.sh | sh
 ```
 
-Verify the contract is live before wiring anything -- an empty variable bakes silently into the config below (`source ~/.zshrc` first if the shell predates the uploads):
+Verify the contract is live before wiring anything -- an empty variable bakes silently into the config below (`source ~/.bashrc` first if the shell predates the uploads):
 
 ```zsh
 echo "$LLM_API_KEY"    # openshell:resolve:... placeholder, from provider attach
@@ -143,7 +144,7 @@ cd /sandbox/repos/<repo>
 pi --model selfhosted/<model-id>
 ```
 
-If the agent runs and egress works, every step above succeeded. `claude` needs no in-shell setup: the uploaded `.zshrc` already exports `ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL` from the contract, so `curl -fsSL https://claude.ai/install.sh | sh` and run it. Other harnesses install the same way with their official scripts (`chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
+If the agent runs and egress works, every step above succeeded. `claude` needs no in-shell setup: the uploaded `.bashrc` already exports `ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL` from the contract, so `curl -fsSL https://claude.ai/install.sh | sh` and run it. Other harnesses install the same way with their official scripts (`chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
 
 Day to day:
 

@@ -95,7 +95,8 @@ openshell sandbox ssh-config tier2-<slug> >> ~/.ssh/config
 # 2. Upload userland config
 openshell sandbox exec -n tier2-<slug> -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
 openshell sandbox upload tier2-<slug> ./guest/mise/config.toml /sandbox/.config/mise/
-openshell sandbox upload tier2-<slug> ./guest/dotfiles/.zshrc    /sandbox/
+openshell sandbox upload tier2-<slug> ./guest/dotfiles/.bashrc       /sandbox/
+openshell sandbox upload tier2-<slug> ./guest/dotfiles/.bash_profile /sandbox/
 openshell sandbox upload tier2-<slug> ./guest/dotfiles/.tmux.conf /sandbox/
 
 # 3. Attach providers: self-hosted LLM (required) + read-only public GitHub PAT (optional)

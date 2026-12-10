@@ -4,7 +4,7 @@ OpenShell's VM guest init sets the guest hostname from `OPENSHELL_SANDBOX` (the 
 
 ## Setup
 
-1. Ensure your guest shell integrates with iTerm2 Shell Integration or reports the hostname in the prompt/title (see `guest/dotfiles/.zshrc`).
+1. Ensure your guest shell integrates with iTerm2 Shell Integration or reports the hostname in the prompt/title (see `guest/dotfiles/.bashrc`).
 2. In iTerm2, create two profiles with distinct visual cues (for example, a subtle yellow tab/badge for **Tier 1** and a red tab/badge for **Tier 2**).
 3. Under **Profiles -> Advanced -> Automatic Profile Switching**, add rules:
    - **Tier 1 profile:** `tier1-*`

@@ -51,7 +51,7 @@ The base image is built by CI on every push to `main` and published to `ghcr.io/
 Full runbook: [`docs/tier1.md`](docs/tier1.md). About 15 minutes, first agent run included. The shape of it:
 
 1. Gateway up (one of the gateway guides above), then create the sandbox -- broad-HTTPS egress is baked in at creation time, and image + policy are fixed at this moment.
-2. Append the sandbox's SSH config block once, upload the userland config (`guest/`: mise manifest, zshrc, tmux.conf), and run `mise install` -- registries are already on the allowlist, so no policy change is needed.
+2. Append the sandbox's SSH config block once, upload the userland config (`guest/`: mise manifest, bashrc, bash_profile, tmux.conf), and run `mise install` -- registries are already on the allowlist, so no policy change is needed.
 3. Attach your self-hosted LLM provider (profile import, create, attach --wait) and connect over `ssh` with `tmux -CC` -- point a harness at the profile host, run it, and that first agent session is the install check.
 4. GitHub auth is a later step, not a blocker: public repos clone over plain https with no credential. Attach the fork-scoped PAT when you want private repos or authenticated `gh`; push is a repo-scoped opt-in after that (merge `policies/network-snippets/github-push.yaml.example` per fork -- see `providers/README.md` section 2).
 
