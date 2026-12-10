@@ -164,7 +164,7 @@ openshell sandbox start tier1-daily
 
 ## 6. GitHub, when you need it
 
-Without this step you have: unauthenticated clone/fetch of public repos, and `gh` at anonymous rate limits. Attaching a provider adds: private-repo access via your fork-scoped PAT, authenticated `gh`, and real rate limits. `git push` stays denied everywhere until you opt in per fork -- nothing is broken.
+Without this step you have: unauthenticated clone/fetch of public repos, and `gh` at anonymous rate limits. Attaching a provider adds: private-repo access via your fork-scoped PAT, authenticated `gh`, and real rate limits. `git push` stays denied everywhere until you opt in with one account-scoped policy merge (end of this section) -- nothing is broken.
 
 Make the PAT per [`providers/README.md`](../providers/README.md) section 2a (fine-grained, *only your forks*, Contents + Pull requests read/write, Workflows off, 30-90 day expiry), then:
 
@@ -179,7 +179,9 @@ openshell sandbox provider attach tier1-daily github --wait
 
 Verify: `ssh openshell-tier1-daily.default 'gh api rate_limit'` -- the `core` block shows `limit: 5000` (60 means no credential was injected; the usual cause is your `gh` path not matching the profile's `binaries` globs -- gotcha #11).
 
-Profile details -- why the mise `binaries` globs matter, GraphQL, what to do if a stock `github` profile is already imported on the gateway -- live in [`providers/README.md`](../providers/README.md) section 2. When you want push: merge `policies/network-snippets/github-push.yaml.example` per fork (`git-receive-pack` scoped to one repo) following the same section.
+Profile details -- why the mise `binaries` globs matter, GraphQL, what to do if a stock `github` profile is already imported on the gateway -- live in [`providers/README.md`](../providers/README.md) section 2.
+
+When you want push: once per sandbox lifetime, merge `policies/network-snippets/github-push-account.yaml.example` (replace `<user>`; `git-receive-pack` allowed only to repos directly under your GitHub account) following the same section. Which forks actually accept a push is then the PAT's per-repo decision: check the repo into the token's repository list on GitHub -- required anyway for authenticated `gh` on it. Create the fork itself outside the sandbox; `gh repo fork` posts to the upstream owner's API paths, which the account scope deliberately excludes. For a sandbox that must push narrower than your account, the single-repo alternative lives in the same section.
 
 ## 7. Before retiring the Apple/container microvm
 
@@ -187,9 +189,9 @@ The Mac-side Apple/container microvm that previously hosted all coding-agent ses
 
 The field-test checklist -- all four, no substitutes:
 
-1. **One full ship cycle, zero interventions.** Clone a real project to `/sandbox/repos/<name>`, build, test, push to your fork (section 6's snippet merge on the Mac is expected; that's a runbook step, not an intervention), open the PR, and land it -- all from inside the sandbox.
+1. **One full ship cycle, zero interventions.** Clone a real project to `/sandbox/repos/<name>`, build, test, push to your fork (the one-time account-push snippet merge from section 6 is expected; that's a runbook step, not an intervention), open the PR, and land it -- all from inside the sandbox.
 2. **A heavyweight build fits.** A full `cargo build` + `cargo test` of an openshell-scale Rust workspace completes inside the sandbox's disk and RAM budget. If toolchain installs or target artifacts blow a quota, that's a recreate-with-larger-limits finding, not a tuning knob -- surface it before migration, not after.
 3. **One week of benign denials only.** Network denials naming hosts you trust (hot-reload the policy via `policy set` from the Mac) are expected; filesystem/Landlock-section discoveries are not, because those sections are immutable after creation and force a sandbox recreate. Accumulate that class of finding deliberately so you pay for one planned recreate, not one per month.
-4. **Per-fork push friction stays tolerable.** Every new fork costs one Mac-side snippet merge. If that becomes the dominant interruption during the week, revisit before retiring anything.
+4. **Per-fork push ceremony stays one PAT checkbox.** The account-scoped push snippet is merged once per sandbox lifetime (section 6); after that, a new fork costs exactly one checkbox in the PAT's repository list on GitHub -- required anyway for authenticated `gh` on the new repo. If push ever needs any further ceremony than that, revisit before retiring anything.
 
 Not a blocker: WebSearch never works behind the self-hosted gateway (a server-side tool the gateway does not implement -- every environment, the microvm included, has the same hole). Plan sessions around it; solving it is a gateway question, not a Tier 1 one.

@@ -74,11 +74,13 @@ Both committed templates substitute only `<llm-host>`. Setup:
    ```
    Note the read-only REST rules do not constrain Tier 1: `web_broad` in `policies/tier1-daily.yaml` grants full REST on `**.github.com` to every binary, so the fork-scoped PAT's own scope is the write boundary there. The profile's rules do gate Tier 2 (default-deny base) and GraphQL everywhere (`web_broad` is `protocol: rest` and cannot authorize `/graphql`).
 2. Out of the box, this allows `git clone` and `git fetch` over HTTPS while blocking `git push` (`git-receive-pack`).
-3. To allow pushing to a specific repository (typically on Tier 1 only), merge the rules in `policies/network-snippets/github-push.yaml.example` into a copy of the sandbox's current base policy, replacing `<org>` and `<repo>`:
+3. To allow push (Tier 1 only), merge a push snippet into a copy of the sandbox's current base policy. Two scopes, one merge flow:
+   * `policies/network-snippets/github-push-account.yaml.example` -- every repo directly under one GitHub account (replace `<user>`). The Tier 1 daily-driver default: merged **once per sandbox lifetime**. Afterwards the network layer is never touched per fork -- the fork-scoped PAT's repository list decides per repo which forks actually accept a push, and checking a new repo into that list is required anyway for authenticated `gh` on it. `gh repo fork` posts to the upstream owner's API paths (outside the account scope by design): create forks from the Mac or the web, then check them into the token list.
+   * `policies/network-snippets/github-push.yaml.example` -- exactly one `<org>/<repo>`, when a sandbox should push narrower than an account.
    ```zsh
    # policy set replaces the COMPLETE base policy -- start from the live one
    openshell policy get <sandbox> --base > policies/tier1-daily.local.yaml
-   # ...merge the snippet into its network_policies section...
+   # ...merge the chosen snippet into its network_policies section...
    openshell policy lint policies/tier1-daily.local.yaml        # offline check
    openshell policy set <sandbox> --policy policies/tier1-daily.local.yaml --wait
    ```
@@ -93,7 +95,7 @@ Same flow as section 2 with a Tier 1-appropriate fine-grained PAT (GitHub Settin
 * **Explicitly OFF:** `Workflows` (blocks `.github/workflows/` tampering), `Administration`, and any org-level permissions.
 * **Expiration:** 30-90 days. Pass via `GITHUB_TOKEN`; never `gh auth login` (broad OAuth) or classic PATs.
 
-Clone/fetch works out of the box; push to your forks requires the repo-scoped snippet merge in section 2, per fork.
+Clone/fetch works out of the box; push to your forks requires the account-scoped snippet merge in section 2 -- once per sandbox, never per fork. The per-fork act is checking the repo into the PAT's repository list on GitHub, which a new fork needs anyway for authenticated `gh` on it.
 
 ## 2b. GitHub PAT for Tier 2 (public repos, strictly read-only)
 
@@ -114,7 +116,7 @@ GITHUB_TOKEN="$(security find-generic-password -s openshell-github-tier2 -w)" \
 openshell sandbox provider attach tier2-<slug> github-public-ro --wait
 ```
 
-Out of the box the profile allows clone/fetch over HTTPS and `api.github.com` REST/GraphQL **read-only**, and blocks `git push` (`git-receive-pack`). Leave it that way: do **not** merge `github-push.yaml.example` on a Tier 2 sandbox. If a Tier 2 agent needs to hand its work back, it emits a `git bundle` (or a patch) over SSH to the host -- see docs/lifecycle.md.
+Out of the box the profile allows clone/fetch over HTTPS and `api.github.com` REST/GraphQL **read-only**, and blocks `git push` (`git-receive-pack`). Leave it that way: do **not** merge either push snippet (`github-push-account.yaml.example`, `github-push.yaml.example`) on a Tier 2 sandbox. If a Tier 2 agent needs to hand its work back, it emits a `git bundle` (or a patch) over SSH to the host -- see docs/lifecycle.md.
 
 ## 3. Bring Your Own Harness (pointing any harness at the endpoint)
 

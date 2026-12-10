@@ -1,0 +1,79 @@
+# GitHub HTTPS push (`git-receive-pack`) scoped to ONE GitHub ACCOUNT --
+# the Tier 1 daily-driver push gate. Merge this once per sandbox lifetime.
+#
+# Two layers, each doing the job it is good at (providers/README.md section 2):
+#
+#   GitHub layer (the credential):  the fork-scoped fine-grained PAT's
+#     repository list decides PER REPO which forks actually accept a push,
+#     enforced by GitHub itself. The guest only ever holds the resolve
+#     placeholder, so nothing in the sandbox can widen that. Adding a fork is
+#     one checkbox in the token's repository settings -- and that edit is
+#     needed anyway for authenticated `gh` on the new repo.
+#
+#   Network layer (this snippet): a credential-independent invariant -- this
+#     sandbox can push NOWHERE except git repositories directly owned by one
+#     GitHub account. Orgs and other users are network-denied even if a
+#     future token accidentally ships broader. Set once, hot-reloads, never
+#     touched per fork.
+#
+# The path globs rely on single-segment matching: in network rules `*` does
+# not cross a `/` (glob.match with a "/" delimiter), so `/<user>/*.git/...`
+# matches only repos directly under the account -- `/org/team/repo.git/...`
+# and other users' repos cannot match.
+#
+# This file is a fragment to merge into a complete policy -- it is not a
+# policy by itself (only the network section hot-reloads; filesystem,
+# Landlock, and process sections must stay byte-identical):
+#
+#   openshell policy get tier1-daily --base > policies/tier1-daily.local.yaml
+#   # replace <user> with your GitHub username, then merge the rules below
+#   # into its network_policies section
+#   openshell policy lint policies/tier1-daily.local.yaml        # offline check
+#   openshell policy set tier1-daily --policy policies/tier1-daily.local.yaml --wait
+#   openshell logs tier1-daily --since 5m --source sandbox      # confirm the POST is allowed
+#
+# For a sandbox that should push to exactly ONE repo, the narrower sibling
+# github-push.yaml.example (per-repo <org>/<repo> paths) still exists. Do not
+# merge either snippet on a Tier 2 sandbox -- read-only, always
+# (docs/tier2.md).
+
+network_policies:
+  github_account_push:
+    name: github-account-push
+    endpoints:
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: "/<user>/*.git/info/refs*"
+          - allow:
+              method: POST
+              path: "/<user>/*.git/git-upload-pack"
+          - allow:
+              method: POST
+              path: "/<user>/*.git/git-receive-pack"
+    binaries:
+      - path: /usr/bin/git
+      - path: /usr/local/bin/git
+
+  github_account_api:
+    name: github-account-api
+    endpoints:
+      - host: api.github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: "*"
+              path: "/repos/<user>/**"
+    binaries:
+      - path: /usr/bin/gh
+      - path: /usr/local/bin/gh
+      # This repo's guest/mise/config.toml installs gh into mise via the aqua
+      # backend; the real path keeps the upstream tarball's platform subdir:
+      # .../installs/gh/<version>/gh_<version>_linux_<arch>/bin/gh
+      - path: /sandbox/.local/share/mise/installs/gh/**/bin/gh
