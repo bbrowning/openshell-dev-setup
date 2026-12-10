@@ -119,7 +119,7 @@ Per-harness pointers -- every harness takes the same two contract values (`$LLM_
 
 | Harness | Wiring (details per the harness's own docs) |
 | --- | --- |
-| Claude Code | `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars -- at launch, or as personal exports in the uploaded `~/.llm.env` |
+| Claude Code | `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars -- at launch, or as personal exports in the uploaded `~/.llm.env`. Startup preflight hard-probes `api.anthropic.com` + `platform.claude.com` (egress in `policies/tier1-daily.yaml`; probe only, no credential binds those hosts). Telemetry defaults ON behind a custom base URL -- `DISABLE_TELEMETRY=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) at launch silences it |
 | pi | `~/.pi/agent/models.json` provider entry: `baseUrl: "$LLM_BASE_URL/v1"`, `apiKey: "$LLM_API_KEY"`, plus the id list you actually use (pi never reads `/v1/models`) |
 | codex | its `env_key` naming `LLM_API_KEY`, base URL `$LLM_BASE_URL/v1` |
 | opencode | its provider config: base URL from `LLM_BASE_URL`, key `LLM_API_KEY` |

@@ -129,6 +129,13 @@ network_policies:
       # --- AI provider API surfaces (belt and braces; self-hosted goes via provider) ---
       - { host: "**.openai.com",          port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.anthropic.com",       port: 443, protocol: rest, enforcement: enforce, access: full }
+      # Claude Code's startup connectivity preflight hard-probes platform.claude.com
+      # (alongside api.anthropic.com, covered by **.anthropic.com above) before the
+      # first prompt and exits on failure, even with ANTHROPIC_BASE_URL pointed at
+      # the self-hosted endpoint. Probe-only here -- read-only suffices, and no
+      # credential ever binds this host, so requests carry only the inert
+      # placeholder (llm provider binds its key to the self-hosted host alone).
+      - { host: "platform.claude.com",    port: 443, protocol: rest, enforcement: enforce, access: read-only }
       # --- Coding-agent harness installers (official install/update scripts;
       # their binaries arrive from hosts already allowed above). Apex hosts
       # are listed bare because `**.` wildcards do not match the domain itself. ---
