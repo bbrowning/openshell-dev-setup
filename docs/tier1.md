@@ -65,11 +65,12 @@ Your assistant's API key is injected per-request at the gateway proxy; the guest
 
 ```zsh
 # One-time per Mac: both Keychain items (prompted once each; never argv/history)
-security add-generic-password -a "$USER" -s openshell-llm-host    -w   # the internal hostname
+security add-generic-password -a "$USER" -s openshell-llm-host    -w   # the internal hostname, bare (no https:// prefix)
 security add-generic-password -a "$USER" -s openshell-llm-api-key -w   # the API key
 
 # Generate the real (gitignored) profile, then lint and import (once per gateway)
 LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
+LLM_HOST="${LLM_HOST#*://}"   # tolerate an accidentally stored scheme; every consumer wants a bare host
 sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
   > providers/llm-selfhosted.profile.local.yaml
 openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml

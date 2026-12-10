@@ -39,6 +39,7 @@ You can spin up Tier 2 with any harness pointed at any of your self-hosted model
 1. Generate the real (gitignored) profile from the committed template (`<llm-host>` is its only substitution):
    ```zsh
    LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
+   LLM_HOST="${LLM_HOST#*://}"   # tolerate an accidentally stored scheme; the profile wants a bare host
    sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
      > providers/llm-selfhosted.profile.local.yaml
    ```

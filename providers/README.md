@@ -14,9 +14,10 @@ The contract: `LLM_API_KEY` is the injected placeholder credential (the real key
    ```zsh
    security add-generic-password -a "$USER" -s openshell-llm-host -w
    ```
-2. Generate the real (gitignored) profile from the template, then lint and import it:
+2. Generate the real (gitignored) profile from the template, then lint and import it. The profile's `host:` field wants a bare hostname, so strip any stored scheme first:
    ```zsh
    LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
+   LLM_HOST="${LLM_HOST#*://}"   # tolerate an accidentally stored scheme
    sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
      > providers/llm-selfhosted.profile.local.yaml
    openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
