@@ -106,7 +106,7 @@ node --version                        # must be >= v22.19
 curl -fsSL https://pi.dev/install.sh | sh
 ```
 
-Wire pi to the contract: `LLM_BASE_URL` comes from the uploaded `~/.llm.env` (its host equals the profile host, gotcha #8), and the key stays pi's own interpolation of the placeholder. `/model` reloads this file:
+Wire pi to the contract: `LLM_BASE_URL` comes from the uploaded `~/.llm.env` (its host equals the profile host, gotcha #8), and the key stays pi's own interpolation of the placeholder. `models.json` is a static catalog -- pi never reads `/v1/models` -- so list the ids you will use, verbatim from the smoke test above (`curl -s "$LLM_BASE_URL/v1/models" ... | jq -r '.data[].id'`); `/model` reloads the file, so adding another id later is a one-line edit:
 
 ```zsh
 mkdir -p ~/.pi/agent
