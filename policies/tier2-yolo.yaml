@@ -40,6 +40,11 @@ filesystem_policy:
     - /var/log
   read_write:
     - /tmp
+    # SQLite's tempfile fallback prefers /var/tmp to /tmp; access(2) probes
+    # bypass Landlock -> creates fail as SQLITE_CANTOPEN (gotcha #21).
+    - /var/tmp
+    # Chromium/Electron IPC scratch, guest-local tmpfs.
+    - /dev/shm
     - /dev/null
     - /sandbox
     # PTYs -- without these, tmux/ssh -t/script fail with EACCES ("Permission
