@@ -106,7 +106,17 @@ node --version                        # must be >= v22.19
 curl -fsSL https://pi.dev/install.sh | sh
 ```
 
-Wire pi to the contract: `LLM_BASE_URL` comes from the uploaded `~/.llm.env` (its host equals the profile host, gotcha #8), and the key stays pi's own interpolation of the placeholder. `models.json` is a static catalog -- pi never reads `/v1/models` -- so list the ids you will use, verbatim from the smoke test above (`curl -s "$LLM_BASE_URL/v1/models" ... | jq -r '.data[].id'`); `/model` reloads the file, so adding another id later is a one-line edit:
+Verify the contract is live before wiring anything -- an empty variable bakes silently into the config below (`source ~/.zshrc` first if the shell predates the uploads):
+
+```zsh
+echo "$LLM_API_KEY"    # openshell:resolve:... placeholder, from provider attach
+echo "$LLM_BASE_URL"   # https://<host>, single scheme, from ~/.llm.env
+curl -s "$LLM_BASE_URL/v1/models" -H "Authorization: Bearer $LLM_API_KEY" | jq -r '.data[].id'
+```
+
+Your model list printing means credential injection and egress both work, and it is the source of the model ids below.
+
+Wire pi to the contract: `LLM_BASE_URL` comes from the uploaded `~/.llm.env` (its host equals the profile host, gotcha #8), and the key stays pi's own interpolation of the placeholder. `models.json` is a static catalog -- pi never reads `/v1/models` -- so list the ids you will use, verbatim from the smoke test above; `/model` reloads the file, so adding another id later is a one-line edit:
 
 ```zsh
 mkdir -p ~/.pi/agent
