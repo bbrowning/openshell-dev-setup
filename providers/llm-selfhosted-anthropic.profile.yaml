@@ -67,6 +67,9 @@ binaries:
   # Python-based agents / SDKs:
   - /sandbox/.local/share/mise/installs/python/*/bin/python3*
   # Harness CLIs installed by their official vendor installers -- see the
-  # placement rationale and symlink caveat in llm-selfhosted.profile.yaml.
+  # placement rationale, symlink caveat, and per-installer layout globs in
+  # llm-selfhosted.profile.yaml (codex's standalone tree included so both
+  # profiles stay byte-identical in binaries).
   - /sandbox/.local/bin/*
   - /sandbox/.local/share/claude/versions/*
+  - /sandbox/.codex/packages/standalone/releases/*/bin/codex
