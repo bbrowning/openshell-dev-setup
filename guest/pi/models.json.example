@@ -1,0 +1,11 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "selfhosted": {
+      "baseUrl": "https://<llm-host>/v1",
+      "api": "openai-completions",
+      "apiKey": "$LLM_API_KEY",
+      "models": [ { "id": "<model-id>" } ]
+    }
+  }
+}

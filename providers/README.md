@@ -8,25 +8,29 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
 
 ## 1. Custom Self-Hosted LLM Endpoint
 
-1. Copy the template to a gitignored local file and fill in your internal hostname and binary paths:
+The contract: `LLM_API_KEY` is the injected placeholder credential (the real key never enters a sandbox), `LLM_BASE_URL` the endpoint root. The endpoint hostname is company-internal -- it lives in the Mac's Keychain, never in the repo -- so the committed `providers/llm-selfhosted.profile.yaml` is a template whose only substitution is `<llm-host>`.
+
+1. One-time per Mac, store the internal hostname in the Keychain (prompted once; never argv/history):
    ```zsh
-   cp providers/llm-selfhosted.profile.yaml.example providers/llm-selfhosted.profile.local.yaml
-   # edit `endpoints[].host` and `binaries` to match your environment
+   security add-generic-password -a "$USER" -s openshell-llm-host -w
    ```
-2. Lint and import the profile:
+2. Generate the real (gitignored) profile from the template, then lint and import it:
    ```zsh
+   LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
+   sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
+     > providers/llm-selfhosted.profile.local.yaml
    openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
    ```
-3. Store the key in the macOS Keychain, then create the provider. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. The keychain solves both (`security` prompts for input; nothing enters argv or history):
+3. Store the key in the macOS Keychain, then create the provider and attach it. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. The keychain solves both (`security` prompts for input; nothing enters argv or history):
    ```zsh
    security add-generic-password -a "$USER" -s openshell-llm -w   # prompted once; never in argv/history
-   CUSTOM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
-     openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
+   LLM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+     openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
    openshell sandbox provider attach <sandbox> llm --wait
    ```
 
-> **Gotcha:** Make sure `OPENAI_BASE_URL` (or your agent's endpoint URL) uses the exact `host` declared in the profile. If it points at a different host, OpenShell treats the profile as endpointless and will not bind the credential there.
+> **Gotcha:** Make sure every harness endpoint URL uses the exact `host` declared in the profile -- in-guest via `LLM_BASE_URL` (uploaded `~/.llm.env`) or the harness's own config (pi's `models.json`). If it points at a different host, OpenShell treats the profile as endpointless and will not bind the credential there.
 
 ## 2. GitHub PAT (Clone / Fetch / Optional Repo-Scoped Push)
 
@@ -102,6 +106,6 @@ Tier 2 is model- and harness-agnostic. The pattern is always the same:
 
 One provider profile covers all OpenAI-compatible harnesses (Claude Code pointed at your endpoint via `OPENAI_BASE_URL`, aider, opencode, pi via `~/.pi/agent/models.json`, ...). For non-OpenAI wire formats, import a second profile (the upstream repo ships `anthropic.yaml`, `claude-code.yaml`, `openrouter.yaml`, ...). Keep one provider per credential; attach whichever the current Tier 2 run needs at `create`-attach time, or after the fact with `provider attach --wait`.
 
-The stock `providers/llm-selfhosted.profile.yaml.example` in this repo is the starting point. To gate a *new* harness for the first time, set `enforcement: audit` in the profile endpoints while you confirm which paths it actually hits, then flip to `enforce` and re-import.
+The stock `providers/llm-selfhosted.profile.yaml` in this repo is the committed template -- generate the real profile from it per section 1 (the hostname substitution is company-internal) before linting and importing. To gate a *new* harness for the first time, set `enforcement: audit` in the profile endpoints while you confirm which paths it actually hits, then flip to `enforce` and re-import.
 
 Because each Tier 2 sandbox is ephemeral, there is no image to rebuild per harness/model: `mise use -g <backend>:<package>@latest` installs the harness into writable `/sandbox` at spin-up time.

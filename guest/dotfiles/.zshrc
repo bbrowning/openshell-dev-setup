@@ -19,3 +19,16 @@ fi
 
 alias ll='ls -lah'
 alias gs='git status -sb'
+
+# --- Self-hosted LLM contract (providers/llm-selfhosted.profile.yaml) ---
+# ~/.llm.env is generated on the Mac from the Keychain and uploaded
+# (docs/tier1.md section 4); it exports LLM_BASE_URL=https://<internal-host>.
+# LLM_API_KEY is the openshell:resolve: placeholder injected by provider
+# attach -- the real key is only ever stamped on the wire by the gateway proxy.
+[ -f ~/.llm.env ] && source ~/.llm.env
+
+# Claude Code against the self-hosted endpoint: no per-launch setup needed,
+# same as running it on the host. The base URL host must equal the profile's
+# endpoints[].host (gotcha #8); the key value is the inert placeholder.
+export ANTHROPIC_API_KEY="$LLM_API_KEY"
+export ANTHROPIC_BASE_URL="$LLM_BASE_URL"

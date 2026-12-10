@@ -34,19 +34,22 @@ Coding assistants shell out to `gh` constantly. Give Tier 2 a PAT that can only 
 
 ## 2. One-time per gateway: the self-hosted LLM provider (harness X, model Y)
 
-You can spin up Tier 2 with any harness pointed at any of your self-hosted models; the mechanics are always the same (full detail in [`providers/README.md`](../providers/README.md) section 3):
+You can spin up Tier 2 with any harness pointed at any of your self-hosted models; the mechanics are always the same (full detail in [`providers/README.md`](../providers/README.md) section 3). The endpoint hostname is company-internal and lives in the Mac's Keychain, so the real profile is generated from the committed template -- if you already set up the `llm` provider for Tier 1 on this gateway, everything below except the attach is done; skip to the last line.
 
-1. Copy the template and edit host + binaries:
+1. Generate the real (gitignored) profile from the committed template (`<llm-host>` is its only substitution):
    ```zsh
-   cp providers/llm-selfhosted.profile.yaml.example providers/llm-selfhosted.profile.local.yaml
+   LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
+   sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
+     > providers/llm-selfhosted.profile.local.yaml
    ```
-   - `endpoints[].host` = the exact host your harnesses use (`OPENAI_BASE_URL` must match it, gotcha #8).
-   - `binaries` = real paths of the launchers that may reach the endpoint. For mise-managed installs use globs: `/sandbox/.local/share/mise/installs/node/*/bin/node`, `/sandbox/.local/share/mise/installs/python/*/bin/python3*`. The default copy covers Node and Python harnesses; add more lines if your harness is something else.
-2. Lint, import, create, attach:
+   - `endpoints[].host` = the exact host your harnesses use (any harness base URL must match it, gotcha #8); the generated profile equals the Keychain hostname.
+   - `binaries` = globs of the launchers that may reach the endpoint. The template covers Node and Python harnesses plus officially-installed harness CLIs (`/sandbox/.local/bin/*`); add more lines if your harness is something else.
+2. Lint, import (once per gateway), create, attach:
    ```zsh
    openshell profile lint -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
-   openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
+   LLM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+     openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
    openshell sandbox provider attach tier2-<slug> llm --wait
    ```
 

@@ -61,24 +61,48 @@ You can clone public repos right now; no credential is involved.
 
 ## 4. LLM provider
 
-Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The profile declares which host and which binaries get the credential (why keychain, why the `binaries` globs: [`providers/README.md`](../providers/README.md) section 1, gotchas #8 and #11).
+Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract (full rationale in [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY` is the injected placeholder credential, `LLM_BASE_URL` the endpoint root. The endpoint hostname is company-internal -- it lives in the Mac's Keychain, never in this repo -- so the real profile is generated from the committed template, and `<llm-host>` is its only substitution.
 
 ```zsh
-cp providers/llm-selfhosted.profile.yaml.example providers/llm-selfhosted.profile.local.yaml
-# edit endpoints[].host to your exact host, binaries to your harnesses' real paths
+# One-time per Mac: the internal hostname (prompted once; never argv/history)
+security add-generic-password -a "$USER" -s openshell-llm-host -w
+
+# Generate the real (gitignored) profile, then lint and import (once per gateway)
+LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
+sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
+  > providers/llm-selfhosted.profile.local.yaml
 openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
 openshell profile import -f providers/llm-selfhosted.profile.local.yaml
-security add-generic-password -a "$USER" -s openshell-llm -w   # prompted for the key once; never argv/history
-CUSTOM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
-  openshell provider create --name llm --type llm-selfhosted --credential CUSTOM_API_KEY
+
+# The API key itself (prompted once; never argv/history), then provider + attach
+security add-generic-password -a "$USER" -s openshell-llm -w
+LLM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+  openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
 openshell sandbox provider attach tier1-daily llm --wait
 ```
 
-**The one thing that silently fails:** your harness's base URL (e.g. `OPENAI_BASE_URL`) must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8).
+Per sandbox, push the endpoint context into the guest (gotchas #8 and #11 cover why `binaries` globs and exact hosts matter):
+
+```zsh
+# ~/.llm.env: LLM_BASE_URL for any harness that takes an endpoint env var.
+# The uploaded .zshrc sources it and aliases the contract for Claude Code.
+printf 'export LLM_BASE_URL=https://%s\n' "$LLM_HOST" > /tmp/.llm.env
+openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
+
+# pi's provider config, generated the same way (<model-id> = the model name
+# your endpoint serves)
+LLM_MODEL=<model-id>
+sed -e "s|<llm-host>|$LLM_HOST|g" -e "s|<model-id>|$LLM_MODEL|g" \
+  guest/pi/models.json.example > /tmp/models.json
+openshell sandbox exec -n tier1-daily -- mkdir -p /sandbox/.pi/agent
+openshell sandbox upload tier1-daily /tmp/models.json /sandbox/.pi/agent/
+```
+
+**The one thing that silently fails:** any harness base URL must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8). In practice: `~/.llm.env`, the generated profile, and pi's `models.json` must all derive from the same Keychain item, and pi's config appends `/v1` to that same host.
 
 ## 5. Get in, install a harness, run it
 
-The first agent run *is* the install verification -- there is no separate checklist. pi (pi.dev) is the documented first harness: open source, and its endpoint config is one JSON file.
+The first agent run *is* the install verification -- there is no separate checklist. pi (pi.dev) is the documented first harness: open source, and its endpoint wiring was uploaded in section 4.
 
 ```zsh
 ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
@@ -91,25 +115,7 @@ node --version                        # must be >= v22.19
 curl -fsSL https://pi.dev/install.sh | sh
 ```
 
-Route it at your endpoint. The `baseUrl` host MUST equal the profile's `endpoints[].host` (gotcha #8); the key is the injected placeholder env var, never a real key:
-
-```zsh
-mkdir -p ~/.pi/agent
-cat > ~/.pi/agent/models.json <<'EOF'
-{
-  "providers": {
-    "selfhosted": {
-      "baseUrl": "https://<profile-host>/v1",
-      "api": "openai-completions",
-      "apiKey": "$CUSTOM_API_KEY",
-      "models": [ { "id": "<model-id>" } ]
-    }
-  }
-}
-EOF
-```
-
-Then clone a public repo under `/sandbox/repos/<name>` and launch:
+Then clone a public repo under `/sandbox/repos/<name>` and launch (same `<model-id>` as section 4):
 
 ```zsh
 git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
@@ -117,7 +123,7 @@ cd /sandbox/repos/<repo>
 pi --model selfhosted/<model-id>
 ```
 
-If the agent runs and egress works, every step above succeeded. Other harnesses install the same way with their official scripts (`claude.ai/install.sh`, `chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
+If the agent runs and egress works, every step above succeeded. `claude` needs no in-shell setup: the uploaded `.zshrc` already exports `ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL` from the contract, so `curl -fsSL https://claude.ai/install.sh | sh` and run it. Other harnesses install the same way with their official scripts (`chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).
 
 Day to day:
 
