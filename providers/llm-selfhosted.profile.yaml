@@ -80,7 +80,12 @@ binaries:
   - /sandbox/.local/share/mise/installs/node/*/bin/node
   # Python-based agents / SDKs:
   - /sandbox/.local/share/mise/installs/python/*/bin/python3*
-  # Harness CLIs installed by their official vendor installers (docs/tier1.md
-  # section 5). They self-update in place, so use the glob: an exact path gets
+  # Harness CLIs installed by their official vendor installers. Two layouts
+  # (docs/tier1.md section 5): installers that drop a real executable (or a
+  # launcher -- OpenShell matches the resolved kernel path, so a ~/.local/bin
+  # symlink does NOT match a ~/.local/bin glob) and claude's native installer,
+  # which writes each version as its own executable under
+  # ~/.local/share/claude/versions/. Glob both; an exact path gets
   # hash-pinned on first use and denied after the next update.
   - /sandbox/.local/bin/*
+  - /sandbox/.local/share/claude/versions/*
