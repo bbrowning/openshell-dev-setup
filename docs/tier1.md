@@ -81,7 +81,7 @@ LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
 openshell sandbox provider attach tier1-daily llm --wait
 ```
 
-Per sandbox, push the endpoint context into the guest (gotchas #8 and #11 cover why `binaries` globs and exact hosts matter):
+Per sandbox, two guest-side config files must still be pushed. Both contain the internal hostname -- so they cannot be committed, and nothing inside the sandbox can reconstruct it (provider attach delivers only the `LLM_API_KEY` placeholder) -- which makes them the `.gitconfig` pattern from section 3 all over again: generate from the Keychain, upload, done. Without `~/.llm.env`, `claude` sends requests to api.anthropic.com with a placeholder key; without `~/.pi/agent/models.json`, pi has no `selfhosted` provider to launch (gotchas #8 and #11):
 
 ```zsh
 # ~/.llm.env: LLM_BASE_URL for any harness that takes an endpoint env var.
