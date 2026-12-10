@@ -64,8 +64,9 @@ You can clone public repos right now; no credential is involved.
 Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract (full rationale in [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY` is the injected placeholder credential, `LLM_BASE_URL` the endpoint root. The endpoint hostname is company-internal -- it lives in the Mac's Keychain, never in this repo -- so the real profile is generated from the committed template, and `<llm-host>` is its only substitution.
 
 ```zsh
-# One-time per Mac: the internal hostname (prompted once; never argv/history)
-security add-generic-password -a "$USER" -s openshell-llm-host -w
+# One-time per Mac: both Keychain items (prompted once each; never argv/history)
+security add-generic-password -a "$USER" -s openshell-llm-host    -w   # the internal hostname
+security add-generic-password -a "$USER" -s openshell-llm-api-key -w   # the API key
 
 # Generate the real (gitignored) profile, then lint and import (once per gateway)
 LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
@@ -74,9 +75,8 @@ sed -e "s|<llm-host>|$LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
 openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
 openshell profile import -f providers/llm-selfhosted.profile.local.yaml
 
-# The API key itself (prompted once; never argv/history), then provider + attach
-security add-generic-password -a "$USER" -s openshell-llm -w
-LLM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+# Create the provider, then attach it (once per gateway / per sandbox)
+LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
   openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
 openshell sandbox provider attach tier1-daily llm --wait
 ```

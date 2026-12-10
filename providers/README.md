@@ -24,8 +24,8 @@ The contract: `LLM_API_KEY` is the injected placeholder credential (the real key
    ```
 3. Store the key in the macOS Keychain, then create the provider and attach it. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. The keychain solves both (`security` prompts for input; nothing enters argv or history):
    ```zsh
-   security add-generic-password -a "$USER" -s openshell-llm -w   # prompted once; never in argv/history
-   LLM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+   security add-generic-password -a "$USER" -s openshell-llm-api-key -w   # prompted once; never in argv/history
+   LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
      openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
    openshell sandbox provider attach <sandbox> llm --wait
    ```

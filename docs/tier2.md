@@ -48,7 +48,7 @@ You can spin up Tier 2 with any harness pointed at any of your self-hosted model
    ```zsh
    openshell profile lint -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
-   LLM_API_KEY="$(security find-generic-password -s openshell-llm -w)" \
+   LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
      openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
    openshell sandbox provider attach tier2-<slug> llm --wait
    ```
