@@ -65,9 +65,10 @@ You can clone public repos right now; no credential is involved.
 Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract (full rationale in [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY` is the injected placeholder credential, `LLM_BASE_URL` the endpoint root. The endpoint hostname is company-internal -- it lives in the Mac's Keychain, never in this repo -- so the real profile is generated from the committed template, and `<llm-host>` is its only substitution.
 
 ```zsh
-# One-time per Mac: both Keychain items (prompted once each; never argv/history)
+# One-time per Mac: the Keychain items (prompted once each; never argv/history)
 security add-generic-password -a "$USER" -s openshell-llm-host    -w   # the internal hostname, bare (no https:// prefix)
 security add-generic-password -a "$USER" -s openshell-llm-api-key -w   # the API key
+security add-generic-password -a "$USER" -s openshell-llm-model   -w   # the model id your endpoint serves
 
 # Generate the real (gitignored) profile, then lint and import (once per gateway)
 LLM_HOST="$(security find-generic-password -s openshell-llm-host -w)"
@@ -86,7 +87,9 @@ openshell sandbox provider attach tier1-daily llm --wait
 Per sandbox, one guest-side file must still be pushed: `~/.llm.env` carries the internal hostname for anything that takes an endpoint env var (`provider attach` itself delivers only the `LLM_API_KEY` placeholder -- nothing inside the sandbox can reconstruct the host). It is the `.gitconfig` pattern from section 3 again: generated from the Keychain, uploaded, done. Without it, `claude` sends requests to api.anthropic.com with a placeholder key. Harness-specific config files (pi's `models.json`, ...) are built from the contract *inside* the sandbox, each in its harness's own step below.
 
 ```zsh
-printf 'export LLM_BASE_URL=https://%s\n' "$LLM_HOST" > /tmp/.llm.env
+LLM_MODEL="$(security find-generic-password -s openshell-llm-model -w)"
+printf 'export LLM_BASE_URL=https://%s\nexport LLM_MODEL=%s\n' \
+  "$LLM_HOST" "$LLM_MODEL" > /tmp/.llm.env
 openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
 ```
 
@@ -112,6 +115,7 @@ Verify the contract is live before wiring anything -- an empty variable bakes si
 ```zsh
 echo "$LLM_API_KEY"    # openshell:resolve:... placeholder, from provider attach
 echo "$LLM_BASE_URL"   # https://<host>, single scheme, from ~/.llm.env
+echo "$LLM_MODEL"      # the model id, from ~/.llm.env
 curl -s "$LLM_BASE_URL/v1/models" -H "Authorization: Bearer $LLM_API_KEY" | jq -r '.data[].id'
 ```
 
@@ -129,9 +133,7 @@ cat > ~/.pi/agent/models.json <<EOF
       "baseUrl": "$LLM_BASE_URL/v1",
       "api": "openai-completions",
       "apiKey": "\$LLM_API_KEY",
-      "models": [
-        { "id": "rits/zai-org/glm-5-3" }
-      ]
+      "models": [ { "id": "$LLM_MODEL" } ]
     }
   }
 }
@@ -143,7 +145,7 @@ Then clone a public repo under `/sandbox/repos/<name>` and launch:
 ```zsh
 git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
 cd /sandbox/repos/<repo>
-pi --model selfhosted/rits/zai-org/glm-5-3
+pi --model selfhosted/$LLM_MODEL
 ```
 
 If the agent runs and egress works, every step above succeeded. `claude` needs no in-shell setup: the uploaded `.bashrc` already exports `ANTHROPIC_API_KEY`/`ANTHROPIC_BASE_URL` from the contract, so `curl -fsSL https://claude.ai/install.sh | sh` and run it. Other harnesses install the same way with their official scripts (`chatgpt.com/codex/install.sh`, `opencode.ai/install`) -- their endpoint config varies, but gotcha #8 and the provider profile's `binaries` globs apply to all of them ([`providers/README.md`](../providers/README.md) section 3).

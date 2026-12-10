@@ -11,6 +11,8 @@
 #                 the sandbox from ~/.llm.env, generated on the Mac from the
 #                 Keychain. Any harness base URL must use this exact host
 #                 (gotcha #8) or no credential is ever injected.
+#   LLM_MODEL     the served model id, exported the same way, for harness
+#                 configs that need it spelled out (pi's models.json).
 # Alias LLM_API_KEY into whatever name a given harness expects (pi's
 # models.json `apiKey`, codex `env_key`, `ANTHROPIC_API_KEY`, ...) -- the
 # placeholder is inert, so aliasing it is safe everywhere; the proxy

@@ -28,7 +28,7 @@ alias gs='git status -sb'
 
 # --- Self-hosted LLM contract (providers/llm-selfhosted.profile.yaml) ---
 # ~/.llm.env is generated on the Mac from the Keychain and uploaded
-# (docs/tier1.md section 4); it exports LLM_BASE_URL=https://<internal-host>.
+# (docs/tier1.md section 4); it exports LLM_BASE_URL and LLM_MODEL.
 # LLM_API_KEY is the openshell:resolve: placeholder injected by provider
 # attach -- the real key is only ever stamped on the wire by the gateway proxy.
 [ -f ~/.llm.env ] && source ~/.llm.env
