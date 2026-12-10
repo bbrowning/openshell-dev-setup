@@ -180,3 +180,16 @@ openshell sandbox provider attach tier1-daily github --wait
 Verify: `ssh openshell-tier1-daily.default 'gh api rate_limit'` -- the `core` block shows `limit: 5000` (60 means no credential was injected; the usual cause is your `gh` path not matching the profile's `binaries` globs -- gotcha #11).
 
 Profile details -- why the mise `binaries` globs matter, GraphQL, what to do if a stock `github` profile is already imported on the gateway -- live in [`providers/README.md`](../providers/README.md) section 2. When you want push: merge `policies/network-snippets/github-push.yaml.example` per fork (`git-receive-pack` scoped to one repo) following the same section.
+
+## 7. Before retiring the Apple/container microvm
+
+The Mac-side Apple/container microvm that previously hosted all coding-agent sessions stays frozen as a fallback while Tier 1 proves itself. Don't polish it further, and don't delete it either -- not until every item below has held, with real work, in `tier1-daily`. Migrating state when the time comes is the `/sandbox` SSH stream in [`docs/lifecycle.md`](lifecycle.md).
+
+The field-test checklist -- all four, no substitutes:
+
+1. **One full ship cycle, zero interventions.** Clone a real project to `/sandbox/repos/<name>`, build, test, push to your fork (section 6's snippet merge on the Mac is expected; that's a runbook step, not an intervention), open the PR, and land it -- all from inside the sandbox.
+2. **A heavyweight build fits.** A full `cargo build` + `cargo test` of an openshell-scale Rust workspace completes inside the sandbox's disk and RAM budget. If toolchain installs or target artifacts blow a quota, that's a recreate-with-larger-limits finding, not a tuning knob -- surface it before migration, not after.
+3. **One week of benign denials only.** Network denials naming hosts you trust (hot-reload the policy via `policy set` from the Mac) are expected; filesystem/Landlock-section discoveries are not, because those sections are immutable after creation and force a sandbox recreate. Accumulate that class of finding deliberately so you pay for one planned recreate, not one per month.
+4. **Per-fork push friction stays tolerable.** Every new fork costs one Mac-side snippet merge. If that becomes the dominant interruption during the week, revisit before retiring anything.
+
+Not a blocker: WebSearch never works behind the self-hosted gateway (a server-side tool the gateway does not implement -- every environment, the microvm included, has the same hole). Plan sessions around it; solving it is a gateway question, not a Tier 1 one.
