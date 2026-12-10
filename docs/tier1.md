@@ -81,28 +81,18 @@ LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
 openshell sandbox provider attach tier1-daily llm --wait
 ```
 
-Per sandbox, two guest-side config files must still be pushed. Both contain the internal hostname -- so they cannot be committed, and nothing inside the sandbox can reconstruct it (provider attach delivers only the `LLM_API_KEY` placeholder) -- which makes them the `.gitconfig` pattern from section 3 all over again: generate from the Keychain, upload, done. Without `~/.llm.env`, `claude` sends requests to api.anthropic.com with a placeholder key; without `~/.pi/agent/models.json`, pi has no `selfhosted` provider to launch (gotchas #8 and #11):
+Per sandbox, one guest-side file must still be pushed: `~/.llm.env` carries the internal hostname for anything that takes an endpoint env var (`provider attach` itself delivers only the `LLM_API_KEY` placeholder -- nothing inside the sandbox can reconstruct the host). It is the `.gitconfig` pattern from section 3 again: generated from the Keychain, uploaded, done. Without it, `claude` sends requests to api.anthropic.com with a placeholder key. Harness-specific config files (pi's `models.json`, ...) are built from the contract *inside* the sandbox, each in its harness's own step below.
 
 ```zsh
-# ~/.llm.env: LLM_BASE_URL for any harness that takes an endpoint env var.
-# The uploaded .zshrc sources it and aliases the contract for Claude Code.
 printf 'export LLM_BASE_URL=https://%s\n' "$LLM_HOST" > /tmp/.llm.env
 openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
-
-# pi's provider config, generated the same way (<model-id> = the model name
-# your endpoint serves)
-LLM_MODEL=<model-id>
-sed -e "s|<llm-host>|$LLM_HOST|g" -e "s|<model-id>|$LLM_MODEL|g" \
-  guest/pi/models.json.example > /tmp/models.json
-openshell sandbox exec -n tier1-daily -- mkdir -p /sandbox/.pi/agent
-openshell sandbox upload tier1-daily /tmp/models.json /sandbox/.pi/agent/
 ```
 
 **The one thing that silently fails:** any harness base URL must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8). In practice: `~/.llm.env`, the generated profile, and pi's `models.json` must all derive from the same Keychain item, and pi's config appends `/v1` to that same host.
 
 ## 5. Get in, install a harness, run it
 
-The first agent run *is* the install verification -- there is no separate checklist. pi (pi.dev) is the documented first harness: open source, and its endpoint wiring was uploaded in section 4.
+The first agent run *is* the install verification -- there is no separate checklist. pi (pi.dev) is the documented first harness: open source, and its config is written from the contract below -- no Mac-side detour, nothing to remember.
 
 ```zsh
 ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
@@ -115,7 +105,26 @@ node --version                        # must be >= v22.19
 curl -fsSL https://pi.dev/install.sh | sh
 ```
 
-Then clone a public repo under `/sandbox/repos/<name>` and launch (same `<model-id>` as section 4):
+Wire pi to the contract: `LLM_BASE_URL` comes from the uploaded `~/.llm.env` (its host equals the profile host, gotcha #8), and the key stays pi's own interpolation of the placeholder. `/model` reloads this file:
+
+```zsh
+mkdir -p ~/.pi/agent
+cat > ~/.pi/agent/models.json <<EOF
+{
+  "\$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "selfhosted": {
+      "baseUrl": "$LLM_BASE_URL/v1",
+      "api": "openai-completions",
+      "apiKey": "\$LLM_API_KEY",
+      "models": [ { "id": "<model-id>" } ]
+    }
+  }
+}
+EOF
+```
+
+Then clone a public repo under `/sandbox/repos/<name>` and launch:
 
 ```zsh
 git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
