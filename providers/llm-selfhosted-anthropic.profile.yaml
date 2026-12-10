@@ -1,0 +1,72 @@
+# OpenShell provider profile: the Anthropic-wire placement of the self-hosted
+# gateway credential -- sibling of providers/llm-selfhosted.profile.yaml.
+#
+# WHY THIS EXISTS (providers/README.md section 1): the gateway serves both
+# wire protocols, but credential placement is per client family. OpenAI
+# clients send `Authorization: Bearer`; Anthropic clients send `x-api-key` --
+# and the gateway's Anthropic route (/v1/messages) reads x-api-key ONLY (it
+# answers `www-authenticate: ApiKey` and returns 401 "missing API key" for
+# Bearer). OpenShell binds ONE placement per credential env key, so the same
+# secret needs this second profile, delivering it as the env var Anthropic
+# clients already read natively: ANTHROPIC_API_KEY.
+#
+# Setup (once per gateway, right after the llm-selfhosted steps). The
+# hostname is the same $OPENSHELL_LLM_HOST; the key is the same Keychain
+# item (openshell-llm-api-key) -- one secret, two placements:
+#
+#   sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted-anthropic.profile.yaml \
+#     > providers/llm-selfhosted-anthropic.profile.local.yaml
+#   openshell profile lint   -f providers/llm-selfhosted-anthropic.profile.local.yaml
+#   openshell profile import -f providers/llm-selfhosted-anthropic.profile.local.yaml
+#   ANTHROPIC_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
+#     openshell provider create --name llm-anthropic --type llm-selfhosted-anthropic \
+#       --credential ANTHROPIC_API_KEY
+#   openshell sandbox provider attach <sandbox> llm-anthropic --wait
+#
+# Same host, path, and binaries as llm-selfhosted: with both providers
+# attached, placements compose per request (LLM_API_KEY -> Authorization,
+# ANTHROPIC_API_KEY -> x-api-key), each request stamped per the header its
+# client actually presents. Claude Code then needs only ANTHROPIC_BASE_URL
+# at launch -- its ANTHROPIC_API_KEY arrives from provider attach already
+# carrying the right placement. Never alias $LLM_API_KEY into
+# ANTHROPIC_API_KEY: that presents the Authorization placement's placeholder
+# in x-api-key and the proxy fails closed with credential_placement_mismatch.
+#
+# Import is create-only; to change an already-imported profile, see the
+# `profile export` / `profile update` flow in providers/README.md section 2.
+
+id: llm-selfhosted-anthropic
+display_name: Self-hosted LLM (Anthropic wire)
+description: Self-hosted Anthropic-wire inference endpoint with x-api-key injection
+category: inference
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: API key for the self-hosted endpoint, delivered as x-api-key for Anthropic-wire clients
+    env_vars: [ANTHROPIC_API_KEY]
+    required: true
+    auth_style: header
+    header_name: x-api-key
+
+endpoints:
+  - host: <llm-host>
+    port: 443
+    path: /v1/**
+    protocol: rest
+    enforcement: enforce
+    # read-write = GET/HEAD/OPTIONS/POST/PUT/PATCH -- enough for Anthropic
+    # messages and model listings.
+    access: read-write
+
+binaries:
+  # curl for smoke tests:
+  - /usr/bin/curl
+  # Node-based agents (versioned mise install path -- adjust with readlink -f):
+  - /sandbox/.local/share/mise/installs/node/*/bin/node
+  # Python-based agents / SDKs:
+  - /sandbox/.local/share/mise/installs/python/*/bin/python3*
+  # Harness CLIs installed by their official vendor installers -- see the
+  # placement rationale and symlink caveat in llm-selfhosted.profile.yaml.
+  - /sandbox/.local/bin/*
+  - /sandbox/.local/share/claude/versions/*

@@ -15,27 +15,36 @@ This section is the normative statement of the contract. It is exactly two value
 
 Model ids are **not** part of the contract. They are discovered in-guest (`curl $LLM_BASE_URL/v1/models`) and typed into whichever harness you run; nothing on the Mac needs to know them.
 
-The committed `providers/llm-selfhosted.profile.yaml` is a template whose only substitution is `<llm-host>`. Setup:
+**One secret, two placements.** The wire-protocol client families send the credential in different headers: OpenAI clients `Authorization: Bearer`, Anthropic clients `x-api-key` -- and the gateway's Anthropic route (`/v1/messages`) reads x-api-key only (it answers `www-authenticate: ApiKey` and 401s Bearer). OpenShell binds *one* placement per credential env key (presenting a placeholder in an unauthorized location fails closed with `credential_placement_mismatch`), so the same keychain key ships as two sibling profiles: `llm-selfhosted` (placeholder `LLM_API_KEY`, stamped into `Authorization`) and `llm-selfhosted-anthropic` (placeholder `ANTHROPIC_API_KEY`, stamped into `x-api-key`). Attached together, their placements compose per request.
+
+Both committed templates substitute only `<llm-host>`. Setup:
 
 1. One-time per Mac: store the API key in the Keychain (prompted once; never argv/history) and put the host -- bare, no scheme -- in `~/.zshrc`:
    ```zsh
    security add-generic-password -a "$USER" -s openshell-llm-api-key -w
    export OPENSHELL_LLM_HOST=<llm-host>          # once, in ~/.zshrc
    ```
-2. Generate the real (gitignored) profile from the template, then lint and import it (once per gateway):
+2. Generate the real (gitignored) profiles from the two templates, then lint and import them (once per gateway):
    ```zsh
    sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
      > providers/llm-selfhosted.profile.local.yaml
+   sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted-anthropic.profile.yaml \
+     > providers/llm-selfhosted-anthropic.profile.local.yaml
    openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
    openshell profile import -f providers/llm-selfhosted.profile.local.yaml
+   openshell profile lint   -f providers/llm-selfhosted-anthropic.profile.local.yaml
+   openshell profile import -f providers/llm-selfhosted-anthropic.profile.local.yaml
    ```
-3. Create the provider and attach it. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. The keychain solves both (`security` prompts for input; nothing enters argv or history):
+3. Create the two providers and attach them. There is no interactive prompt -- `--credential KEY` reads the value from the local environment (`KEY` unset or empty is an error), and `--credential KEY=VALUE` puts the literal value on your command line, where the shell records it in history and `ps` can see it. The keychain solves both (`security` prompts for input; nothing enters argv or history). The same keychain key backs both providers:
    ```zsh
    LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
      openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
+   ANTHROPIC_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
+     openshell provider create --name llm-anthropic --type llm-selfhosted-anthropic --credential ANTHROPIC_API_KEY
    openshell sandbox provider attach <sandbox> llm --wait
+   openshell sandbox provider attach <sandbox> llm-anthropic --wait
    ```
-4. Per sandbox: push `~/.llm.env`. `provider attach` delivers only the placeholder, so the endpoint root rides this uploaded file; the guest's `.bashrc` sources it. Generated, gitignored, and yours to extend -- personal harness env exports ride it too, which keeps the shipped dotfiles generic:
+4. Per sandbox: push `~/.llm.env`. `provider attach` delivers only the placeholders, so the endpoint root rides this uploaded file; the guest's `.bashrc` sources it. Generated, gitignored, and yours to extend -- personal harness env exports ride it too, which keeps the shipped dotfiles generic:
    ```zsh
    printf 'export LLM_BASE_URL=https://%s\n' "$OPENSHELL_LLM_HOST" > /tmp/.llm.env
    openshell sandbox upload <sandbox> /tmp/.llm.env /sandbox/
@@ -119,12 +128,12 @@ Per-harness pointers -- every harness takes the same two contract values (`$LLM_
 
 | Harness | Wiring (details per the harness's own docs) |
 | --- | --- |
-| Claude Code | `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars -- at launch, or as personal exports in the uploaded `~/.llm.env`. Startup preflight hard-probes `api.anthropic.com` + `platform.claude.com` (egress in `policies/tier1-daily.yaml`; probe only, no credential binds those hosts). Telemetry defaults ON behind a custom base URL -- `DISABLE_TELEMETRY=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) at launch silences it |
+| Claude Code | launch with `ANTHROPIC_BASE_URL="$LLM_BASE_URL"` only -- its `ANTHROPIC_API_KEY` arrives from attaching `llm-anthropic` (x-api-key placement; never alias `$LLM_API_KEY` into it). Startup preflight hard-probes `api.anthropic.com` + `platform.claude.com` (egress in `policies/tier1-daily.yaml`; probe only, no credential binds those hosts). Telemetry defaults ON behind a custom base URL -- `DISABLE_TELEMETRY=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) at launch silences it |
 | pi | `~/.pi/agent/models.json` provider entry: `baseUrl: "$LLM_BASE_URL/v1"`, `apiKey: "$LLM_API_KEY"`, plus the id list you actually use (pi never reads `/v1/models`) |
 | codex | its `env_key` naming `LLM_API_KEY`, base URL `$LLM_BASE_URL/v1` |
 | opencode | its provider config: base URL from `LLM_BASE_URL`, key `LLM_API_KEY` |
 
-The gateway profile serves both wire protocols under `/v1/**` (OpenAI clients hit `<root>/v1/chat/completions`, Anthropic clients `<root>/v1/messages`) and takes Bearer auth on all paths, so the one `llm-selfhosted` profile and one credential cover every harness above. Keep one provider per credential; attach whichever the current Tier 2 run needs at `create`-attach time, or after the fact with `provider attach --wait`.
+The gateway serves both wire protocols under `/v1/**`, but credential *placement* is per client family: OpenAI clients send `Authorization: Bearer`, Anthropic clients send `x-api-key`, and OpenShell binds one placement per credential -- so the same keychain key ships as two sibling providers, `llm` (Bearer) and `llm-anthropic` (x-api-key; section 1). Attach both when a sandbox's harness mix spans families; each request is stamped per the header its client presents. Keep one provider per placement; attach whichever the current Tier 2 run needs at `create`-attach time, or after the fact with `provider attach --wait`.
 
 The stock `providers/llm-selfhosted.profile.yaml` in this repo is the committed template -- generate the real profile from it per section 1 (the hostname substitution is company-internal) before linting and importing. To gate a *new* harness for the first time, set `enforcement: audit` in the profile endpoints while you confirm which paths it actually hits, then flip to `enforce` and re-import.
 

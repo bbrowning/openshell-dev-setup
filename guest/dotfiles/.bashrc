@@ -34,5 +34,7 @@ alias gs='git status -sb'
 # file is generic guest infrastructure, and pointing a harness at the
 # contract is yours to do per its own docs (docs/tier1.md section 5).
 # ~/.llm.env is generated and gitignored, so personal harness env exports
-# (e.g. ANTHROPIC_API_KEY/ANTHROPIC_BASE_URL) ride that file, not this one.
+# (e.g. ANTHROPIC_BASE_URL) ride that file, not this one. (ANTHROPIC_API_KEY
+# is NOT personal wiring: it arrives from provider attach with the x-api-key
+# placement -- never alias $LLM_API_KEY into it.)
 [ -f ~/.llm.env ] && source ~/.llm.env

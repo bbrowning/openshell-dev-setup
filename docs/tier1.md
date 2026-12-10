@@ -62,7 +62,7 @@ You can clone public repos right now; no credential is involved.
 
 ## 4. LLM provider
 
-Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract is exactly two values (normative statement: [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY`, the injected placeholder credential, and `LLM_BASE_URL`, the endpoint root. The endpoint hostname is company-internal, so it must never be committed -- but it is not a secret: it is a plain environment variable on the Mac, no Keychain ceremony. Model ids are not part of the contract at all; you discover them in-guest (section 5) and type them into whichever harness you run.
+Your assistant's API key is injected per-request at the gateway proxy; the guest only ever sees a placeholder. The contract is exactly two values (normative statement: [`providers/README.md`](../providers/README.md) section 1): `LLM_API_KEY`, the injected placeholder credential, and `LLM_BASE_URL`, the endpoint root. The endpoint hostname is company-internal, so it must never be committed -- but it is not a secret: it is a plain environment variable on the Mac, no Keychain ceremony. Model ids are not part of the contract at all; you discover them in-guest (section 5) and type them into whichever harness you run. The secret ships under two placements -- Bearer in `Authorization` for OpenAI-wire clients (`llm`), x-api-key for Anthropic-wire clients (`llm-anthropic`; the gateway's `/v1/messages` route reads x-api-key only) -- so this section creates two providers from two committed templates.
 
 ```zsh
 # One-time per Mac: the single secret (prompted once; never argv/history)
@@ -72,18 +72,26 @@ security add-generic-password -a "$USER" -s openshell-llm-api-key -w
 export OPENSHELL_LLM_HOST=<llm-host>
 ```
 
-Generate the real (gitignored) profile from the committed template, then lint and import it (once per gateway):
+Generate the real (gitignored) profiles from the committed templates, then lint and import them (once per gateway):
 
 ```zsh
 sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted.profile.yaml \
   > providers/llm-selfhosted.profile.local.yaml
+sed -e "s|<llm-host>|$OPENSHELL_LLM_HOST|g" providers/llm-selfhosted-anthropic.profile.yaml \
+  > providers/llm-selfhosted-anthropic.profile.local.yaml
 openshell profile lint   -f providers/llm-selfhosted.profile.local.yaml
 openshell profile import -f providers/llm-selfhosted.profile.local.yaml
+openshell profile lint   -f providers/llm-selfhosted-anthropic.profile.local.yaml
+openshell profile import -f providers/llm-selfhosted-anthropic.profile.local.yaml
 
-# Create the provider, then attach it (once per gateway / per sandbox)
+# Create the two providers (same keychain key, two placements), then attach
+# them (once per gateway / per sandbox)
 LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
   openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
+ANTHROPIC_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
+  openshell provider create --name llm-anthropic --type llm-selfhosted-anthropic --credential ANTHROPIC_API_KEY
 openshell sandbox provider attach tier1-daily llm --wait
+openshell sandbox provider attach tier1-daily llm-anthropic --wait
 ```
 
 Per sandbox, one guest-side file must still be pushed: `~/.llm.env` carries the endpoint root (`provider attach` delivers only the `LLM_API_KEY` placeholder -- nothing inside the sandbox can reconstruct the host). It is the `.gitconfig` pattern from section 3 again: generated on the Mac, uploaded, done -- and yours to extend, since personal harness env exports ride it too (the shipped `.bashrc` stays generic).
@@ -97,7 +105,7 @@ openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
 
 ## 5. Get in, install a harness, run it
 
-The first agent run *is* the install verification -- there is no separate checklist. The boundary: this repo delivers the contract (placeholder + endpoint root) and the smoke test; wiring a specific harness is yours, per that harness's own docs (pointers in [`providers/README.md`](../providers/README.md) section 3). Claude Code is the documented path -- install is one command, and the contract is two env var names, no config file.
+The first agent run *is* the install verification -- there is no separate checklist. The boundary: this repo delivers the contract (placeholders + endpoint root) and the smoke test; wiring a specific harness is yours, per that harness's own docs (pointers in [`providers/README.md`](../providers/README.md) section 3). Claude Code is the documented path -- install is one command, and its key already arrived from provider attach, so launching means one env var.
 
 ```zsh
 ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
@@ -106,21 +114,27 @@ ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/i
 Verify the contract is live before launching anything -- an empty variable fails silently at request time (`source ~/.bashrc` first if the shell predates the uploads):
 
 ```zsh
-echo "$LLM_API_KEY"    # openshell:resolve:... placeholder, from provider attach
-echo "$LLM_BASE_URL"   # https://<host>, single scheme, from ~/.llm.env
+echo "$LLM_API_KEY"         # openshell:resolve:... placeholder, Authorization placement, from provider attach
+echo "$ANTHROPIC_API_KEY"   # openshell:resolve:... placeholder, x-api-key placement, from provider attach
+echo "$LLM_BASE_URL"        # https://<host>, single scheme, from ~/.llm.env
 curl -s "$LLM_BASE_URL/v1/models" -H "Authorization: Bearer $LLM_API_KEY" | jq -r '.data[].id'
+# Model listings can be ungated, so this is the real injection proof (use an
+# id from the listing above):
+curl -s "$LLM_BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $LLM_API_KEY" -H "content-type: application/json" \
+  -d '{"model":"<id>","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' | jq -r '.choices[0].message.content'
 ```
 
-Your model list printing means credential injection and egress both work -- and it is the source of the model ids you type into the harness. Install Claude Code with its official installer (if the proxy denies the fetch on a sandbox running an older policy, re-apply it once from the Mac -- `openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart -- and do not approve OpenShell's pending suggested rule instead; one-offs live only in the sandbox and vanish on the next `policy set`, gotcha #12):
+A completion coming back means credential injection and egress both work -- and the listing above is the source of the model ids you type into the harness. Install Claude Code with its official installer (if the proxy denies the fetch on a sandbox running an older policy, re-apply it once from the Mac -- `openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart -- and do not approve OpenShell's pending suggested rule instead; one-offs live only in the sandbox and vanish on the next `policy set`, gotcha #12):
 
 ```zsh
 curl -fsSL https://claude.ai/install.sh | sh
 ```
 
-Launch under the two env var names Claude Code expects -- the key value is the inert placeholder, and the base URL host matches the profile by construction (gotcha #8):
+Launch with the base URL only -- Claude Code's `ANTHROPIC_API_KEY` arrives from `provider attach` of `llm-anthropic` already carrying the x-api-key placement, and the base URL host matches the profile by construction (gotcha #8). Do not alias `$LLM_API_KEY` into `ANTHROPIC_API_KEY`: that presents the Authorization placement's placeholder in x-api-key and the proxy fails closed with `credential_placement_mismatch`:
 
 ```zsh
-ANTHROPIC_API_KEY="$LLM_API_KEY" ANTHROPIC_BASE_URL="$LLM_BASE_URL" claude
+ANTHROPIC_BASE_URL="$LLM_BASE_URL" claude
 ```
 
 Model choice stays with the harness -- `claude --model <id>` or its in-app picker, using the ids the smoke test printed; nothing upstream pins a single model, so swapping between your served ids is a launch-time decision.

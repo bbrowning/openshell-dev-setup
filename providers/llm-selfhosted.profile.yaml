@@ -17,9 +17,14 @@
 # GET $LLM_BASE_URL/v1/models and typed into whichever harness you run --
 # nothing on the Mac knows them.
 # Alias the placeholder into whatever env/config name a given harness
-# expects (pi's models.json `apiKey`, codex `env_key`, `ANTHROPIC_API_KEY`,
-# ...) -- the placeholder is inert, so aliasing it is safe everywhere; the
-# proxy authorizes by binary + host, not by the client's key name.
+# expects (pi's models.json `apiKey`, codex `env_key`, ...) -- the
+# placeholder is inert, and the proxy authorizes by binary + host, not by
+# the client's key name. But never alias ACROSS placements: OpenShell binds
+# one credential to one request location, and a placeholder presented in a
+# header it does not authorize fails closed with
+# credential_placement_mismatch. This profile's placement is Authorization
+# (Bearer); Anthropic-wire clients need the x-api-key placement's sibling,
+# providers/llm-selfhosted-anthropic.profile.yaml.
 #
 # The gateway's hostname is COMPANY-INTERNAL and must never be committed
 # (this repo may go public) -- but it is not a secret, so it gets no
@@ -40,8 +45,11 @@
 #   openshell profile import -f providers/llm-selfhosted.profile.local.yaml
 #
 # The gateway below serves both wire protocols under /v1/** (OpenAI clients
-# hit <root>/v1/chat/completions, Anthropic clients <root>/v1/messages) and
-# accepts Bearer auth on all paths, so one credential covers every harness.
+# hit <root>/v1/chat/completions, Anthropic clients <root>/v1/messages).
+# Its OpenAI routes accept Bearer -- this profile's placement -- but its
+# Anthropic route (/v1/messages) reads x-api-key ONLY, so the same secret
+# also ships as providers/llm-selfhosted-anthropic.profile.yaml. One secret,
+# two placements.
 #
 # `binaries` is the least-privilege control. List the real executable paths
 # (verify with `readlink -f`), not names on PATH. OpenShell records a hash of
