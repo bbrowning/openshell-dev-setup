@@ -116,8 +116,8 @@ ssh openshell-tier1.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.
 Verify the contract is live before launching anything -- an empty variable fails silently at request time (`source ~/.bashrc` first if the shell predates the uploads):
 
 ```zsh
-echo "$LLM_API_KEY"         # openshell:resolve:... placeholder, Authorization placement, from provider attach
-echo "$ANTHROPIC_API_KEY"   # openshell:resolve:... placeholder, x-api-key placement, from provider attach
+echo "$LLM_API_KEY"         # inert placeholder (never a real key), Authorization placement, from provider attach
+echo "$ANTHROPIC_API_KEY"   # inert placeholder (never a real key), x-api-key placement, from provider attach
 echo "$LLM_BASE_URL"        # https://<host>, single scheme, from ~/.llm.env
 curl -s "$LLM_BASE_URL/v1/models" -H "Authorization: Bearer $LLM_API_KEY" | jq -r '.data[].id'
 # Model listings can be ungated, so this is the real injection proof (use an

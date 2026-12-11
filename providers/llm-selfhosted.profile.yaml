@@ -5,7 +5,7 @@
 # THE CONTRACT (normative statement: providers/README.md section 1):
 #   LLM_API_KEY   the only secret. The real key lives in one macOS Keychain
 #                 item (openshell-llm-api-key) and never enters a sandbox --
-#                 the guest sees only the `openshell:resolve:` placeholder
+#                 the guest sees only an inert placeholder
 #                 injected by provider attach; the gateway proxy stamps the
 #                 real key on the wire for the binaries below.
 #   LLM_BASE_URL  the endpoint root (`https://<llm-host>`), exported in the

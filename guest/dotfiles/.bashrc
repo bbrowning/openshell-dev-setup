@@ -28,7 +28,7 @@ alias gs='git status -sb'
 
 # --- Self-hosted LLM contract (providers/README.md section 1) ---
 # ~/.llm.env is generated on the Mac and uploaded (docs/tier1.md section 4);
-# it exports LLM_BASE_URL. LLM_API_KEY is the openshell:resolve: placeholder
+# it exports LLM_BASE_URL. LLM_API_KEY is the inert placeholder
 # injected by provider attach -- the real key is only ever stamped on the
 # wire by the gateway proxy. Harness wiring is deliberately NOT here: this
 # file is generic guest infrastructure, and pointing a harness at the

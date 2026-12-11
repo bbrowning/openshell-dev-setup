@@ -20,9 +20,9 @@
 #
 # Credentials are NOT provided by this file. API keys and PATs are injected
 # at the supervisor proxy layer by providers you attach to the sandbox (see
-# providers/README.md); the guest only ever sees openshell:resolve:env:...
-# placeholders. Broad egress does not widen credential scope -- the github and
-# LLM providers still bind to their own hosts.
+# providers/README.md); the guest only ever sees inert placeholder
+# environment variables. Broad egress does not widen credential
+# scope -- the github and LLM providers still bind to their own hosts.
 #
 # Beyond web_broad, a `mise_tooling` block allows /usr/local/bin/mise
 # (read-only) to reach the hosts mise itself resolves tools from (nodejs.org,

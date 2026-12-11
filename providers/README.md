@@ -1,6 +1,6 @@
 # Providers & Proxy Credential Injection
 
-OpenShell injects real credentials at the host supervisor proxy so API keys and PATs never exist on disk or in RAM inside a sandbox. Inside the guest, environment variables only contain `openshell:resolve:env:<KEY>` placeholders.
+OpenShell injects real credentials at the host supervisor proxy so API keys and PATs never exist on disk or in RAM inside a sandbox. Inside the guest, environment variables only contain inert placeholder values injected by `provider attach`, never real credentials. Never spell a placeholder's literal form out in any file: the supervisor proxy refuses to forward an LLM request whose body carries a placeholder-shaped string, so an in-sandbox agent cannot read such a file -- its own next request becomes unforwardable.
 
 The supervisor automatically injects `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO` pointing at its ephemeral CA bundle -- do not bake a static CA into your base image.
 
@@ -10,7 +10,7 @@ Gateways carry **no built-in profiles**. Import each profile once per gateway be
 
 This section is the normative statement of the contract. It is exactly two values:
 
-* **`LLM_API_KEY`** -- the credential, and the only secret. The real key never enters a sandbox: the guest sees only the `openshell:resolve:` placeholder that `provider attach` injects, and the gateway proxy stamps the real key on the wire. It lives in one macOS Keychain item.
+* **`LLM_API_KEY`** -- the credential, and the only secret. The real key never enters a sandbox: the guest sees only the inert placeholder that `provider attach` injects, and the gateway proxy stamps the real key on the wire. It lives in one macOS Keychain item.
 * **`LLM_BASE_URL`** -- the endpoint root (`https://<llm-host>`). Any harness base URL must use this exact host (gotcha #8) or no credential is injected. The hostname is company-internal (the repo may go public), but it is not a secret: it is a plain environment variable on the Mac, no Keychain ceremony.
 
 Model ids are **not** part of the contract. They are discovered in-guest (`curl $LLM_BASE_URL/v1/models`) and typed into whichever harness you run; nothing on the Mac needs to know them.
