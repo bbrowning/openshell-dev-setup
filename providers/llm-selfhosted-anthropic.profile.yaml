@@ -68,8 +68,9 @@ binaries:
   - /sandbox/.local/share/mise/installs/python/*/bin/python3*
   # Harness CLIs installed by their official vendor installers -- see the
   # placement rationale, symlink caveat, and per-installer layout globs in
-  # llm-selfhosted.profile.yaml (codex's standalone tree included so both
-  # profiles stay byte-identical in binaries).
+  # llm-selfhosted.profile.yaml (codex's standalone and opencode's trees
+  # included so both profiles stay byte-identical in binaries).
   - /sandbox/.local/bin/*
   - /sandbox/.local/share/claude/versions/*
   - /sandbox/.codex/packages/standalone/releases/*/bin/codex
+  - /sandbox/.opencode/bin/*
