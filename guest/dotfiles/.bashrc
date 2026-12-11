@@ -2,7 +2,9 @@
 # The sandbox account's shell is bash (driver account defaults), so this is
 # the file every entry path reads -- tmux panes and `ssh <sandbox>` without a
 # command are LOGIN shells (.bash_profile), `bash`/`sandbox exec` are covered
-# by .bashrc directly. (No editor is baked into the base image.)
+# by .bashrc directly. (The Fedora base layer already ships vim-minimal's `vi`,
+# so interactive `git commit` works; no richer editor is baked in --
+# images/base/README.md lists what else is excluded.)
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 

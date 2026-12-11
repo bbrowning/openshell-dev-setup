@@ -1,5 +1,8 @@
 # Tier 2 (YOLO blast chamber) policy template.
 #
+# STATUS: DRAFT. The Tier 2 runbook (docs/tier2.md) has never been executed
+# end-to-end -- read its banner before relying on anything here.
+#
 # For untrusted repos and autonomous coding agents run with permissions
 # bypassed (`claude --dangerously-skip-permissions`, etc.). Spin up N of these
 # on demand -- one per risky task -- and delete them when the work is harvested.
@@ -10,10 +13,11 @@
 #     * an LLM provider (typically your self-hosted OpenAI-compatible endpoint)
 #     * optionally the shipped `github` provider with a read-only, public-repo
 #       fine-grained PAT, so `gh` and git clone/fetch work. Push
-#       (git-receive-pack) stays denied by that profile -- do NOT merge
-#       policies/network-snippets/github-push.yaml.example here.
+#       (git-receive-pack) stays denied by that profile -- do NOT merge either
+#       push snippet (github-push-account.yaml.example or
+#       github-push.yaml.example) here.
 # - Harvest reviewed commits into Tier 1 with the `git bundle`-over-SSH flow in
-#   docs/lifecycle.md, then delete the sandbox.
+#   docs/tier2.md section 4, then delete the sandbox.
 # - Create-time only: filesystem/landlock/process can never change. Pass this
 #   file at `openshell sandbox create`, not afterwards.
 # - Package registries are NOT reachable by default (default-deny). To install

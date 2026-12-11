@@ -4,6 +4,9 @@
 *.local.yml
 .env
 .env.*
+# Endpoint-host env file generated on the Mac (docs/tier1.md section 4):
+# the internal hostname must never be committed
+.llm.env
 *.pem
 *.key
 supervisor-auth.json

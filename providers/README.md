@@ -64,6 +64,8 @@ Both committed templates substitute only `<llm-host>`. Setup:
    openshell sandbox provider attach <sandbox> github --wait
    ```
    The CLI has no prompt -- `--credential KEY` reads the value from the local environment (unset is an error); `--credential KEY=VALUE` lands it in your shell history and `ps`. The keychain satisfies both the prompt constraint and the secrecy one: `security` reads the value interactively on write, and `find-generic-password -w` only prints it inside command substitution.
+
+   One asymmetry, called out because someone will ask: the `github` profile imports with `--global` (visible to every workspace on the gateway), the LLM profiles in section 1 import without it (your current workspace -- which is all this repo's `*.default` flow needs). Both work as written; keep whichever convention you choose consistent if you ever run multiple workspaces.
    The upstream example (`providers/github.yaml` in the openshell repo) names Debian/Alpine paths (`/usr/bin/gh`, ...) and its header says to copy and edit rather than import unchanged. This repo's copy keeps those paths and adds the mise glob for `gh` -- `/sandbox/.local/share/mise/installs/gh/**/bin/gh` -- because the base image installs `gh` via mise (gotcha #11). Note mise's `aqua` backend keeps the upstream tarball layout, so the binary is `.../installs/gh/<version>/gh_<version>_linux_<arch>/bin/gh`, not `.../<version>/bin/gh`. Verify with `mise which gh` inside a sandbox; if your tools land elsewhere, edit the `binaries` list before importing.
 
    Import is create-only: if the stock `github` profile is already imported on this gateway, don't import this copy. Export the stock profile, fix `binaries`, and re-submit instead (running providers pick up the change on their next config sync):
@@ -99,6 +101,8 @@ Clone/fetch works out of the box; push to your forks requires the account-scoped
 
 ## 2b. GitHub PAT for Tier 2 (public repos, strictly read-only)
 
+*(Tier 2 itself is a draft, never executed end-to-end -- `docs/tier2.md`. Create this token when you first bring a Tier 2 sandbox up; nothing here is needed for Tier 1.)*
+
 Coding assistants shell out to `gh` constantly, so Tier 2 gets a read-only PAT -- never the Tier 1 token.
 
 Create a fine-grained PAT (GitHub Settings -> Developer settings -> Fine-grained tokens) with:
@@ -116,11 +120,11 @@ GITHUB_TOKEN="$(security find-generic-password -s openshell-github-tier2 -w)" \
 openshell sandbox provider attach tier2-<slug> github-public-ro --wait
 ```
 
-Out of the box the profile allows clone/fetch over HTTPS and `api.github.com` REST/GraphQL **read-only**, and blocks `git push` (`git-receive-pack`). Leave it that way: do **not** merge either push snippet (`github-push-account.yaml.example`, `github-push.yaml.example`) on a Tier 2 sandbox. If a Tier 2 agent needs to hand its work back, it emits a `git bundle` (or a patch) over SSH to the host -- see docs/lifecycle.md.
+Out of the box the profile allows clone/fetch over HTTPS and `api.github.com` REST/GraphQL **read-only**, and blocks `git push` (`git-receive-pack`). Leave it that way: do **not** merge either push snippet (`github-push-account.yaml.example`, `github-push.yaml.example`) on a Tier 2 sandbox. If a Tier 2 agent needs to hand its work back, it emits a `git bundle` (or a patch) over SSH to the host -- see docs/tier2.md (draft).
 
 ## 3. Bring Your Own Harness (pointing any harness at the endpoint)
 
-Tier 2 is model- and harness-agnostic, and the repo's boundary stops at the contract (section 1): wiring a specific harness is yours, per that harness's own docs. The mechanics are always the same:
+Any sandbox is model- and harness-agnostic, and the repo's boundary stops at the contract (section 1): wiring a specific harness is yours, per that harness's own docs. The mechanics are always the same:
 
 1. Point the harness at your self-hosted endpoint and make sure its base URL's host **exactly** matches the `endpoints[].host` in the provider profile (gotcha #8). If it doesn't, OpenShell treats the profile as endpointless and binds no credential there.
 2. Make sure every binary that should reach that endpoint is in the profile's `binaries` (real paths, globs allowed; `readlink -f "$(command -v <tool>)"` to verify). mise-managed Node/Python harness installs change paths on upgrade, so prefer globs like `/sandbox/.local/share/mise/installs/node/*/bin/node`. Official vendor installers use four layouts: a real executable or launcher under `/sandbox/.local/bin` (glob-covered); versioned install trees -- claude's native installer at `/sandbox/.local/share/claude/versions/<ver>`, codex's standalone installer at `~/.codex/packages/standalone/releases/<ver>-<triple>/bin/codex`; and opencode's installer, which writes `~/.opencode/bin/opencode` and replaces the file in place on self-update. The profile globs all four. Always verify with `readlink -f`: OpenShell matches the resolved kernel path, so a `~/.local/bin` symlink making the connections does not match a `~/.local/bin/*` glob, and an exact path gets hash-pinned and denied after the next self-update.

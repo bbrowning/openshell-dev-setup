@@ -1,5 +1,16 @@
 # Tier 2: The Blast Chamber
 
+> **Status: DRAFT -- designed, never executed end-to-end.** Do not follow this
+> runbook yet. Issues found in review (2026-12-11) that must be fixed before
+> this graduates:
+
+- **Sequencing:** section 2's "one-time per gateway" block includes per-sandbox steps (`~/.llm.env` upload, provider attaches) that reference `tier2-<slug>` before section 3 creates the sandbox; the "skip to the last line" shortcut also drops the `.llm.env` upload for Tier-1-first users.
+- **Claude Code preflight:** `policies/tier1.yaml` allows the startup probes (`platform.claude.com`, `api.anthropic.com` -- hard-exit on failure), but nothing here does; the `claude --dangerously-skip-permissions` example would die at startup until probe-only rules are merged.
+- **`dev-registries.yaml`:** missing the Sigstore/GitHub TUF trust roots that `tier1.yaml` declares mandatory for aqua-backend installs, and its `cargo`/`rustup` `binaries` paths do not match this image (real kernel paths: `/sandbox/.cargo/bin/cargo`, `/sandbox/.cargo/bin/rustup`).
+- **Duplicate import:** section 1 re-imports the `github` profile for users who already imported this repo's copy during Tier 1 setup (import is create-only).
+- **`<slug>` vs `$SLUG`:** literal placeholder in section 2, shell variable in section 3 -- copy-paste hazard.
+- **`git push origin main` sanity check** only exercises the proxy on an https-cloned repo (bundle-seeded repos have a file-path `origin`).
+
 N ephemeral sandboxes — one per risky task — for `--yolo` agent runs and untrusted code. Default-deny egress; nothing works unless a provider you attached grants it. When the task is done, you harvest a `git bundle` over SSH into Tier 1 and delete the sandbox.
 
 > Naming: always `tier2-<slug>` (e.g. `tier2-pr-123`, `tier2-dep-fuzz`). The prefix drives iTerm2 profile switching ([`docs/iterm2.md`](iterm2.md)) and keeps `openshell sandbox list` readable when you have several in flight.
@@ -115,7 +126,7 @@ openshell sandbox exec -n tier2-$SLUG -- /usr/local/bin/mise install
 openshell policy set tier2-$SLUG --policy policies/tier2-yolo.yaml --wait
 ```
 
-Already-installed tools keep working after the restore — they just can't fetch new dependencies anymore, which is the state you want for a YOLO run. If the agent needs `npm install` of its own during the run, decide per-task whether to leave the registry policy in place; understand that this also gives the agent a package-install channel (dependency-confusion/exfil surface).
+Already-installed tools keep working after the restore — they just can't fetch new dependencies anymore, which is the state you want for a YOLO run. If the agent needs `npm install` of its own during the run, decide per-task whether to leave the registry policy in place; understand that this also gives the agent a package-install channel (dependency-confusion/exfil surface). Keep `policies/tier2-$SLUG.local.yaml` out of git (already covered by `*.local.yaml` in `.gitignore`); delete it when the run is done.
 
 ### Run it
 
@@ -136,24 +147,25 @@ ssh openshell-tier2-$SLUG.default 'git push origin main'                        
 
 ## 4. Harvest and destroy
 
-From the host or Tier 1 (full detail in [`docs/lifecycle.md`](lifecycle.md)):
+From the host or Tier 1. `REPO`/`DST_REPO` adjust to where the repo lives in each sandbox (Tier 2 seeds at `/sandbox/repo`, Tier 1 keeps repos under `/sandbox/repos/<name>`):
 
 ```zsh
 SRC_HOST=openshell-tier2-$SLUG.default
 DST_HOST=openshell-tier1.default
-REPO=/sandbox/repo
+REPO=/sandbox/repo                 # path inside the Tier 2 sandbox
+DST_REPO=/sandbox/repos/<repo>     # path inside the Tier 1 sandbox
 
 ssh "$SRC_HOST" "git -C $REPO bundle create - HEAD" \
   | ssh "$DST_HOST" "set -e
       TMP=\$(mktemp /tmp/harvest.XXXXXX.bundle)
       trap 'rm -f \"\$TMP\"' EXIT
       cat > \"\$TMP\"
-      git -C /sandbox/repos/<repo> fetch \"\$TMP\" HEAD:refs/heads/harvest/tier2-$SLUG"
+      git -C $DST_REPO fetch \"\$TMP\" HEAD:refs/heads/harvest/tier2-$SLUG"
 
-ssh "$DST_HOST" "git -C /sandbox/repos/<repo> log --stat refs/heads/harvest/tier2-$SLUG"
+ssh "$DST_HOST" "git -C $DST_REPO log --stat refs/heads/harvest/tier2-$SLUG"
 ```
 
-Review the harvested branch in Tier 1 like any other PR. Then:
+Review the harvested branch in Tier 1 like any other PR. The bundle lands as `refs/heads/harvest/tier2-$SLUG` -- nothing is merged or checked out automatically. To harvest a branch other than `HEAD`, replace `HEAD` in both commands with the branch name (e.g. `feature/fix`) and use a destination ref like `refs/heads/harvest/tier2-$SLUG/feature-fix` (slashes are fine on the refspec's source side; keep the destination side simple). Then:
 
 ```zsh
 openshell sandbox exec -n tier2-$SLUG -- sync

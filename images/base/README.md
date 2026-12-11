@@ -8,11 +8,11 @@ This image provides a minimal, slow-moving OS layer on Fedora 45 (`registry.fedo
 
 Fedora is Red Hat's community distribution: freely redistributable, pullable anonymously (no subscription, no NVIDIA auth), and published as an OCI index covering `linux/arm64`, `linux/amd64`, `linux/s390x`, and `linux/ppc64le`. The pinned digest in `FROM` is that index. Fedora ships a new release roughly twice a year with ~13 months of support -- re-pin the index digest when bumping to the next release.
 
-Everything fast-moving (Node, Python, Go, Rust, `uv`, `gh`, coding harnesses) is installed in writable `/sandbox` via `guest/mise/config.toml` so it can be upgraded in place without rebuilding this image. Deliberately excluded from the first-pass image (add back as needed): `git-lfs`, `cmake`/`ninja`, `rsync`, `fd`, `bat`, `fzf`, editors, `strace`/`lsof`, `gnupg`, `locales` (`C.UTF-8` is available) -- all of these are in the stock Fedora repo if wanted.
+Everything fast-moving (Node, Python, Go, Rust, `uv`, `gh`, coding harnesses) is installed in writable `/sandbox` via `guest/mise/config.toml` so it can be upgraded in place without rebuilding this image. Deliberately excluded from the first-pass image (add back as needed): `git-lfs`, `cmake`/`ninja`, `rsync`, `fd`, `bat`, `fzf`, editors beyond the stock `vi` (the Fedora base layer already ships vim-minimal, so `git commit` works out of the box), `strace`/`lsof`, `gnupg`, `locales` (`C.UTF-8` is available) -- all of these are in the stock Fedora repo if wanted. Note the cost: adding any of them back is an image rebuild plus a sandbox recreate (filesystem rules are immutable after creation, `docs/gotchas.md` #1), not an in-guest package install.
 
 ## Prebuilt image (most users: skip ahead)
 
-CI builds this `Dockerfile` on every push to `main` and publishes it to ghcr.io:
+CI builds this `Dockerfile` on every push to `main` that changes `images/base/**` and publishes it to ghcr.io:
 
 ```text
 ghcr.io/bbrowning/openshell-dev-base:latest    # tracks main
@@ -20,6 +20,8 @@ ghcr.io/bbrowning/openshell-dev-base:sha-<short>  # immutable per-commit build
 ```
 
 Both tags are multi-arch (`linux/arm64`, `linux/amd64`). Use `--from ghcr.io/bbrowning/openshell-dev-base:latest` -- no local build needed.
+
+> **Fork note:** the ghcr package is created **private** by default on its first CI push, and anonymous pulls then fail with `manifest unknown` / 401. Flip it public once (Package → Package settings → Change visibility) before sharing `--from` references.
 
 To pin an exact artifact instead of the moving `latest` tag, use the digest: `docker buildx imagetools inspect ghcr.io/bbrowning/openshell-dev-base:latest` and reference `ghcr.io/bbrowning/openshell-dev-base@sha256:...`.
 

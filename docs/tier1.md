@@ -2,7 +2,7 @@
 
 One long-lived sandbox -- `tier1` -- for everything you would have done on your Mac before sandboxing became the default: broad public-dev-surface HTTPS egress (git hosts, registries, cloud APIs, AI endpoints -- the `web_broad` rule), multiple repos, coding assistants in auto-approve mode. Credentials never enter the sandbox: the gateway holds them and injects at its proxy, so agents only ever see placeholder env vars. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
 
-> **Where the line is:** Tier 1 is for work you trust enough to run with internet access and auto-approved agent actions -- but it is still a sandbox. Untrusted repos, sketchy dependencies, and `--dangerously-skip-permissions` belong in [`docs/tier2.md`](tier2.md). Cloud/prod credentials of any kind, kubeconfigs, signing keys, YubiKey material, upstream-org push rights, and org admin live on Tier 0 only, ever.
+> **Where the line is:** Tier 1 is for work you trust enough to run with internet access and auto-approved agent actions -- but it is still a sandbox. Untrusted repos, sketchy dependencies, and `--dangerously-skip-permissions` belong in Tier 2 (`docs/tier2.md`) -- whose runbook is a draft, never executed end-to-end. Until Tier 2 is proven, they stay out of `tier1` too (it has internet egress). Cloud/prod credentials of any kind, kubeconfigs, signing keys, YubiKey material, upstream-org push rights, and org admin live on Tier 0 only, ever.
 
 The whole path is about 15 minutes: **gateway up -> sandbox -> toolchain -> LLM provider -> you're in, running an agent.** GitHub auth is the last step of this page, for when you need it -- public repos already clone over plain https with no credentials, so it is not on the critical path.
 
@@ -59,6 +59,8 @@ openshell sandbox exec -n tier1 -- /usr/local/bin/mise install
 If `git config --global user.name` errors, your Mac has no global identity yet: set it once (`git config --global user.name '...'`, same for `user.email`) and rerun those two lines.
 
 Verify: `openshell sandbox exec -n tier1 -- mise ls` -- every pinned tool installed, none `MISSING`. (If Node alone is `MISSING`, your sandbox predates the policy's `mise_tooling` block; network rules hot-reload -- see `policies/tier1.yaml`.)
+
+If any fetch -- `mise install` or later, inside an agent or not -- fails instantly with `Could not connect to <host>`, suspect the egress policy before the network (gotcha #22): denials fast-fail as plain connection refusals with no mention of policy, and the host name shows in `openshell logs tier1 --source sandbox`. Add a rule for a host you trust via `policy set` (gotcha #12).
 
 You can clone public repos right now; no credential is involved.
 
@@ -162,7 +164,7 @@ openshell sandbox start tier1
 - Auto-approve is appropriate here: the blast radius is your forks, the open internet, and spend on your LLM key -- none of it Tier 0 material.
 - Keep repos in `/sandbox/repos/<name>`; this is one catch-all environment, not per-repo. Work that needs separation goes to Tier 2.
 - Long-running agents: leave them in tmux; sessions survive Mac sleep and stop/start ([`docs/lifecycle.md`](lifecycle.md)).
-- The alias starts with `tier1-`, so iTerm2 Automatic Profile Switching (trusted-yellow) just works ([`docs/iterm2.md`](iterm2.md)).
+- The kernel hostname is `tier1` (set from the sandbox name), so the iTerm2 `tier1*` profile rule (trusted-yellow) just works ([`docs/iterm2.md`](iterm2.md)).
 
 ## 6. GitHub, when you need it
 

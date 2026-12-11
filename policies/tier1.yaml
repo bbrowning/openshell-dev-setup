@@ -34,11 +34,13 @@
 # The npmjs.org endpoint sets allow_encoded_slash because scoped packages
 # (@scope%2fname) request their metadata that way.
 #
-# Merging repo-scoped GitHub push (fork-scoped fine-grained PAT) on top of this
-# is done with policies/network-snippets/github-push.yaml.example -- push stays
-# denied until you merge it. The broad rule covers clone/fetch/REST over HTTPS
-# already; the snippet is only needed for git-receive-pack and the GitHub REST
-# API scoped to specific repos.
+# GitHub push is denied until you opt in with an explicit merge. The Tier 1
+# default is policies/network-snippets/github-push-account.yaml.example
+# (git-receive-pack + repo-scoped REST for every repo directly under your
+# GitHub account -- merged once per sandbox lifetime; the fork-scoped PAT's
+# repository list is the per-repo gate). For a sandbox that must push narrower
+# than your account, the single-repo sibling github-push.yaml.example exists
+# too. The broad rule above already covers clone/fetch/REST over HTTPS.
 #
 # Validate and apply network updates live with:
 #   openshell policy lint <merged-policy.yaml>                 # offline check
@@ -103,9 +105,17 @@ network_policies:
       - { host: "**.npmjs.org",           port: 443, protocol: rest, enforcement: enforce, access: full, allow_encoded_slash: true }  # scoped packages (@scope%2fname)
       - { host: "**.npmjs.com",           port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.yarnpkg.com",         port: 443, protocol: rest, enforcement: enforce, access: full }
+      # pip/uv/uvx default to https://pypi.org/simple -- the APEX itself, which
+      # `**.pypi.org` cannot match (wildcards never cover the apex; see header).
+      # Verified live 2026-12-11: without this line, `pip install`/`uv sync`
+      # fast-fail as connection-refused (gotcha #22).
+      - { host: "pypi.org",               port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.pypi.org",            port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.pythonhosted.org",    port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.python.org",          port: 443, protocol: rest, enforcement: enforce, access: full }
+      # Bare apex for cargo search / crates.io pages; the index + static
+      # subdomains `cargo build` actually uses are covered by the wildcard below.
+      - { host: "crates.io",              port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.crates.io",           port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.rust-lang.org",       port: 443, protocol: rest, enforcement: enforce, access: full }
       - { host: "**.golang.org",          port: 443, protocol: rest, enforcement: enforce, access: full }

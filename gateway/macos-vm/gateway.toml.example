@@ -19,7 +19,6 @@ version = 2
 
 [openshell.gateway]
 compute_driver = "vm"
-driver_dir = "/opt/homebrew/opt/openshell/libexec"
 
 [openshell.drivers.vm]
 state_dir = "/opt/homebrew/var/openshell/vm-driver"
