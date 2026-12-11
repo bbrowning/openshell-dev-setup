@@ -25,12 +25,12 @@
 # policy by itself (only the network section hot-reloads; filesystem,
 # Landlock, and process sections must stay byte-identical):
 #
-#   openshell policy get tier1-daily --base > policies/tier1-daily.local.yaml
+#   openshell policy get tier1 --base > policies/tier1.local.yaml
 #   # replace <user> with your GitHub username, then merge the rules below
 #   # into its network_policies section
-#   openshell policy lint policies/tier1-daily.local.yaml        # offline check
-#   openshell policy set tier1-daily --policy policies/tier1-daily.local.yaml --wait
-#   openshell logs tier1-daily --since 5m --source sandbox      # confirm the POST is allowed
+#   openshell policy lint policies/tier1.local.yaml        # offline check
+#   openshell policy set tier1 --policy policies/tier1.local.yaml --wait
+#   openshell logs tier1 --since 5m --source sandbox      # confirm the POST is allowed
 #
 # For a sandbox that should push to exactly ONE repo, the narrower sibling
 # github-push.yaml.example (per-repo <org>/<repo> paths) still exists. Do not

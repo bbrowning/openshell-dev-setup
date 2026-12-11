@@ -140,7 +140,7 @@ From the host or Tier 1 (full detail in [`docs/lifecycle.md`](lifecycle.md)):
 
 ```zsh
 SRC_HOST=openshell-tier2-$SLUG.default
-DST_HOST=openshell-tier1-daily.default
+DST_HOST=openshell-tier1.default
 REPO=/sandbox/repo
 
 ssh "$SRC_HOST" "git -C $REPO bundle create - HEAD" \

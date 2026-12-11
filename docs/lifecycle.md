@@ -58,7 +58,7 @@ Stream a git bundle over SSH -- zero host bind mounts, zero temp files on macOS 
 
 ```zsh
 SRC_HOST=openshell-tier2-exp.default
-DST_HOST=openshell-tier1-daily.default
+DST_HOST=openshell-tier1.default
 REPO=/sandbox/repo      # adjust to where the repo lives in each sandbox
 
 ssh "$SRC_HOST" "git -C $REPO bundle create - HEAD" \

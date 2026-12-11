@@ -72,17 +72,17 @@ Both committed templates substitute only `<llm-host>`. Setup:
    # edit binaries: keep /usr/bin/git and /usr/local/bin/git, add /sandbox/.local/share/mise/installs/gh/**/bin/gh
    openshell profile update github -f github-profile.local.yaml --global
    ```
-   Note the read-only REST rules do not constrain Tier 1: `web_broad` in `policies/tier1-daily.yaml` grants full REST on `**.github.com` to every binary, so the fork-scoped PAT's own scope is the write boundary there. The profile's rules do gate Tier 2 (default-deny base) and GraphQL everywhere (`web_broad` is `protocol: rest` and cannot authorize `/graphql`).
+   Note the read-only REST rules do not constrain Tier 1: `web_broad` in `policies/tier1.yaml` grants full REST on `**.github.com` to every binary, so the fork-scoped PAT's own scope is the write boundary there. The profile's rules do gate Tier 2 (default-deny base) and GraphQL everywhere (`web_broad` is `protocol: rest` and cannot authorize `/graphql`).
 2. Out of the box, this allows `git clone` and `git fetch` over HTTPS while blocking `git push` (`git-receive-pack`).
 3. To allow push (Tier 1 only), merge a push snippet into a copy of the sandbox's current base policy. Two scopes, one merge flow:
    * `policies/network-snippets/github-push-account.yaml.example` -- every repo directly under one GitHub account (replace `<user>`). The Tier 1 daily-driver default: merged **once per sandbox lifetime**. Afterwards the network layer is never touched per fork -- the fork-scoped PAT's repository list decides per repo which forks actually accept a push, and checking a new repo into that list is required anyway for authenticated `gh` on it. `gh repo fork` posts to the upstream owner's API paths (outside the account scope by design): create forks from the Mac or the web, then check them into the token list.
    * `policies/network-snippets/github-push.yaml.example` -- exactly one `<org>/<repo>`, when a sandbox should push narrower than an account.
    ```zsh
    # policy set replaces the COMPLETE base policy -- start from the live one
-   openshell policy get <sandbox> --base > policies/tier1-daily.local.yaml
+   openshell policy get <sandbox> --base > policies/tier1.local.yaml
    # ...merge the chosen snippet into its network_policies section...
-   openshell policy lint policies/tier1-daily.local.yaml        # offline check
-   openshell policy set <sandbox> --policy policies/tier1-daily.local.yaml --wait
+   openshell policy lint policies/tier1.local.yaml        # offline check
+   openshell policy set <sandbox> --policy policies/tier1.local.yaml --wait
    ```
    `--wait` blocks until the sandbox applies the new revision. Network policy changes hot-reload without recreating the sandbox; keep the filesystem, Landlock, and process sections unchanged or the update is rejected.
 
@@ -130,7 +130,7 @@ Per-harness pointers -- every harness takes the same two contract values (`$LLM_
 
 | Harness | Wiring (details per the harness's own docs) |
 | --- | --- |
-| Claude Code | launch with `ANTHROPIC_BASE_URL="$LLM_BASE_URL"` only -- its `ANTHROPIC_API_KEY` arrives from attaching `llm-anthropic` (x-api-key placement; never alias `$LLM_API_KEY` into it). Startup preflight hard-probes `api.anthropic.com` + `platform.claude.com` (egress in `policies/tier1-daily.yaml`; probe only, no credential binds those hosts). Telemetry defaults ON behind a custom base URL -- `DISABLE_TELEMETRY=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) at launch silences it |
+| Claude Code | launch with `ANTHROPIC_BASE_URL="$LLM_BASE_URL"` only -- its `ANTHROPIC_API_KEY` arrives from attaching `llm-anthropic` (x-api-key placement; never alias `$LLM_API_KEY` into it). Startup preflight hard-probes `api.anthropic.com` + `platform.claude.com` (egress in `policies/tier1.yaml`; probe only, no credential binds those hosts). Telemetry defaults ON behind a custom base URL -- `DISABLE_TELEMETRY=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) at launch silences it |
 | pi | `~/.pi/agent/models.json` provider entry: `baseUrl: "$LLM_BASE_URL/v1"`, `apiKey: "$LLM_API_KEY"`, plus the id list you actually use (pi never reads `/v1/models`) |
 | codex | its `env_key` naming `LLM_API_KEY`, base URL `$LLM_BASE_URL/v1` |
 | opencode | its provider config: base URL from `LLM_BASE_URL`, key `LLM_API_KEY` |

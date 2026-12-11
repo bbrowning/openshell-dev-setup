@@ -1,6 +1,6 @@
 # Tier 1: The Daily Driver
 
-One long-lived sandbox -- `tier1-daily` -- for everything you would have done on your Mac before sandboxing became the default: broad public-dev-surface HTTPS egress (git hosts, registries, cloud APIs, AI endpoints -- the `web_broad` rule), multiple repos, coding assistants in auto-approve mode. Credentials never enter the sandbox: the gateway holds them and injects at its proxy, so agents only ever see placeholder env vars. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
+One long-lived sandbox -- `tier1` -- for everything you would have done on your Mac before sandboxing became the default: broad public-dev-surface HTTPS egress (git hosts, registries, cloud APIs, AI endpoints -- the `web_broad` rule), multiple repos, coding assistants in auto-approve mode. Credentials never enter the sandbox: the gateway holds them and injects at its proxy, so agents only ever see placeholder env vars. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
 
 > **Where the line is:** Tier 1 is for work you trust enough to run with internet access and auto-approved agent actions -- but it is still a sandbox. Untrusted repos, sketchy dependencies, and `--dangerously-skip-permissions` belong in [`docs/tier2.md`](tier2.md). Cloud/prod credentials of any kind, kubeconfigs, signing keys, YubiKey material, upstream-org push rights, and org admin live on Tier 0 only, ever.
 
@@ -17,13 +17,15 @@ Do: follow [`gateway/macos-vm/README.md`](../gateway/macos-vm/README.md) (or [`g
 Run from the repo root (the commands name `policies/` and `./guest/` relative paths). This is the moment image + policy freeze: filesystem rules (writable `/sandbox`, Landlock, PTYs) cannot change afterwards -- more disk means a [VM-to-VM migration](lifecycle.md), not a resize.
 
 ```zsh
-openshell sandbox create --name tier1-daily --detach \
-  --policy policies/tier1-daily.yaml \
+openshell sandbox create --name tier1 --detach \
+  --policy policies/tier1.yaml \
   --from ghcr.io/bbrowning/openshell-dev-base:latest
 
 # One-time per sandbox lifetime: append the SSH config block.
-# The `tier1-` prefix is what your ssh alias and the iTerm2 profile rules key off.
-openshell sandbox ssh-config tier1-daily >> ~/.ssh/config
+# The `tier1` prefix is what your ssh alias (openshell-tier1.default) and the
+# iTerm2 profile rules (`tier1*`, docs/iterm2.md) key off -- keep new Tier 1
+# sandboxes prefixed with it.
+openshell sandbox ssh-config tier1 >> ~/.ssh/config
 ```
 
 Verify: `openshell sandbox list`.
@@ -33,13 +35,13 @@ Verify: `openshell sandbox list`.
 The base image is an immutable OS baseline; everything fast-moving (runtimes, harnesses) lives in writable `/sandbox`, uploaded here. Registries are already allowlisted in the policy, so `mise install` needs no policy change.
 
 ```zsh
-openshell sandbox exec -n tier1-daily -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
+openshell sandbox exec -n tier1 -- mkdir -p /sandbox/.config/mise /sandbox/.local/bin
 
 # Trailing slashes on single-file destinations (gotcha #15)
-openshell sandbox upload tier1-daily ./guest/mise/config.toml /sandbox/.config/mise/
-openshell sandbox upload tier1-daily ./guest/dotfiles/.bashrc       /sandbox/
-openshell sandbox upload tier1-daily ./guest/dotfiles/.bash_profile /sandbox/
-openshell sandbox upload tier1-daily ./guest/dotfiles/.tmux.conf /sandbox/
+openshell sandbox upload tier1 ./guest/mise/config.toml /sandbox/.config/mise/
+openshell sandbox upload tier1 ./guest/dotfiles/.bashrc       /sandbox/
+openshell sandbox upload tier1 ./guest/dotfiles/.bash_profile /sandbox/
+openshell sandbox upload tier1 ./guest/dotfiles/.tmux.conf /sandbox/
 
 # Git identity, lifted from this Mac's global gitconfig -- user.name/email only.
 # Everything else in a typical Mac gitconfig (signingKey, osxkeychain, insteadOf
@@ -49,14 +51,14 @@ git config --file .gitconfig user.name  "$(git config --global user.name)"
 git config --file .gitconfig user.email "$(git config --global user.email)"
 # --no-git-ignore: .gitconfig is gitignored on purpose (it holds your identity
 # and must never be committed), but upload filters ignored files by default.
-openshell sandbox upload tier1-daily ./.gitconfig /sandbox/ --no-git-ignore
+openshell sandbox upload tier1 ./.gitconfig /sandbox/ --no-git-ignore
 
-openshell sandbox exec -n tier1-daily -- /usr/local/bin/mise install
+openshell sandbox exec -n tier1 -- /usr/local/bin/mise install
 ```
 
 If `git config --global user.name` errors, your Mac has no global identity yet: set it once (`git config --global user.name '...'`, same for `user.email`) and rerun those two lines.
 
-Verify: `openshell sandbox exec -n tier1-daily -- mise ls` -- every pinned tool installed, none `MISSING`. (If Node alone is `MISSING`, your sandbox predates the policy's `mise_tooling` block; network rules hot-reload -- see `policies/tier1-daily.yaml`.)
+Verify: `openshell sandbox exec -n tier1 -- mise ls` -- every pinned tool installed, none `MISSING`. (If Node alone is `MISSING`, your sandbox predates the policy's `mise_tooling` block; network rules hot-reload -- see `policies/tier1.yaml`.)
 
 You can clone public repos right now; no credential is involved.
 
@@ -90,15 +92,15 @@ LLM_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
   openshell provider create --name llm --type llm-selfhosted --credential LLM_API_KEY
 ANTHROPIC_API_KEY="$(security find-generic-password -s openshell-llm-api-key -w)" \
   openshell provider create --name llm-anthropic --type llm-selfhosted-anthropic --credential ANTHROPIC_API_KEY
-openshell sandbox provider attach tier1-daily llm --wait
-openshell sandbox provider attach tier1-daily llm-anthropic --wait
+openshell sandbox provider attach tier1 llm --wait
+openshell sandbox provider attach tier1 llm-anthropic --wait
 ```
 
 Per sandbox, one guest-side file must still be pushed: `~/.llm.env` carries the endpoint root (`provider attach` delivers only the `LLM_API_KEY` placeholder -- nothing inside the sandbox can reconstruct the host). It is the `.gitconfig` pattern from section 3 again: generated on the Mac, uploaded, done -- and yours to extend, since personal harness env exports ride it too (the shipped `.bashrc` stays generic).
 
 ```zsh
 printf 'export LLM_BASE_URL=https://%s\n' "$OPENSHELL_LLM_HOST" > /tmp/.llm.env
-openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
+openshell sandbox upload tier1 /tmp/.llm.env /sandbox/
 ```
 
 **The one thing that silently fails:** any harness base URL must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8). The profile and `~/.llm.env` are both generated from the single `$OPENSHELL_LLM_HOST` value, so they agree by construction; the failure mode left is hand-typing the host somewhere else.
@@ -108,7 +110,7 @@ openshell sandbox upload tier1-daily /tmp/.llm.env /sandbox/
 The first agent run *is* the install verification -- there is no separate checklist. The boundary: this repo delivers the contract (placeholders + endpoint root) and the smoke test; wiring a specific harness is yours, per that harness's own docs (pointers in [`providers/README.md`](../providers/README.md) section 3). Claude Code is the documented path -- install is one command, and its key already arrived from provider attach, so launching means one env var.
 
 ```zsh
-ssh openshell-tier1-daily.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
+ssh openshell-tier1.default -t 'tmux -CC new -A -s dev'   # iTerm2 (docs/iterm2.md)
 ```
 
 Verify the contract is live before launching anything -- an empty variable fails silently at request time (`source ~/.bashrc` first if the shell predates the uploads):
@@ -125,7 +127,7 @@ curl -s "$LLM_BASE_URL/v1/chat/completions" \
   -d '{"model":"<id>","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' | jq -r '.choices[0].message.content'
 ```
 
-A completion coming back means credential injection and egress both work -- and the listing above is the source of the model ids you type into the harness. Install Claude Code with its official installer (if the proxy denies the fetch on a sandbox running an older policy, re-apply it once from the Mac -- `openshell policy set tier1-daily --policy policies/tier1-daily.yaml --wait`; network rules hot-reload, no restart -- and do not approve OpenShell's pending suggested rule instead; one-offs live only in the sandbox and vanish on the next `policy set`, gotcha #12):
+A completion coming back means credential injection and egress both work -- and the listing above is the source of the model ids you type into the harness. Install Claude Code with its official installer (if the proxy denies the fetch on a sandbox running an older policy, re-apply it once from the Mac -- `openshell policy set tier1 --policy policies/tier1.yaml --wait`; network rules hot-reload, no restart -- and do not approve OpenShell's pending suggested rule instead; one-offs live only in the sandbox and vanish on the next `policy set`, gotcha #12):
 
 ```zsh
 curl -fsSL https://claude.ai/install.sh | sh
@@ -152,9 +154,9 @@ Day to day:
 
 ```zsh
 # Pause / resume (sync first: the stop-time flush is best-effort, ~3s)
-openshell sandbox exec -n tier1-daily -- sync
-openshell sandbox stop tier1-daily
-openshell sandbox start tier1-daily
+openshell sandbox exec -n tier1 -- sync
+openshell sandbox stop tier1
+openshell sandbox start tier1
 ```
 
 - Auto-approve is appropriate here: the blast radius is your forks, the open internet, and spend on your LLM key -- none of it Tier 0 material.
@@ -174,10 +176,10 @@ openshell profile lint   -f providers/github.profile.yaml
 openshell profile import -f providers/github.profile.yaml --global
 GITHUB_TOKEN="$(security find-generic-password -s openshell-github -w)" \
   openshell provider create --name github --type github --credential GITHUB_TOKEN
-openshell sandbox provider attach tier1-daily github --wait
+openshell sandbox provider attach tier1 github --wait
 ```
 
-Verify: `ssh openshell-tier1-daily.default 'gh api rate_limit'` -- the `core` block shows `limit: 5000` (60 means no credential was injected; the usual cause is your `gh` path not matching the profile's `binaries` globs -- gotcha #11).
+Verify: `ssh openshell-tier1.default 'gh api rate_limit'` -- the `core` block shows `limit: 5000` (60 means no credential was injected; the usual cause is your `gh` path not matching the profile's `binaries` globs -- gotcha #11).
 
 Profile details -- why the mise `binaries` globs matter, GraphQL, what to do if a stock `github` profile is already imported on the gateway -- live in [`providers/README.md`](../providers/README.md) section 2.
 
@@ -185,7 +187,7 @@ When you want push: once per sandbox lifetime, merge `policies/network-snippets/
 
 ## 7. Before retiring the Apple/container microvm
 
-The Mac-side Apple/container microvm that previously hosted all coding-agent sessions stays frozen as a fallback while Tier 1 proves itself. Don't polish it further, and don't delete it either -- not until every item below has held, with real work, in `tier1-daily`. Migrating state when the time comes is the `/sandbox` SSH stream in [`docs/lifecycle.md`](lifecycle.md).
+The Mac-side Apple/container microvm that previously hosted all coding-agent sessions stays frozen as a fallback while Tier 1 proves itself. Don't polish it further, and don't delete it either -- not until every item below has held, with real work, in `tier1`. Migrating state when the time comes is the `/sandbox` SSH stream in [`docs/lifecycle.md`](lifecycle.md).
 
 The field-test checklist -- all four, no substitutes:
 
