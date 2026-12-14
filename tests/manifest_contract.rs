@@ -159,6 +159,15 @@ fn provider_hash_and_identity_are_validated() {
 }
 
 #[test]
+fn provider_type_must_match_the_profile_id() {
+    let error = parse_invalid_manifest(
+        &valid_manifest_text().replace("provider_type: github", "provider_type: incorrect"),
+    );
+
+    assert!(error.contains("provider type mismatch"), "{error}");
+}
+
+#[test]
 fn guest_file_hashes_are_validated() {
     let error = parse_invalid_manifest(&valid_manifest_text().replace(
         "source: repo://guest/mise/config.toml",

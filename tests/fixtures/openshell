@@ -19,7 +19,7 @@ case "$*" in
     printf '%s\n' '{"providers":[{"name":"github","type":"github"},{"name":"llm","type":"llm-selfhosted"},{"name":"llm-anthropic","type":"llm-anthropic"}],"next_page_token":""}'
     ;;
   "provider list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{"providers":[{"id":"gateway-github-id","name":"github","type":"github"},{"id":"gateway-llm-id","name":"llm","type":"llm-selfhosted"},{"id":"gateway-llm-anthropic-id","name":"llm-anthropic","type":"llm-anthropic"}],"next_page_token":""}'
+    printf '%s\n' '{"providers":[{"id":"gateway-github-id","name":"github","type":"github"},{"id":"gateway-llm-id","name":"llm","type":"llm-selfhosted"},{"id":"gateway-llm-anthropic-id","name":"llm-anthropic","type":"llm-selfhosted-anthropic"}],"next_page_token":""}'
     ;;
   *)
     printf 'unexpected fixture command: %s\n' "$*" >&2

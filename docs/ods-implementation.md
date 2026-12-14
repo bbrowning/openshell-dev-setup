@@ -146,6 +146,7 @@ Implementation notes:
 - The manifest now pins OpenShell `0.1.11`, the version installed on the Mac host.
 - The adapter uses only read-only JSON commands and rejects malformed output, duplicate IDs or names, non-default workspaces, and repeated pagination tokens.
 - OpenShell `0.1.11` does not expose sandbox image digests or provider endpoint/config values. Real provider checks are explicitly limited to name and type; managed image checks fail closed when the digest is unavailable.
+- The first host run found a manifest typo: the Anthropic provider type is `llm-selfhosted-anthropic`, matching its profile ID, not `llm-anthropic`. Manifest validation now rejects a provider type that differs from its profile ID.
 
 Acceptance:
 

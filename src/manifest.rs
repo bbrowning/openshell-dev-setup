@@ -756,6 +756,12 @@ impl Manifest {
                 provider.source, provider.id, profile.id
             ));
         }
+        if profile.id != provider.provider_type {
+            return invalid(format!(
+                "provider type mismatch for '{}': expected '{}', found '{}'",
+                provider.source, profile.id, provider.provider_type
+            ));
+        }
         if profile.category != provider.category {
             return invalid(format!(
                 "provider category mismatch for '{}': expected {:?}, found {:?}",

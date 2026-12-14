@@ -95,7 +95,7 @@ roles:
       - source: repo://providers/llm-selfhosted-anthropic.profile.yaml
         id: llm-selfhosted-anthropic
         provider_name: llm-anthropic
-        provider_type: llm-anthropic
+        provider_type: llm-selfhosted-anthropic
         credential: ANTHROPIC_API_KEY
         import_global: false
         profile_hash: sha256:cb61ce763027c96c17d750cdc1f60e7bb9208d6185e195afa8b7d2fa2d03e00b
@@ -160,7 +160,7 @@ roles:
       - source: repo://providers/llm-selfhosted-anthropic.profile.yaml
         id: llm-selfhosted-anthropic
         provider_name: llm-anthropic
-        provider_type: llm-anthropic
+        provider_type: llm-selfhosted-anthropic
         credential: ANTHROPIC_API_KEY
         import_global: false
         profile_hash: sha256:cb61ce763027c96c17d750cdc1f60e7bb9208d6185e195afa8b7d2fa2d03e00b
