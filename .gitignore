@@ -17,3 +17,6 @@ supervisor-auth.json
 # Local git identity (generated from your global gitconfig by the tier1 runbook)
 .gitconfig
 *.bundle
+
+# Rust build output
+/target/

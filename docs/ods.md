@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — not implemented.**
+> **Status: revised design proposal — core behavior not implemented; M0.1 scaffold complete.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
