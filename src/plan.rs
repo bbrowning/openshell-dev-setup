@@ -310,6 +310,7 @@ impl PlanCommand {
                 sandbox.clone(),
                 source.as_ref().trim_start_matches("repo://").to_string(),
                 destination.as_ref().to_string(),
+                "--no-git-ignore".to_string(),
             ]),
             Self::UploadRenderedFile {
                 sandbox,
@@ -322,6 +323,7 @@ impl PlanCommand {
                 sandbox.clone(),
                 source.clone(),
                 destination.as_ref().to_string(),
+                "--no-git-ignore".to_string(),
             ]),
             Self::SetGuestFileMode {
                 sandbox,

@@ -14,7 +14,7 @@ use sha2::{Digest as Sha256Digest, Sha256};
 use crate::{
     execution::{execute_internal_command, ExecutionContext, ExecutionOutcome, PlanExecutor},
     host_state::{HostStateError, HostStateStore},
-    manifest::{Digest, Manifest, ManifestError, Role},
+    manifest::{Digest, GuestPath, Manifest, ManifestError, Role},
     plan::{self, HostConfig, PlanCommand, VmHostConfig},
 };
 
@@ -74,6 +74,19 @@ pub trait OpenShellAdapter {
         &self,
         sandbox_id: &str,
     ) -> Result<Option<VmImageIdentity>, StatusError>;
+    fn read_base_policy(&self, sandbox_name: &str) -> Result<String, StatusError>;
+    fn read_effective_policy(&self, sandbox_name: &str) -> Result<String, StatusError>;
+    fn read_guest_file_hash(
+        &self,
+        sandbox_name: &str,
+        path: &GuestPath,
+    ) -> Result<String, StatusError>;
+    fn read_guest_file_mode(
+        &self,
+        sandbox_name: &str,
+        path: &GuestPath,
+    ) -> Result<String, StatusError>;
+    fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError>;
 }
 
 pub fn expected_vm_image_identity(
@@ -470,6 +483,16 @@ pub struct MockOpenShell {
     created_instance_id: String,
     created_sandbox: Rc<RefCell<Option<GatewaySandbox>>>,
     execution_log: Rc<RefCell<Vec<PlanCommand>>>,
+    base_policy: Option<String>,
+    effective_policy: Option<String>,
+    guest_files: BTreeMap<String, MockGuestFile>,
+    tool_versions: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MockGuestFile {
+    hash: String,
+    mode: String,
 }
 
 impl MockOpenShell {
@@ -516,6 +539,10 @@ impl MockOpenShell {
             created_instance_id: "test-instance".to_string(),
             created_sandbox: Rc::new(RefCell::new(None)),
             execution_log: Rc::new(RefCell::new(Vec::new())),
+            base_policy: None,
+            effective_policy: None,
+            guest_files: BTreeMap::new(),
+            tool_versions: None,
         })
     }
 
@@ -567,6 +594,37 @@ impl MockOpenShell {
     pub fn executed_plan_commands(&self) -> Vec<PlanCommand> {
         self.execution_log.borrow().clone()
     }
+
+    pub fn with_base_policy(mut self, policy: impl Into<String>) -> Self {
+        self.base_policy = Some(policy.into());
+        self
+    }
+
+    pub fn with_effective_policy(mut self, policy: impl Into<String>) -> Self {
+        self.effective_policy = Some(policy.into());
+        self
+    }
+
+    pub fn with_guest_file(
+        mut self,
+        path: impl Into<String>,
+        hash: impl Into<String>,
+        mode: impl Into<String>,
+    ) -> Self {
+        self.guest_files.insert(
+            path.into(),
+            MockGuestFile {
+                hash: hash.into(),
+                mode: mode.into(),
+            },
+        );
+        self
+    }
+
+    pub fn with_tool_versions(mut self, tool_versions: impl Into<String>) -> Self {
+        self.tool_versions = Some(tool_versions.into());
+        self
+    }
 }
 
 impl OpenShellAdapter for MockOpenShell {
@@ -610,6 +668,56 @@ impl OpenShellAdapter for MockOpenShell {
     ) -> Result<Option<VmImageIdentity>, StatusError> {
         Ok(self.vm_image_identities.get(sandbox_id).cloned())
     }
+
+    fn read_base_policy(&self, sandbox_name: &str) -> Result<String, StatusError> {
+        self.base_policy
+            .clone()
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no base policy for '{sandbox_name}'"),
+            })
+    }
+
+    fn read_effective_policy(&self, sandbox_name: &str) -> Result<String, StatusError> {
+        self.effective_policy
+            .clone()
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no effective policy for '{sandbox_name}'"),
+            })
+    }
+
+    fn read_guest_file_hash(
+        &self,
+        sandbox_name: &str,
+        path: &GuestPath,
+    ) -> Result<String, StatusError> {
+        self.guest_files
+            .get(path.as_ref())
+            .map(|file| format!("{}  {}\n", file.hash, path.as_ref()))
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no guest file for '{sandbox_name}'"),
+            })
+    }
+
+    fn read_guest_file_mode(
+        &self,
+        sandbox_name: &str,
+        path: &GuestPath,
+    ) -> Result<String, StatusError> {
+        self.guest_files
+            .get(path.as_ref())
+            .map(|file| format!("{}\n", file.mode))
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no guest file mode for '{sandbox_name}'"),
+            })
+    }
+
+    fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError> {
+        self.tool_versions
+            .clone()
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no tool state for '{sandbox_name}'"),
+            })
+    }
 }
 
 impl PlanExecutor for MockOpenShell {
@@ -634,6 +742,15 @@ impl PlanExecutor for MockOpenShell {
                 Ok(ExecutionOutcome::SandboxCreated {
                     instance_id: self.created_instance_id.clone(),
                 })
+            }
+            PlanCommand::AttachProvider { name, .. } => {
+                let mut created_sandbox = self.created_sandbox.borrow_mut();
+                if let Some(created) = created_sandbox.as_mut() {
+                    if !created.attached_providers.contains(name) {
+                        created.attached_providers.push(name.clone());
+                    }
+                }
+                Ok(ExecutionOutcome::Completed)
             }
             _ => Ok(ExecutionOutcome::Completed),
         }
@@ -683,6 +800,30 @@ impl RealOpenShell {
                 "'{} {}' returned non-UTF-8 output",
                 self.executable,
                 args.join(" ")
+            ),
+        })
+    }
+
+    fn run_planned_command(&self, argv: &[String]) -> Result<String, StatusError> {
+        if argv.first().map(String::as_str) != Some("openshell") {
+            return invalid("planned external command must begin with 'openshell'");
+        }
+        self.run(&argv[1..])
+    }
+
+    fn read_policy_payload(&self, args: Vec<String>, label: &str) -> Result<String, StatusError> {
+        let output = self.run(&args)?;
+        let response: PolicyGetJson =
+            serde_json::from_str(&output).map_err(|error| StatusError::OpenShell {
+                message: format!("'{label}' returned invalid JSON: {error}"),
+            })?;
+        if !response.policy.is_object() {
+            return invalid(format!("'{label}' returned no policy object"));
+        }
+
+        serde_yaml::to_string(&response.policy).map_err(|error| StatusError::OpenShell {
+            message: format!(
+                "'{label}' returned a policy that cannot be rendered as YAML: {error}"
             ),
         })
     }
@@ -955,11 +1096,99 @@ impl OpenShellAdapter for RealOpenShell {
             _ => None,
         })
     }
+
+    fn read_base_policy(&self, sandbox_name: &str) -> Result<String, StatusError> {
+        self.read_policy_payload(
+            vec![
+                "policy".to_string(),
+                "get".to_string(),
+                sandbox_name.to_string(),
+                "--base".to_string(),
+                "--workspace".to_string(),
+                "default".to_string(),
+                "-o".to_string(),
+                "json".to_string(),
+                "--color".to_string(),
+                "never".to_string(),
+            ],
+            "policy get --base",
+        )
+    }
+
+    fn read_effective_policy(&self, sandbox_name: &str) -> Result<String, StatusError> {
+        self.read_policy_payload(
+            vec![
+                "policy".to_string(),
+                "get".to_string(),
+                sandbox_name.to_string(),
+                "--full".to_string(),
+                "--workspace".to_string(),
+                "default".to_string(),
+                "-o".to_string(),
+                "json".to_string(),
+                "--color".to_string(),
+                "never".to_string(),
+            ],
+            "policy get --full",
+        )
+    }
+
+    fn read_guest_file_hash(
+        &self,
+        sandbox_name: &str,
+        path: &GuestPath,
+    ) -> Result<String, StatusError> {
+        self.run(&[
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            sandbox_name.to_string(),
+            "--".to_string(),
+            "sha256sum".to_string(),
+            path.as_ref().to_string(),
+        ])
+    }
+
+    fn read_guest_file_mode(
+        &self,
+        sandbox_name: &str,
+        path: &GuestPath,
+    ) -> Result<String, StatusError> {
+        self.run(&[
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            sandbox_name.to_string(),
+            "--".to_string(),
+            "stat".to_string(),
+            "-c".to_string(),
+            "%a".to_string(),
+            path.as_ref().to_string(),
+        ])
+    }
+
+    fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError> {
+        self.run(&[
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            sandbox_name.to_string(),
+            "--".to_string(),
+            "/usr/local/bin/mise".to_string(),
+            "ls".to_string(),
+            "--json".to_string(),
+        ])
+    }
 }
 
 #[derive(Deserialize)]
 struct SandboxCreateOutput {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct PolicyGetJson {
+    policy: serde_json::Value,
 }
 
 impl PlanExecutor for RealOpenShell {
@@ -980,7 +1209,7 @@ impl PlanExecutor for RealOpenShell {
                         .ok_or_else(|| crate::execution::ExecutionError::Validation {
                             message: "sandbox-create command has no argv".to_string(),
                         })?;
-                let output = self.run(&argv).map_err(|error| {
+                let output = self.run_planned_command(&argv).map_err(|error| {
                     crate::execution::ExecutionError::Validation {
                         message: error.to_string(),
                     }
@@ -991,7 +1220,7 @@ impl PlanExecutor for RealOpenShell {
                             message: format!(
                                 "'{} {}' returned invalid sandbox-create JSON: {error}",
                                 self.executable,
-                                argv.join(" ")
+                                argv[1..].join(" ")
                             ),
                         }
                     })?;
@@ -1012,10 +1241,11 @@ impl PlanExecutor for RealOpenShell {
                         .ok_or_else(|| crate::execution::ExecutionError::Validation {
                             message: format!("external command {command:?} has no argv"),
                         })?;
-                self.run(&argv)
-                    .map_err(|error| crate::execution::ExecutionError::Validation {
+                self.run_planned_command(&argv).map_err(|error| {
+                    crate::execution::ExecutionError::Validation {
                         message: error.to_string(),
-                    })?;
+                    }
+                })?;
                 Ok(ExecutionOutcome::Completed)
             }
         }

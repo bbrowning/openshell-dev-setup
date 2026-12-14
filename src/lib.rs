@@ -6,3 +6,4 @@ pub mod manifest;
 pub mod occupancy;
 pub mod plan;
 pub mod status;
+pub mod verify;

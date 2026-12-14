@@ -1,18 +1,21 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M2.2 complete; create/resume stop at `Verifying`; verification not implemented.**
+> **Status: implementation started — M0.1–M2.3 complete; the Mac M2 positive gate passed.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
 
-**Current checkpoint (2026-12-14):**
+**Current checkpoint (2026-12-15):**
 
-- This worktree uses a detached-HEAD checkpoint. Do not reset or checkout another ref without preserving this commit.
+- This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
-- The disposable `ods-tier1-test` fixture and synthetic ODS state were cleaned up after the positive host gate.
-- The next milestone is **M2.3 only**. It must implement tier1 verification; deletion, adoption, and tier2 remain out of scope.
+- The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
+- The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `59f81720a8b27437548df6afca8ecd3377a80859e302a0fb1e65741d72c42475`.
+- The final Mac snapshot confirms that the existing foreign `tier1` remains present and that `ods-tier1-test` is the sole managed test sandbox. Host state records the exact instance, `ods-created` provenance, and `Complete` phase. The Mac M2 positive gate is closed.
+- Do not delete or adopt either sandbox. Deletion, adoption, and tier2 remain outside the currently authorized scope.
 
 ## 1. Decisions
 
@@ -360,6 +363,35 @@ Deliver:
 - `ods t1 verify --role test`.
 - Image, policy, provider, guest, and adapter drift classification.
 
+Implementation notes:
+
+- Verification is restricted to the fixed `test` role and requires an exact `ods-created` host-state role, a valid creation journal, and exact managed/test occupancy.
+- Existing status logic supplies the host-side VM image identity, provider profile identities, host-state manifest/plan binding, and attached-provider set.
+- New read-only OpenShell commands fetch the base policy, effective policy, guest file hashes and modes, and `mise ls --json` tool state. No policy or guest state is repaired.
+- Policy verification requests `policy get --base -o json` and `policy get --full -o json`, then extracts the JSON `policy` object and renders it as YAML for semantic comparison. The effective-policy command requires `--full`; the default command is metadata-only.
+- The base policy is compared by canonical semantic hash. The effective policy is parsed for missing or unknown network-policy layers after the exact base and expected reserved `_provider_*` provider layers are established. A provider mapping key and matching rule name are one layer, not duplicates.
+- Every managed guest file, including the pinned scrub adapter, is compared by exact hash and mode. Guest hashes are reported but are not used as image/provider trust evidence.
+- Mise tools are checked for installation, active state, and requested version; the report also records the exact installed version. `latest` remains an explicit manifest choice rather than being silently treated as a pin.
+- Results are classified as `healthy`, `drifted`, `incomplete`, or `unauditable`. Only a healthy result advances host state from `Verifying` to `Complete`; unhealthy results leave it unchanged and exit nonzero.
+- Calling resume after successful verification fails closed with explicit completed-transaction guidance and does not mutate host state or execute plan commands.
+- Lifecycle preflight skips the entire provider render/lint/import/create setup chain for providers already present with verified identity, while marking their journal commands complete. Missing providers still run the reviewed setup commands and deterministically render any host-substituted profile; conflicting providers fail closed without mutation.
+- The real executor treats a reviewed argv's leading `openshell` token as the planned program, then invokes the configured OpenShell executable with the remaining arguments; it does not duplicate the program.
+- All guest-file uploads use `--no-git-ignore` so OpenShell applies exact single-file semantics rather than filtered file-list directory placement. The rendered `.llm.env` source is also intentionally gitignored. These derived argv changes do not alter the reviewed plan hash or existing journal.
+- Mock integration tests cover healthy completion and repeat verification, image drift, base-policy drift, unknown effective-policy layers, provider attachment drift, guest adapter drift, tool drift, missing journal state, and wrong exact-ID occupancy.
+- Additional create/resume coverage proves verified provider setup is skipped safely, missing provider setup is executed, and every phase boundary still resumes without rerunning sandbox creation.
+- No real-gateway M2 gate has run yet. The existing foreign `tier1` was not targeted or mutated.
+
+Mac M2 positive gate protocol:
+
+The Mac never runs a dev build or `cargo run`. Cross-build the current commit for Apple Silicon with `cargo zigbuild --release --target aarch64-apple-darwin`, then `scp` the release binary to the Mac.
+
+1. Build the current commit and save a global sandbox-list snapshot. Do not run a command that names the existing `tier1`.
+2. Run `ods t1 create --role test`.
+3. Run `ods t1 resume --role test`; with all creation commands complete, it should report that the transaction remains at `Verifying` without executing sandbox commands.
+4. Run `ods t1 verify --role test`; it must report `Status: healthy`.
+5. Save a second global sandbox-list snapshot and the resulting host state. The first snapshot may contain only the existing foreign `tier1`; the second must additionally contain the exact `ods-tier1-test` instance, and the existing `tier1` record must remain unchanged.
+6. Do not delete or adopt either sandbox during this gate. Report the complete command output to ODS development if any step fails.
+
 ### M2.4 — Optional default adoption
 
 Deliver:
@@ -401,7 +433,9 @@ Acceptance:
 | M1.5 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M1.5 negative-drift gate `FAIL (expected)`; Mac M1.5 positive gate `PASS` | Start M2.1 |
 | M2.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check` | Start M2.2 create and resume |
 | M2.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check` | Start M2.3 verify |
-| M3 | Blocked by Gate G2 | — | — | Do not implement yet |
+| M2.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M2 positive gate `PASS` | Await explicit authorization for M3.1 deletion |
+| M2.4 | Optional and deferred | — | — | Not required for a managed test tier1; do not adopt the drifted foreign `tier1` |
+| M3 | Ready but outside authorized scope | — | — | Do not implement deletion until explicitly requested |
 
 ## 5. Session Reset Protocol
 

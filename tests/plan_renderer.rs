@@ -159,8 +159,63 @@ fn llm_host_is_bound_to_plan_hash_but_not_previewed() {
             "tier1".to_string(),
             ".llm.env".to_string(),
             "/sandbox/.llm.env".to_string(),
+            "--no-git-ignore".to_string(),
         ])
     );
+}
+
+#[test]
+fn tracked_guest_file_uploads_use_unfiltered_exact_file_semantics() {
+    let repository_root = PathBuf::from(REPOSITORY_ROOT);
+    let manifest = Manifest::load(&repository_root).expect("repository manifest");
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let rendered_plan =
+        plan::render(&repository_root, &manifest, Role::Test, &host_config).expect("rendered plan");
+
+    let uploads = rendered_plan
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            PlanCommand::UploadGuestFile {
+                sandbox,
+                source,
+                destination,
+            } => Some(PlanCommand::UploadGuestFile {
+                sandbox: sandbox.clone(),
+                source: source.clone(),
+                destination: destination.clone(),
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    let expected = [
+        ("guest/llm-scrubd.py", "/sandbox/.local/bin/llm-scrubd.py"),
+        (
+            "guest/mise/config.toml",
+            "/sandbox/.config/mise/config.toml",
+        ),
+        ("guest/dotfiles/.bashrc", "/sandbox/.bashrc"),
+        ("guest/dotfiles/.bash_profile", "/sandbox/.bash_profile"),
+        ("guest/dotfiles/.tmux.conf", "/sandbox/.tmux.conf"),
+    ];
+
+    assert_eq!(uploads.len(), expected.len());
+    for (upload, (source, destination)) in uploads.iter().zip(expected) {
+        let argv = upload.argv().expect("guest upload argv");
+        assert_eq!(
+            argv,
+            vec![
+                "openshell".to_string(),
+                "sandbox".to_string(),
+                "upload".to_string(),
+                "ods-tier1-test".to_string(),
+                source.to_string(),
+                destination.to_string(),
+                "--no-git-ignore".to_string(),
+            ]
+        );
+    }
 }
 
 #[test]

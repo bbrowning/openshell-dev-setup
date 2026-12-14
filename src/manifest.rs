@@ -851,7 +851,11 @@ struct ProviderEndpointFile {
 
 pub fn policy_semantic_hash(path: &Path) -> Result<Digest, ManifestError> {
     let text = fs::read_to_string(path)?;
-    let value: serde_yaml::Value = serde_yaml::from_str(&text)?;
+    policy_semantic_hash_text(&text)
+}
+
+pub fn policy_semantic_hash_text(text: &str) -> Result<Digest, ManifestError> {
+    let value: serde_yaml::Value = serde_yaml::from_str(text)?;
     let canonical_value = yaml_value_to_json(value)?;
     let canonical_bytes = serde_json::to_vec(&canonical_value)?;
     Ok(Digest::from_sha256_bytes(&canonical_bytes))

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::{
@@ -57,7 +58,8 @@ pub fn create(
         return invalid("creation journal already exists; use 'ods t1 resume --role test'");
     }
 
-    run_status_preflight(repository_root, manifest, host_config, home, adapter)?;
+    let verified_provider_ids =
+        run_status_preflight(repository_root, manifest, host_config, home, adapter)?;
     let host_state = transaction.read_host_state()?;
     let sandboxes = adapter.list_sandboxes()?;
     occupancy::ensure_create_allowed(
@@ -78,6 +80,7 @@ pub fn create(
         executor,
         &rendered_plan,
         host_state,
+        &verified_provider_ids,
     )
 }
 
@@ -99,7 +102,8 @@ pub fn resume(
         })?;
     journal.validate_against_plan(&rendered_plan)?;
 
-    run_status_preflight(repository_root, manifest, host_config, home, adapter)?;
+    let verified_provider_ids =
+        run_status_preflight(repository_root, manifest, host_config, home, adapter)?;
     let host_state = transaction.read_host_state()?;
     execute_remaining(
         &transaction,
@@ -110,6 +114,7 @@ pub fn resume(
         executor,
         &rendered_plan,
         host_state,
+        &verified_provider_ids,
     )
 }
 
@@ -123,6 +128,7 @@ fn execute_remaining(
     executor: &dyn PlanExecutor,
     rendered_plan: &Plan,
     mut host_state: Option<HostState>,
+    verified_provider_ids: &BTreeSet<String>,
 ) -> Result<LifecycleSummary, LifecycleError> {
     let context = ExecutionContext {
         repository_root,
@@ -170,8 +176,9 @@ fn execute_remaining(
         };
 
         let command = &rendered_plan.commands[command_index];
-        let outcome = if matches!(command, PlanCommand::SandboxCreate { .. })
-            && journal.instance_id.is_some()
+        let outcome = if (matches!(command, PlanCommand::SandboxCreate { .. })
+            && journal.instance_id.is_some())
+            || provider_setup_already_present(command, manifest, verified_provider_ids)
         {
             ExecutionOutcome::Completed
         } else {
@@ -220,7 +227,7 @@ fn run_status_preflight(
     host_config: &HostConfig,
     home: &Path,
     adapter: &dyn OpenShellAdapter,
-) -> Result<(), LifecycleError> {
+) -> Result<BTreeSet<String>, LifecycleError> {
     let report = status::run_with_manifest(repository_root, manifest, host_config, home, adapter)?;
     require_check(&report, "openshell-cli-version")?;
     require_check(&report, "gateway-reachable")?;
@@ -234,7 +241,68 @@ fn run_status_preflight(
         }
     }
 
-    Ok(())
+    Ok(verified_test_provider_ids(manifest, &report))
+}
+
+fn verified_test_provider_ids(manifest: &Manifest, report: &StatusReport) -> BTreeSet<String> {
+    let Some(role_config) = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == Role::Test)
+    else {
+        return BTreeSet::new();
+    };
+
+    role_config
+        .providers
+        .iter()
+        .filter(|provider| {
+            report.providers.iter().any(|status| {
+                status.id == provider.id && status.identity == ProviderIdentityStatus::Verified
+            })
+        })
+        .map(|provider| provider.id.clone())
+        .collect()
+}
+
+fn provider_setup_already_present(
+    command: &PlanCommand,
+    manifest: &Manifest,
+    verified_provider_ids: &BTreeSet<String>,
+) -> bool {
+    let Some(role_config) = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == Role::Test)
+    else {
+        return false;
+    };
+
+    match command {
+        PlanCommand::RenderProviderProfile { source, .. } => {
+            role_config.providers.iter().any(|provider| {
+                verified_provider_ids.contains(&provider.id)
+                    && provider.source.as_str() == source.as_str()
+            })
+        }
+        PlanCommand::ProfileLint { profile_hash, .. }
+        | PlanCommand::ProfileImport { profile_hash, .. } => {
+            role_config.providers.iter().any(|provider| {
+                verified_provider_ids.contains(&provider.id)
+                    && provider.profile_hash == *profile_hash
+            })
+        }
+        PlanCommand::ProviderCreate {
+            name,
+            provider_type,
+            ..
+        } => role_config.providers.iter().any(|provider| {
+            verified_provider_ids.contains(&provider.id)
+                && provider.provider_name == *name
+                && provider.provider_type == *provider_type
+        }),
+        _ => false,
+    }
 }
 
 fn require_check(report: &StatusReport, name: &str) -> Result<(), LifecycleError> {
@@ -352,6 +420,13 @@ fn reconcile_host_state(
             || existing.provider_identities != provider_identities
         {
             return invalid("host state does not match the creation journal and reviewed manifest");
+        }
+        if existing.transaction_phase == TransactionPhase::Complete
+            && journal.phase == TransactionPhase::Verifying
+        {
+            return invalid(
+                "test creation transaction is already complete; use 'ods t1 verify --role test'",
+            );
         }
         if matches!(
             existing.transaction_phase,

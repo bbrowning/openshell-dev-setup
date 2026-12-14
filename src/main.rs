@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use ods::{
     lifecycle,
     manifest::{Manifest, Role as ManifestRole},
-    plan, status,
+    plan, status, verify,
 };
 use std::path::PathBuf;
 
@@ -48,6 +48,12 @@ enum Tier1Command {
         #[arg(long, value_enum)]
         role: Role,
     },
+    /// Verify a tier1 sandbox
+    Verify {
+        /// Logical sandbox role
+        #[arg(long, value_enum)]
+        role: Role,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -72,6 +78,7 @@ fn run(command: Command) -> Result<(), String> {
             Tier1Command::Plan { role } => render_plan(role).map(|output| print!("{output}")),
             Tier1Command::Create { role } => run_create(role).map(|output| print!("{output}")),
             Tier1Command::Resume { role } => run_resume(role).map(|output| print!("{output}")),
+            Tier1Command::Verify { role } => run_verify(role).map(|output| print!("{output}")),
         },
     }
 }
@@ -91,7 +98,7 @@ fn run_create(role: Role) -> Result<String, String> {
     .map_err(|error| error.to_string())?;
 
     Ok(format!(
-        "Tier1 test create reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nVerification is not implemented in M2.2.\n",
+        "Tier1 test create reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role test\n",
         summary.instance_id, summary.plan_hash
     ))
 }
@@ -111,16 +118,31 @@ fn run_resume(role: Role) -> Result<String, String> {
     .map_err(|error| error.to_string())?;
 
     Ok(format!(
-        "Tier1 test resume reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nVerification is not implemented in M2.2.\n",
+        "Tier1 test resume reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role test\n",
         summary.instance_id, summary.plan_hash
     ))
+}
+
+fn run_verify(role: Role) -> Result<String, String> {
+    ensure_test_role(role)?;
+    let (repository_root, manifest, home, host_config) = mutation_context()?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let report = verify::run(&repository_root, &manifest, &host_config, &home, &adapter)
+        .map_err(|error| error.to_string())?;
+    let output = report.human_readable();
+
+    if report.status != verify::VerificationStatus::Healthy {
+        return Err(output);
+    }
+
+    Ok(output)
 }
 
 fn ensure_test_role(role: Role) -> Result<(), String> {
     if role == Role::Test {
         Ok(())
     } else {
-        Err("M2.2 supports only --role test".to_string())
+        Err("M2.3 supports only --role test".to_string())
     }
 }
 
@@ -256,7 +278,7 @@ mod tests {
 
     #[test]
     fn create_and_resume_parse_the_test_role() {
-        for command in ["create", "resume"] {
+        for command in ["create", "resume", "verify"] {
             let cli = Cli::try_parse_from(["ods", "t1", command, "--role", "test"])
                 .unwrap_or_else(|error| panic!("{command} should parse: {error}"));
             let Command::T1 {
@@ -267,7 +289,9 @@ mod tests {
             };
 
             let role = match parsed_command {
-                Tier1Command::Create { role } | Tier1Command::Resume { role } => role,
+                Tier1Command::Create { role }
+                | Tier1Command::Resume { role }
+                | Tier1Command::Verify { role } => role,
                 _ => panic!("expected {command} command"),
             };
             assert_eq!(role, Role::Test);
@@ -279,6 +303,12 @@ mod tests {
         assert!(run(Command::Status).is_err());
         assert!(run(Command::T1 {
             command: Tier1Command::Create {
+                role: Role::Default
+            }
+        })
+        .is_err());
+        assert!(run(Command::T1 {
+            command: Tier1Command::Verify {
                 role: Role::Default
             }
         })

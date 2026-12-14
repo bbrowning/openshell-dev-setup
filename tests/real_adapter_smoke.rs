@@ -6,8 +6,9 @@ use std::{
 };
 
 use ods::{
-    manifest::Manifest,
-    plan::HostConfig,
+    execution::{ExecutionContext, ExecutionOutcome, PlanExecutor},
+    manifest::{Manifest, Role},
+    plan::{self, HostConfig, PlanCommand},
     status::{self, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus, RealOpenShell},
 };
 
@@ -82,6 +83,95 @@ fn real_adapter_rejects_unexpected_json() {
         error.to_string().contains("returned invalid JSON"),
         "{error}"
     )
+}
+
+#[test]
+fn real_executor_does_not_duplicate_the_openshell_program() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let record_path = directory.path().join("argv");
+    fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+            record_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+
+    let repository_root = PathBuf::from(REPOSITORY_ROOT);
+    let manifest = Manifest::load(&repository_root).expect("repository manifest");
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let rendered_plan =
+        plan::render(&repository_root, &manifest, Role::Test, &host_config).expect("rendered plan");
+    let command = rendered_plan
+        .commands
+        .iter()
+        .find(|command| matches!(command, PlanCommand::ProfileLint { .. }))
+        .cloned()
+        .expect("profile-lint command");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let outcome = adapter
+        .execute(
+            &command,
+            ExecutionContext {
+                repository_root: &repository_root,
+                manifest: &manifest,
+                host_config: &host_config,
+            },
+        )
+        .expect("execute profile lint");
+
+    assert_eq!(outcome, ExecutionOutcome::Completed);
+    let recorded = fs::read_to_string(&record_path).expect("recorded argv");
+    let expected = command.argv().expect("planned argv")[1..].join("\n");
+    assert_eq!(recorded.trim_end(), expected);
+}
+
+#[test]
+fn real_adapter_reads_base_and_effective_policy_payloads() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+case " $* " in
+  *" --base "*)
+    printf '%s\n' '{"active_version":1,"policy":{"network_policies":{},"version":1}}'
+    ;;
+  *" --full "*)
+    printf '%s\n' '{"active_version":1,"policy":{"network_policies":{"provider":{}},"version":1}}'
+    ;;
+  *)
+    printf '%s\n' 'metadata only' >&2
+    exit 2
+    ;;
+esac
+"#,
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let base_policy = adapter
+        .read_base_policy("ods-tier1-test")
+        .expect("base policy");
+    let effective_policy = adapter
+        .read_effective_policy("ods-tier1-test")
+        .expect("effective policy");
+
+    assert_eq!(
+        base_policy,
+        "network_policies: {}\nversion: 1\n".to_string()
+    );
+    assert_eq!(
+        effective_policy,
+        "network_policies:\n  provider: {}\nversion: 1\n".to_string()
+    );
 }
 
 #[test]

@@ -17,7 +17,7 @@ const LLM_HOST: &str = "llm.internal.example.test";
 const TEST_INSTANCE_ID: &str = "test-instance";
 
 #[test]
-fn create_executes_the_test_plan_and_stops_at_verifying() {
+fn create_skips_verified_provider_setup_and_stops_at_verifying() {
     let (repository, repository_root, manifest, host_config) = repository_fixture();
     let home = tempfile::tempdir().expect("temporary home");
     let adapter = MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
@@ -37,8 +37,70 @@ fn create_executes_the_test_plan_and_stops_at_verifying() {
 
     assert_eq!(summary.instance_id, TEST_INSTANCE_ID);
     assert_eq!(summary.phase, TransactionPhase::Verifying);
-    assert_eq!(adapter.executed_plan_commands(), rendered_plan.commands);
+    let expected_commands = rendered_plan
+        .commands
+        .iter()
+        .filter(|command| {
+            !matches!(
+                command,
+                PlanCommand::RenderProviderProfile { .. }
+                    | PlanCommand::ProfileLint { .. }
+                    | PlanCommand::ProfileImport { .. }
+                    | PlanCommand::ProviderCreate { .. }
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(adapter.executed_plan_commands(), expected_commands);
+    let journal = JournalStore::for_home(home.path())
+        .read()
+        .expect("read journal")
+        .expect("journal");
+    assert!(journal
+        .commands
+        .iter()
+        .all(|command| command.completed_at.is_some()));
+    assert!(!repository_root
+        .join("providers/llm-selfhosted.profile.local.yaml")
+        .exists());
+    assert!(!repository_root
+        .join("providers/llm-selfhosted-anthropic.profile.local.yaml")
+        .exists());
     assert_sandboxes_untouched_and_test_managed(&adapter);
+    assert_verifying_host_state(home.path(), &rendered_plan);
+
+    drop(repository);
+}
+
+#[test]
+fn create_runs_provider_setup_when_providers_are_missing() {
+    let (repository, repository_root, manifest, host_config) = repository_fixture();
+    let home = tempfile::tempdir().expect("temporary home");
+    let adapter = MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
+        .expect("mock adapter")
+        .with_providers(Vec::new());
+    let rendered_plan =
+        plan::render(&repository_root, &manifest, Role::Test, &host_config).expect("rendered plan");
+
+    let summary = lifecycle::create(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        &adapter,
+        &adapter,
+    )
+    .expect("create test sandbox");
+
+    assert_eq!(summary.instance_id, TEST_INSTANCE_ID);
+    assert_eq!(summary.phase, TransactionPhase::Verifying);
+    assert_eq!(adapter.executed_plan_commands(), rendered_plan.commands);
+    assert!(repository_root
+        .join("providers/llm-selfhosted.profile.local.yaml")
+        .is_file());
+    assert!(repository_root
+        .join("providers/llm-selfhosted-anthropic.profile.local.yaml")
+        .is_file());
     assert_verifying_host_state(home.path(), &rendered_plan);
 
     drop(repository);
@@ -97,10 +159,22 @@ fn resume_from_phase_boundary(phase: TransactionPhase) {
 
     assert_eq!(summary.instance_id, TEST_INSTANCE_ID);
     assert_eq!(summary.phase, TransactionPhase::Verifying);
-    assert_eq!(
-        adapter.executed_plan_commands(),
-        rendered_plan.commands[target_index..]
-    );
+    let expected_commands = rendered_plan
+        .commands
+        .iter()
+        .skip(target_index)
+        .filter(|command| {
+            !matches!(
+                command,
+                PlanCommand::RenderProviderProfile { .. }
+                    | PlanCommand::ProfileLint { .. }
+                    | PlanCommand::ProfileImport { .. }
+                    | PlanCommand::ProviderCreate { .. }
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(adapter.executed_plan_commands(), expected_commands);
     assert_sandboxes_untouched_and_test_managed(&adapter);
     assert_verifying_host_state(home.path(), &rendered_plan);
 

@@ -189,7 +189,9 @@ they are explicitly modeled. `ods t1 plan` reads the endpoint host, substitutes 
 rendered LLM profiles and `.llm.env`, and includes the resulting rendered-file hashes in the
 canonical plan hash. The hostname itself is not printed in the plan preview. The generated
 `.profile.local.yaml` and `.llm.env` files are intentionally gitignored and are not written by the
-read-only plan command.
+read-only plan command. During create/resume, provider profile artifacts are rendered only when a
+required provider is missing; an exact verified provider skips the entire render/lint/import/create
+setup chain.
 
 ### Host state
 
