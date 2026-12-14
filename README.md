@@ -13,7 +13,7 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
   - **Tier 1 (`tier1`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, self-hosted LLM via provider, public GitHub clone/fetch with no credential (attach the fork-scoped PAT for private repos and authenticated `gh`; push is an opt-in you add later). Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
   - **Tier 2 (`tier2-<slug>`, N ephemeral sandboxes):** Blast chambers for `--yolo` runs and untrusted code. Default-deny egress; the only reachable endpoints are the ones your attached providers grant (self-hosted LLM; a read-only public-repo GitHub PAT so `gh` works). Harvest results with `git bundle`, then delete the sandbox. **(Draft -- never executed end-to-end; see [`docs/tier2.md`](docs/tier2.md).)**
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
-- **Explicit `openshell` commands, no wrappers:** This repo ships policies, profiles, and runbooks -- not scripts. Every step is a plain `openshell` invocation so you internalize the tool; `docs/tier1.md` and `docs/tier2.md` spell out the full command sequences.
+- **Explicit `openshell` commands, narrow operator UX:** The runbooks remain the audit trail, and every lifecycle step remains a plain `openshell` invocation. A future host-only `ods` command may automate those exact reviewed sequences under the fixed allowlist defined in [`docs/ods.md`](docs/ods.md); it will never become a generic `openshell` proxy, accept host paths, or mutate foreign sandboxes.
 
 ## Repository Layout
 
@@ -30,7 +30,7 @@ openshell-dev-setup/
 |-- gateway/
 |   |-- macos-vm/                # Apple Silicon MicroVM gateway.toml.example & setup guide
 |   `-- remote-or-linux/         # Using this repo against a remote/Linux/K8s gateway
-`-- docs/                        # tier1/tier2 runbooks, lifecycle, iTerm2 switching, gotchas
+`-- docs/                        # ods design, tier1/tier2 runbooks, lifecycle, iTerm2 switching, gotchas
 ```
 
 ## Quickstart
@@ -63,6 +63,7 @@ Full runbook: [`docs/tier2.md`](docs/tier2.md). **Status: draft -- designed, nev
 ## Further Reading
 
 - [`docs/tier1.md`](docs/tier1.md) -- Tier 1 daily-driver runbook: providers, repos layout, lifecycle. Push is an opt-in addendum.
+- [`docs/ods.md`](docs/ods.md) -- Proposed host-only `ods` manager for reproducible tier1 bring-up and guarded disposable test roles; tier2, backup, and ordinary tier1 deletion remain deferred.
 - [`docs/tier2.md`](docs/tier2.md) -- Tier 2 blast-chamber runbook: spin-up, read-only `gh` PAT, self-hosted LLM profiles, harvest & delete. **Draft -- untested.**
 - [`docs/lifecycle.md`](docs/lifecycle.md) -- Daily `stop`/`start`, `sync` before stop, userland updates, and VM-to-VM base-image migration.
 - [`docs/iterm2.md`](docs/iterm2.md) -- iTerm2 Automatic Profile Switching by sandbox tier.

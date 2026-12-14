@@ -1,0 +1,470 @@
+# `ods`: A Narrow Host-Side Provisioning Manager
+
+> **Status: revised design proposal — not implemented.**
+> `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
+
+## 1. Purpose
+
+The current runbooks are safe but long. Manual bring-up works, yet it is easy to miss a step, use a mutable tag, or pass a nearly-right policy. `ods` should make the safe path the easy path without widening the trust boundary.
+
+The name is derived from `openshell-dev-setup`. It is short, easy to type, and scoped to this repository.
+
+## 2. Review Synthesis
+
+Independent security, operator-UX, and lifecycle reviews produced one strong conclusion: **the first implementation should automate tier1 provisioning only.** Tier2 is more complex because its runbook is still untested, its request flow crosses an untrusted guest-to-host boundary, and its harvest and cleanup semantics are not yet safe enough to automate.
+
+The reviews changed the design as follows:
+
+- Narrow v1 to tier1 provisioning and verification.
+- Replace the ambiguous `ensure` verb with explicit `create`, `resume`, and `verify`.
+- Split reviewed desired state from live host state.
+- Bind every execution to a plan hash and manifest digest.
+- Treat request files from sandboxes as untrusted proposals.
+- Require provider identity checks, not just provider names.
+- Never infer cleanup ownership from a name prefix.
+- Distinguish immutable drift, policy drift, provider drift, and advisory userland drift.
+- Treat the guest scrub proxy as a pinned adapter, not a trust boundary.
+- Treat pre-`ods` sandboxes as foreign until the operator explicitly records them.
+- Add a disposable `test` role for host-side integration testing without making the existing `default` tier1 deletable.
+
+## 3. Scope
+
+### V1 — tier1 provisioning only
+
+- `ods status`
+- `ods t1 adopt --role default --instance <exact-instance-id>` (optional, metadata-only)
+- `ods t1 plan [--role default|test]`
+- `ods t1 create [--role default|test]`
+- `ods t1 resume [--role default|test]`
+- `ods t1 verify [--role default|test]`
+
+`--role` defaults to `default`. The initial implementation manages exactly two fixed roles:
+
+- `default`: the protected daily-driver tier1.
+- `test`: one disposable tier1 used to test `ods` itself.
+
+The initial implementation has no delete command. A narrowly constrained `test`-role delete is a later phase, after `create`, `resume`, and `verify` are proven. It is never available for `default` or foreign sandboxes.
+
+### Future phases
+
+- Tier2 request review, creation, harvest, and exact-ID deletion.
+- Tier1 backup and migration.
+- Any automatic policy reconciliation.
+- General tier1 deletion or arbitrary named roles.
+
+Tier2 automation is deferred until the tier2 runbook has been tested end to end and the request/approval/harvest flow can be bound safely to immutable plan hashes.
+
+## 4. Trust Model
+
+- **Tier 0 — Mac host and operator:** owns the OpenShell gateway, Keychain credentials, and `ods`.
+- **Tier 1 — long-lived sandbox:** trusted interactive workspace, but no host or gateway control-plane authority.
+- **Tier 2 — ephemeral sandbox:** lower trust, disposable, and no host or gateway control-plane authority.
+
+`ods` runs only on Tier 0. Tier1 and Tier2 may create request files for review, but they cannot invoke `ods`. A human operator reviews and approves every mutation.
+
+## 5. Artifacts and State
+
+### `ods.lock.yaml`
+
+The repository owns one reviewed desired-state manifest:
+
+- fixed `default` and `test` logical roles and their physical-name templates,
+- deletion permissions for those roles,
+- the fixed policy profile and provider set for each role,
+- image index digest and platform digest,
+- base policy file and canonical semantic hash,
+- provider profile IDs and hashes,
+- required provider types, endpoints, and credential placements,
+- guest file hashes and modes,
+- pinned guest adapter hash,
+- exact OpenShell CLI version,
+- optional named policy variants,
+- fixed tier2 profiles, if and when tier2 is enabled.
+
+The lock file contains no secrets, no live host paths, and no agent-provided values.
+
+### Host state
+
+Live state must live outside the repository, under:
+
+```text
+~/.local/state/ods/
+```
+
+It should use a `0700` directory and atomic writes. It records:
+
+- manifest digest,
+- plan hash, or an explicit `null` for adopted instances,
+- logical sandbox role,
+- sandbox instance ID,
+- provenance (`ods-created` or `adopted-as-is`),
+- transaction phase,
+- creation and update times,
+- resolved image digest,
+- resolved provider identities,
+- approved request snapshots and hashes,
+- backup and migration metadata.
+
+This separation prevents a guest from affecting desired state and prevents live state from contaminating the reviewed manifest.
+
+All host-state mutations must be serialized by a host-local lock and written atomically. Read-only commands must never repair, create, or remove state.
+
+### Roles, ownership, and coexistence
+
+`ods` v1 should manage exactly one active instance of each supported role per gateway workspace. Omitting `--role` selects `default`, not “all tier1 sandboxes.” This keeps the state machine small while allowing a `test` instance to coexist with the existing daily driver.
+
+The two roles have distinct safety properties:
+
+- `default` is protected. It may be planned, created, resumed, verified, or adopted, but it is never eligible for deletion.
+- `test` is disposable. Once deletion is implemented, it may be deleted only by exact instance ID.
+
+Both roles use policy profiles fixed in `ods.lock.yaml`. The `test` profile should be narrower than the daily-driver profile whenever the integration test permits it; using the same tier1 policy must be an explicit reviewed manifest choice, never an ad hoc default.
+
+`ods` must not treat one managed role as a host-wide architectural invariant:
+
+- VM-to-VM migration temporarily requires a second tier1 instance.
+- A future named role could support a parallel workspace or staging tier1, but v1 intentionally exposes only the fixed `default` and `test` enums.
+- Remote or multi-workspace gateways may legitimately have more than one tier1 role.
+
+Every managed sandbox is tracked as a logical role plus an instance UID. `ods` must never infer ownership, uniqueness, or deletion eligibility from the physical sandbox name alone.
+
+### Foreign and adopted sandboxes
+
+A sandbox that predates `ods`, or that is otherwise absent from `ods` host state, is **foreign**:
+
+- `status` may list it, but no command mutates it.
+- `create` must refuse a physical-name collision rather than replace it.
+- It is never eligible for deletion, even if its name resembles a managed role.
+
+Foreign status alone protects the existing tier1. Adoption is therefore optional, not a prerequisite for safe coexistence.
+
+When needed, `ods t1 adopt --role default --instance <exact-instance-id>` records an existing sandbox as the protected `default` role. Adoption is metadata-only:
+
+- It records the gateway sandbox ID, observed immutable identity, role, and an `adopted-as-is` provenance marker.
+- It does not upload files, modify policy, attach providers, run commands, or claim a plan hash.
+- It must fail if the `default` role is already occupied or the instance is already assigned to another role.
+- `verify` reports drift against the manifest but does not silently repair it.
+- Adoption into the deletable `test` role is prohibited.
+
+An adopted sandbox is protected from `ods` deletion in exactly the same way as an `ods`-created `default` sandbox.
+
+## 6. Command Surface
+
+### `ods status`
+
+Read-only host and gateway preflight:
+
+1. Parse and validate `ods.lock.yaml`.
+2. Verify the OpenShell CLI version.
+3. Verify the gateway is reachable.
+4. Verify required provider profiles are present.
+5. Verify repository file hashes.
+6. Print a concise check table with expected/actual values.
+
+`status` never creates, deletes, or modifies a sandbox.
+
+### `ods t1 plan`
+
+Render the exact typed `openshell` command plan for a fresh tier1 create for the selected role. The output should begin with a short risk summary:
+
+- image digest,
+- policy,
+- providers,
+- guest files,
+- expected resource usage.
+
+Then show grouped `argv` commands and a canonical plan hash. The hash is the binding between preview and execution.
+
+### `ods t1 create`
+
+Create a tier1 sandbox only when the selected role has no active instance. `default` and `test` are independent roles: creating or verifying `test` must never select, modify, or delete the `default` instance.
+
+Required behavior:
+
+1. Run `ods status`.
+2. Confirm the sandbox is absent.
+3. Record the manifest digest and plan hash in host state.
+4. Create the sandbox.
+5. Record the returned instance ID.
+6. Upload only pinned guest files.
+7. Install only pinned tools.
+8. Attach only verified providers.
+9. Record each transaction phase.
+10. Verify the result.
+
+If an active instance already exists for that role, `create` must refuse and suggest `ods t1 verify`. It must never silently adopt, replace, or reconfigure it.
+
+### `ods t1 resume`
+
+Resume only an incomplete transaction already recorded in host state.
+
+It must:
+
+1. Verify the manifest digest and plan hash still match.
+2. Revalidate the sandbox instance ID.
+3. Re-run only missing phases.
+4. Fail if state is foreign, ambiguous, or absent.
+
+### `ods t1 verify`
+
+Compare live tier1 state against the reviewed manifest.
+
+It should report:
+
+- image digest,
+- base policy,
+- effective policy,
+- attached providers,
+- managed guest files,
+- pinned adapter,
+- exact tool versions,
+- unknown extra providers or policy layers,
+- whether the state is healthy, drifted, incomplete, or unauditable.
+
+Guest-reported hashes and tool versions are informational. Security-sensitive checks must use gateway metadata wherever possible.
+
+## 7. Drift and Remediation Matrix
+
+| Drift class | Example | Expected action |
+| --- | --- | --- |
+| Immutable security state | Image digest or filesystem policy mismatch | Explicit migrate; never hot-edit |
+| Base network policy | Curated egress rule mismatch | Explicit reviewed policy apply |
+| Effective policy | Provider layers or local overlays differ | Explicit reconcile or removal |
+| Managed guest file | Pinned dotfile or adapter mismatch | Explicit reconcile |
+| Mutable userland | Tool version differs after `mise upgrade` | Advisory unless pinned by the manifest |
+| Provider identity | Same name but different profile or endpoint | Fail closed |
+| Extra provider | Unlisted provider attached | Explicit removal plan |
+| Unknown or unauditable | State cannot be reconstructed from host metadata | Fail closed |
+
+`ods` must never silently heal drift.
+
+## 8. Provider Identity
+
+Attaching a provider by name is insufficient.
+
+For every required provider, `ods` must verify:
+
+- provider name,
+- profile ID,
+- profile hash,
+- provider type,
+- endpoint host,
+- credential placement,
+- workspace,
+- attachment state.
+
+If the live provider has the expected name but a different profile, scope, endpoint, or placement, `ods` must fail closed and print the mismatch.
+
+`ods` must never create providers, read Keychain entries, or receive real credentials.
+
+### Future tier1 deletion
+
+Deletion is intentionally deferred from the initial implementation. When added, it should support only:
+
+```text
+ods t1 delete --role test --instance <exact-instance-id>
+```
+
+Before showing the plan, `ods` must cross-check all of these values from host state and gateway metadata:
+
+- host-state instance ID,
+- gateway sandbox ID,
+- logical role,
+- manifest digest and plan hash,
+- provider identities,
+- creation metadata.
+
+If any value is missing, mismatched, ambiguous, or unauditable, deletion fails closed. The command must refuse for `default`, adopted sandboxes, foreign sandboxes, and any sandbox whose host-state provenance is not `ods`-created `test`.
+
+The deletion plan may contain only fixed `sync`, `stop`, and `delete` operations against that exact ID. It must require the operator to type the exact instance ID, and it must never accept a prefix, name-only selector, wildcard, or `--all`.
+
+## 9. Future Tier2 Flow
+
+Tier2 automation is intentionally deferred. The future design must satisfy these constraints first.
+
+### Request files are untrusted
+
+A sandbox may write a bounded, canonical JSON request under a fixed path. The request may contain only:
+
+- request ID,
+- profile enum,
+- reason,
+- desired lease duration,
+- task label.
+
+It must not contain:
+
+- filesystem paths,
+- commands,
+- environment variables,
+- provider names,
+- image refs,
+- policy names,
+- host destinations.
+
+### Approval is hash-bound
+
+`ods` must snapshot the request file, validate it, display it with control characters escaped, and bind approval to both:
+
+- the request snapshot hash,
+- the generated plan hash.
+
+Before execution, `ods` revalidates the request and plan. Any mismatch requires a new review.
+
+### Seed and harvest are profile-fixed
+
+Seed and harvest filenames must be fixed in the manifest, not selected by the guest. A tier2 profile defines:
+
+- sandbox name prefix,
+- policy,
+- providers,
+- image digest,
+- seed bundle name,
+- harvest bundle name,
+- maximum lease,
+- allowed task commands.
+
+### Cleanup is exact-ID
+
+All future deletion, tier1 or tier2, must cross-check:
+
+- host state instance ID,
+- gateway sandbox ID,
+- logical role,
+- provider set,
+- profile,
+- creation time,
+- harvest status.
+
+It must never infer ownership from a name prefix. Until automatic enforcement exists, the field is “cleanup due,” not “expiry.”
+
+The tier1 rule is narrower still: ordinary tier1 deletion is never implemented. Only the `test` role can be deleted, and only after the exact-ID checks above succeed.
+
+## 10. Backup and Migration
+
+Backup and migration are future phases, not v1.
+
+When implemented:
+
+- backup must use a fixed destination root and allowlisted source paths,
+- reject symlinks and non-regular files,
+- exclude credential-shaped files,
+- require a quiesced source,
+- record checksums,
+- verify the backup,
+- never extract untrusted archives automatically,
+- retain the old sandbox until a separate exact-ID delete.
+
+Migration should model `tier1` as a logical role with instance UIDs, not a fixed physical name.
+
+## 11. Guest Adapter
+
+The existing `guest/llm-scrubd.py` is an availability adapter, not a trust boundary.
+
+The design must:
+
+- pin its source hash,
+- verify the installed copy,
+- require loopback binding in production,
+- bound request and decompressed body sizes,
+- restrict accepted methods and path prefixes,
+- fail closed on malformed framing,
+- identify the running daemon, not just a listening port.
+
+OpenShell remains the credential and network-policy boundary.
+
+## 12. Safety Rules
+
+- `ods` is an allowlist front end, not a parameter passthrough.
+- Every mutating command prints the exact typed `argv` plan before execution.
+- Execution requires interactive confirmation.
+- Non-TTY execution must fail rather than bypass confirmation.
+- No `--yes` flag.
+- Destructive commands require typing the exact sandbox instance ID.
+- No arbitrary commands, environment variables, policies, providers, image refs, or host paths.
+- No host bind mounts.
+- No daemon or network endpoint.
+- Missing secrets fail closed.
+- Drift is reported, not silently repaired.
+- No name-prefix or `--all` cleanup.
+- Foreign and adopted sandboxes are never mutated by lifecycle commands.
+- `default` is never eligible for deletion.
+- Test-role deletion is unavailable until create, resume, and verify are proven.
+- The repo runbooks remain the source of truth.
+
+## 13. Implementation Phases
+
+### Phase 0 — Manifest and state
+
+- Define `ods.lock.yaml`.
+- Define host-state schema.
+- Implement canonical policy hashing.
+- Implement provider identity validation.
+
+### Phase 1 — Read-only core
+
+- Implement `ods status`.
+- Implement `ods t1 plan`.
+- Compare rendered commands against a mock OpenShell CLI.
+
+### Phase 2 — Tier1 creation
+
+- Implement explicit transaction journaling.
+- Implement metadata-only `t1 adopt` for the protected `default` role.
+- Implement `t1 create`.
+- Implement `t1 resume`.
+- Implement `t1 verify`.
+
+### Phase 3 — Disposable test-role deletion
+
+- Implement `t1 delete --role test` only.
+- Prove that `default`, adopted, foreign, missing, and ambiguous state cannot be selected.
+
+### Phase 4 — Tier1 lifecycle
+
+- Add named policy variants.
+- Add explicit reconciliation.
+
+### Phase 5 — Backup and migration
+
+- Add quiesced backup.
+- Add checksummed migration.
+
+### Phase 6 — Tier2 pilot
+
+- Add request-file schema and snapshot hashing.
+- Add plan-bound approval.
+- Add fixed seed/harvest paths.
+- Add exact-ID cleanup.
+
+## 14. Verification Strategy
+
+- Offline schema fuzzing must reject unknown fields, mutable tags, relative paths, oversized strings, and secret-shaped values.
+- Plan tests must compare typed command objects, not shell strings.
+- State-machine tests must inject failure after every phase.
+- Provider tests must simulate same-name/different-profile collisions.
+- Drift tests must distinguish immutable, policy, provider, guest-file, and userland drift.
+- Adoption tests must prove the operation writes metadata only and refuses role collisions.
+- Cleanup tests must prove default, adopted, foreign, missing, ambiguous, and mismatched-ID sandboxes cannot be selected.
+- Adapter tests must cover body limits, malformed framing, loopback enforcement, and stale-process detection.
+- End-to-end acceptance must start with `status` and `plan`, which cause no mutation.
+
+### Host smoke test
+
+The host smoke test runs from the Mac host, not from inside the current tier1. It proves that the existing sandbox remains untouched while a disposable test instance is managed:
+
+1. Run `ods status`; confirm the pre-`ods` sandbox is shown as `foreign`, or optionally adopt it as `default`.
+2. If adopted, run `ods t1 verify --role default`; accept an `adopted-as-is` drift report without allowing repair.
+3. Run `ods t1 plan --role test`; review the exact typed commands and plan hash.
+4. Run `ods t1 create --role test`.
+5. Run `ods t1 verify --role test`.
+6. Once deletion is implemented, run `ods t1 delete --role test --instance <exact-instance-id>`.
+7. Run `ods status`; confirm the `default` or foreign sandbox is still present and unchanged.
+
+## 15. Open Questions
+
+- Should the manifest stay in one `ods.lock.yaml` or use `config/ods/`?
+- Should the v1 implementation be Rust, Go, or a strict shell program?
+- Should tier2 request files be JSON or YAML?
+- Should backup use OpenShell file transfer or direct VM-to-VM streaming?
+- Can provider identity be validated fully through the current OpenShell API, or does it need an upstream metadata improvement?
