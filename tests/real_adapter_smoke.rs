@@ -8,7 +8,7 @@ use std::{
 use ods::{
     manifest::Manifest,
     plan::HostConfig,
-    status::{self, OpenShellAdapter, ProviderIdentityStatus, RealOpenShell},
+    status::{self, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus, RealOpenShell},
 };
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -50,7 +50,10 @@ fn real_adapter_preflight_is_read_only_and_verifies_profile_identity() {
         .all(|provider| provider.identity == ProviderIdentityStatus::Verified));
     assert_eq!(report.sandboxes.len(), 1);
     assert_eq!(report.sandboxes[0].id, "pre-ods-tier1");
-    assert_eq!(report.sandboxes[0].image_digest, None);
+    assert_eq!(
+        report.sandboxes[0].image_identity,
+        ImageIdentityStatus::NotInspected
+    );
     assert_eq!(
         report.sandboxes[0].attached_providers,
         vec!["github", "llm", "llm-anthropic"]
@@ -78,7 +81,7 @@ fn real_adapter_rejects_unexpected_json() {
     assert!(
         error.to_string().contains("returned invalid JSON"),
         "{error}"
-    );
+    )
 }
 
 #[test]
@@ -110,6 +113,12 @@ fn write_host_config(home: &Path) {
     )
     .expect("config directory mode");
     let config_path = config_directory.join("config.yaml");
-    fs::write(&config_path, format!("llm_host: {LLM_HOST}\n")).expect("config");
+    fs::write(&config_path, host_config_text()).expect("config");
     fs::set_permissions(&config_path, PermissionsExt::from_mode(0o600)).expect("config mode");
+}
+
+fn host_config_text() -> String {
+    format!(
+        "llm_host: {LLM_HOST}\nvm:\n  state_dir: /opt/homebrew/var/openshell/vm-driver\n  image_account: image-account\n"
+    )
 }

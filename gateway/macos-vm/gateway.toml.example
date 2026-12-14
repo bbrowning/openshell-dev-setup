@@ -25,6 +25,7 @@ state_dir = "/opt/homebrew/var/openshell/vm-driver"
 # Prebuilt openshell-dev base image published by CI (linux/arm64+amd64).
 # Pin `:sha-<short>` or @sha256:... instead of `latest` for reproducibility, or
 # point this at your own fork/registry mirror (see images/base/README.md).
+# ODS passes a digest-pinned `--from` reference; this default is not used as ODS provenance.
 default_image = "ghcr.io/bbrowning/openshell-dev-base:latest"
 vcpus = 4
 mem_mib = 8192

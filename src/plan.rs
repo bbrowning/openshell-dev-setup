@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::host_state::ProviderIdentity;
@@ -34,13 +34,42 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, PlanError> {
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
     pub llm_host: String,
+    pub vm: VmHostConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VmHostConfig {
+    pub state_dir: PathBuf,
+    pub image_account: String,
 }
 
 impl HostConfig {
     pub fn new(llm_host: impl Into<String>) -> Result<Self, PlanError> {
+        Self::with_vm(
+            llm_host,
+            PathBuf::from("/opt/homebrew/var/openshell/vm-driver"),
+            "image-account",
+        )
+    }
+
+    pub fn with_vm(
+        llm_host: impl Into<String>,
+        state_dir: PathBuf,
+        image_account: impl Into<String>,
+    ) -> Result<Self, PlanError> {
         let llm_host = llm_host.into();
+        let image_account = image_account.into();
         validate_hostname(&llm_host)?;
-        Ok(Self { llm_host })
+        validate_vm_state_dir(&state_dir)?;
+        validate_vm_image_account(&image_account)?;
+        Ok(Self {
+            llm_host,
+            vm: VmHostConfig {
+                state_dir,
+                image_account,
+            },
+        })
     }
 
     pub fn load(home: &Path) -> Result<Self, PlanError> {
@@ -64,6 +93,8 @@ impl HostConfig {
 
         let config: HostConfig = serde_yaml::from_str(&fs::read_to_string(config_path)?)?;
         validate_hostname(&config.llm_host)?;
+        validate_vm_state_dir(&config.vm.state_dir)?;
+        validate_vm_image_account(&config.vm.image_account)?;
         Ok(config)
     }
 
@@ -92,6 +123,28 @@ fn validate_hostname(value: &str) -> Result<(), PlanError> {
         {
             return invalid("LLM host must be a lowercase DNS hostname");
         }
+    }
+
+    Ok(())
+}
+
+fn validate_vm_state_dir(value: &Path) -> Result<(), PlanError> {
+    if !value.is_absolute()
+        || value == Path::new("/")
+        || value
+            .components()
+            .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
+        || value.to_string_lossy().contains('\0')
+    {
+        return invalid("VM state directory must be an absolute, normalized path");
+    }
+
+    Ok(())
+}
+
+fn validate_vm_image_account(value: &str) -> Result<(), PlanError> {
+    if value != "image-account" {
+        return invalid("VM image account must be 'image-account'");
     }
 
     Ok(())

@@ -458,6 +458,7 @@ impl Manifest {
         }
 
         self.validate_strings()?;
+        self.validate_openshell_cli()?;
         self.validate_image()?;
         self.validate_resources()?;
         self.validate_host_substitutions()?;
@@ -534,6 +535,17 @@ impl Manifest {
             || !architectures.contains(&Architecture::Arm64)
         {
             return invalid("image must pin both linux/amd64 and linux/arm64 platform digests");
+        }
+
+        Ok(())
+    }
+
+    fn validate_openshell_cli(&self) -> Result<(), ManifestError> {
+        if self.openshell_cli.version.is_empty()
+            || self.openshell_cli.version.contains(':')
+            || self.openshell_cli.version.contains(char::is_control)
+        {
+            return invalid("OpenShell CLI version must be a non-empty version without colons or control characters");
         }
 
         Ok(())

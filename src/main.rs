@@ -66,7 +66,7 @@ fn run_status() -> Result<String, String> {
     let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
     let home = home_directory()?;
     let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
-    let adapter = status::RealOpenShell::new("openshell");
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
     let report =
         status::run_with_manifest(&repository_root, &manifest, &host_config, &home, &adapter)
             .map_err(|error| error.to_string())?;

@@ -189,7 +189,7 @@ fn host_config_is_strict_and_requires_restricted_modes() {
     )
     .expect("directory mode");
     let config_path = config_directory.join("config.yaml");
-    fs::write(&config_path, format!("llm_host: {LLM_HOST}\n")).expect("config file");
+    fs::write(&config_path, host_config_text()).expect("config file");
     fs::set_permissions(
         &config_path,
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
@@ -206,4 +206,37 @@ fn host_config_is_strict_and_requires_restricted_modes() {
     .expect("permissive mode");
     let error = HostConfig::load(home.path()).expect_err("mode should fail");
     assert!(error.to_string().contains("mode 0600"), "{error}");
+}
+
+fn host_config_text() -> String {
+    format!(
+        "llm_host: {LLM_HOST}\nvm:\n  state_dir: /opt/homebrew/var/openshell/vm-driver\n  image_account: image-account\n"
+    )
+}
+
+#[test]
+fn vm_host_configuration_fails_closed_on_unsupported_paths_and_accounts() {
+    let relative_error = HostConfig::with_vm(
+        LLM_HOST,
+        PathBuf::from("relative/vm-state"),
+        "image-account",
+    )
+    .expect_err("relative state directory should fail");
+    let account_error = HostConfig::with_vm(
+        LLM_HOST,
+        PathBuf::from("/opt/homebrew/var/openshell/vm-driver"),
+        "configured-1000-1000",
+    )
+    .expect_err("configured account should fail");
+
+    assert!(
+        relative_error
+            .to_string()
+            .contains("absolute, normalized path"),
+        "{relative_error}"
+    );
+    assert!(
+        account_error.to_string().contains("image-account"),
+        "{account_error}"
+    );
 }

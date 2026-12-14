@@ -10,7 +10,7 @@ case "$*" in
     printf '%s\n' '{"gateway":"fixture","server":"fixture","status":"connected","authentication":{"status":"not_required","reason":"gateway"},"version":"0.1.11"}'
     ;;
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{"sandboxes":[{"id":"pre-ods-tier1","name":"tier1","workspace":"default","phase":"running"}],"next_page_token":"page-2"}'
+    printf '%s\n' '{"sandboxes":[{"id":"pre-ods-tier1","name":"tier1","workspace":"default","phase":"Ready"}],"next_page_token":"page-2"}'
     ;;
   "sandbox list -o json --page-size 100 --page-token page-2 --workspace default --color never")
     printf '%s\n' '{"sandboxes":[],"next_page_token":""}'

@@ -1,16 +1,21 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::Path,
+    path::PathBuf,
     process::Command,
 };
 
 use serde::{de::DeserializeOwned, Deserialize};
+use sha2::{Digest as Sha256Digest, Sha256};
 
 use crate::{
     host_state::{HostStateError, HostStateStore},
     manifest::{Digest, Manifest, ManifestError, Role},
-    plan::{self, HostConfig},
+    plan::{self, HostConfig, VmHostConfig},
 };
+
+const MAX_VM_IDENTITY_FILE_BYTES: u64 = 4096;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StatusError {
@@ -36,8 +41,14 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, StatusError> {
 pub struct GatewaySandbox {
     pub id: String,
     pub name: String,
-    pub image_digest: Option<Digest>,
+    pub phase: String,
     pub attached_providers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmImageIdentity {
+    pub image_reference: String,
+    pub image_identity: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +67,21 @@ pub trait OpenShellAdapter {
         &self,
         profile_id: &str,
     ) -> Result<ProviderProfileDescription, StatusError>;
+    fn read_vm_image_identity(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<Option<VmImageIdentity>, StatusError>;
+}
+
+pub fn expected_vm_image_identity(
+    openshell_version: &str,
+    image_digest: &Digest,
+    image_account: &str,
+) -> String {
+    format!(
+        "sandbox-prepared-rootfs-ext4-umoci-v4:openshell-{openshell_version}:{image_account}:{:x}",
+        Sha256::digest(image_digest.as_ref().as_bytes())
+    )
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -437,6 +463,7 @@ pub struct MockOpenShell {
     sandboxes: Vec<GatewaySandbox>,
     providers: Vec<GatewayProvider>,
     provider_profiles: BTreeMap<String, ProviderProfileDescription>,
+    vm_image_identities: BTreeMap<String, VmImageIdentity>,
 }
 
 impl MockOpenShell {
@@ -474,11 +501,12 @@ impl MockOpenShell {
             sandboxes: vec![GatewaySandbox {
                 id: "pre-ods-tier1".to_string(),
                 name: "tier1".to_string(),
-                image_digest: Some(manifest.image.index_digest.clone()),
+                phase: "Ready".to_string(),
                 attached_providers: Vec::new(),
             }],
             providers,
             provider_profiles,
+            vm_image_identities: BTreeMap::new(),
         })
     }
 
@@ -504,6 +532,21 @@ impl MockOpenShell {
 
     pub fn with_provider_profile(mut self, profile: ProviderProfileDescription) -> Self {
         self.provider_profiles.insert(profile.id.clone(), profile);
+        self
+    }
+
+    pub fn with_vm_image_identity(mut self, identity: VmImageIdentity) -> Self {
+        self.vm_image_identities
+            .insert("pre-ods-tier1".to_string(), identity);
+        self
+    }
+
+    pub fn with_vm_image_identity_for_sandbox(
+        mut self,
+        sandbox_id: impl Into<String>,
+        identity: VmImageIdentity,
+    ) -> Self {
+        self.vm_image_identities.insert(sandbox_id.into(), identity);
         self
     }
 }
@@ -536,17 +579,36 @@ impl OpenShellAdapter for MockOpenShell {
                 message: format!("mock OpenShell is missing profile '{profile_id}'"),
             })
     }
+
+    fn read_vm_image_identity(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<Option<VmImageIdentity>, StatusError> {
+        Ok(self.vm_image_identities.get(sandbox_id).cloned())
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct RealOpenShell {
     executable: String,
+    vm: VmHostConfig,
 }
 
 impl RealOpenShell {
     pub fn new(executable: impl Into<String>) -> Self {
+        Self::with_vm(
+            executable,
+            VmHostConfig {
+                state_dir: PathBuf::from("/opt/homebrew/var/openshell/vm-driver"),
+                image_account: "image-account".to_string(),
+            },
+        )
+    }
+
+    pub fn with_vm(executable: impl Into<String>, vm: VmHostConfig) -> Self {
         Self {
             executable: executable.into(),
+            vm,
         }
     }
 
@@ -645,6 +707,7 @@ struct SandboxJson {
     id: String,
     name: String,
     workspace: String,
+    phase: String,
 }
 
 #[derive(Deserialize)]
@@ -750,7 +813,7 @@ impl OpenShellAdapter for RealOpenShell {
             sandboxes.push(GatewaySandbox {
                 id: sandbox.id,
                 name: sandbox.name,
-                image_digest: None,
+                phase: sandbox.phase,
                 attached_providers,
             });
         }
@@ -819,6 +882,96 @@ impl OpenShellAdapter for RealOpenShell {
 
         Ok(profile)
     }
+
+    fn read_vm_image_identity(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<Option<VmImageIdentity>, StatusError> {
+        if !is_safe_sandbox_id(sandbox_id) {
+            return invalid("OpenShell returned an unsafe sandbox ID");
+        }
+
+        let sandbox_directory = self.vm.state_dir.join("sandboxes").join(sandbox_id);
+        let image_reference = read_vm_identity_file(&sandbox_directory.join("image-reference"))?;
+        let image_identity = read_vm_identity_file(&sandbox_directory.join("image-identity"))?;
+
+        Ok(match (image_reference, image_identity) {
+            (Some(image_reference), Some(image_identity)) => Some(VmImageIdentity {
+                image_reference,
+                image_identity,
+            }),
+            _ => None,
+        })
+    }
+}
+
+fn is_safe_sandbox_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn read_vm_identity_file(path: &Path) -> Result<Option<String>, StatusError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return invalid(format!(
+                "VM image identity file '{}' cannot be inspected: {error}",
+                path.display()
+            ));
+        }
+    };
+
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return invalid(format!(
+            "VM image identity file '{}' must be a regular file",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_VM_IDENTITY_FILE_BYTES {
+        return invalid(format!(
+            "VM image identity file '{}' exceeds {} bytes",
+            path.display(),
+            MAX_VM_IDENTITY_FILE_BYTES
+        ));
+    }
+
+    let bytes = fs::read(path).map_err(|error| StatusError::Validation {
+        message: format!(
+            "VM image identity file '{}' cannot be read: {error}",
+            path.display()
+        ),
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| StatusError::Validation {
+        message: format!(
+            "VM image identity file '{}' is not valid UTF-8",
+            path.display()
+        ),
+    })?;
+    let mut value = text.as_str();
+    if let Some(without_newline) = value.strip_suffix('\n') {
+        value = without_newline;
+    }
+    if let Some(without_carriage_return) = value.strip_suffix('\r') {
+        value = without_carriage_return;
+    }
+    if value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return invalid(format!(
+            "VM image identity file '{}' contains control characters",
+            path.display()
+        ));
+    }
+    if value.is_empty() {
+        return invalid(format!(
+            "VM image identity file '{}' is empty",
+            path.display()
+        ));
+    }
+
+    Ok(Some(value.to_string()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -866,11 +1019,32 @@ impl ProviderIdentityStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageIdentityStatus {
+    NotInspected,
+    Verified,
+    Mismatch,
+    Missing,
+    NotReady,
+}
+
+impl ImageIdentityStatus {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::NotInspected => "not inspected",
+            Self::Verified => "verified",
+            Self::Mismatch => "mismatch",
+            Self::Missing => "missing",
+            Self::NotReady => "not ready",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxStatus {
     pub id: String,
     pub name: String,
-    pub image_digest: Option<Digest>,
+    pub image_identity: ImageIdentityStatus,
     pub classification: SandboxClassification,
     pub attached_providers: Vec<String>,
     pub checks: Vec<StatusCheck>,
@@ -1093,6 +1267,13 @@ pub fn run_with_manifest(
             Some(Role::Test) => SandboxClassification::Test,
             None => SandboxClassification::Foreign,
         };
+        let sandbox_ready = sandbox.phase == "Ready";
+        let vm_image_identity = if matching_role.is_some() && sandbox_ready {
+            adapter.read_vm_image_identity(&sandbox.id)?
+        } else {
+            None
+        };
+        let mut image_identity_status = ImageIdentityStatus::NotInspected;
 
         let mut sandbox_checks = Vec::new();
         if let Some(role_state) = matching_role {
@@ -1112,21 +1293,59 @@ pub fn run_with_manifest(
                     role_config.physical_name_template, sandbox.name
                 ),
             });
-            match &sandbox.image_digest {
-                Some(actual_digest) => sandbox_checks.push(StatusCheck {
-                    name: "image-digest".to_string(),
-                    ok: *actual_digest == manifest.image.index_digest,
-                    detail: format!(
+            let expected_image_reference = manifest.image_reference();
+            let expected_image_identity = expected_vm_image_identity(
+                &manifest.openshell_cli.version,
+                &manifest.image.index_digest,
+                &host_config.vm.image_account,
+            );
+            let image_reference_ok = vm_image_identity
+                .as_ref()
+                .is_some_and(|identity| identity.image_reference == expected_image_reference);
+            sandbox_checks.push(StatusCheck {
+                name: "vm-image-reference".to_string(),
+                ok: image_reference_ok,
+                detail: match vm_image_identity.as_ref() {
+                    Some(actual) => format!(
                         "expected {}, found {}",
-                        manifest.image.index_digest, actual_digest
+                        expected_image_reference, actual.image_reference
                     ),
-                }),
-                None => sandbox_checks.push(StatusCheck {
-                    name: "image-digest".to_string(),
-                    ok: false,
-                    detail: "image digest is not exposed by the OpenShell CLI".to_string(),
-                }),
-            }
+                    None => format!("expected {}, found unavailable", expected_image_reference),
+                },
+            });
+            sandbox_checks.push(StatusCheck {
+                name: "vm-sandbox-ready".to_string(),
+                ok: sandbox_ready,
+                detail: format!("expected Ready, found {}", sandbox.phase),
+            });
+            let image_identity_ok = vm_image_identity
+                .as_ref()
+                .is_some_and(|identity| identity.image_identity == expected_image_identity);
+            sandbox_checks.push(StatusCheck {
+                name: "vm-image-identity".to_string(),
+                ok: image_identity_ok,
+                detail: match vm_image_identity.as_ref() {
+                    Some(actual) => format!(
+                        "expected {}, found {}",
+                        expected_image_identity, actual.image_identity
+                    ),
+                    None => format!("expected {}, found unavailable", expected_image_identity),
+                },
+            });
+            image_identity_status = match vm_image_identity {
+                Some(_) if image_reference_ok && image_identity_ok => ImageIdentityStatus::Verified,
+                Some(_) => ImageIdentityStatus::Mismatch,
+                None if sandbox_ready => ImageIdentityStatus::Missing,
+                None => ImageIdentityStatus::NotReady,
+            };
+            sandbox_checks.push(StatusCheck {
+                name: "host-state-image-digest".to_string(),
+                ok: role_state.resolved_image_digest == manifest.image.index_digest,
+                detail: format!(
+                    "host state {}, manifest {}",
+                    role_state.resolved_image_digest, manifest.image.index_digest
+                ),
+            });
             sandbox_checks.push(StatusCheck {
                 name: "manifest-digest".to_string(),
                 ok: role_state.manifest_digest == manifest_digest,
@@ -1202,7 +1421,7 @@ pub fn run_with_manifest(
         sandbox_statuses.push(SandboxStatus {
             id: sandbox.id.clone(),
             name: sandbox.name.clone(),
-            image_digest: sandbox.image_digest.clone(),
+            image_identity: image_identity_status,
             classification,
             attached_providers: sandbox.attached_providers.clone(),
             checks: sandbox_checks,
@@ -1283,15 +1502,11 @@ impl StatusReport {
         output.push_str("Sandboxes:\n");
         for sandbox in &self.sandboxes {
             output.push_str(&format!(
-                "- {} [{}] {} (image {})\n",
+                "- {} [{}] {} (image identity {})\n",
                 sandbox.name,
                 sandbox.id,
                 sandbox.classification.label(),
-                sandbox
-                    .image_digest
-                    .as_ref()
-                    .map(Digest::to_string)
-                    .unwrap_or_else(|| "unavailable".to_string())
+                sandbox.image_identity.label()
             ));
             if !sandbox.attached_providers.is_empty() {
                 output.push_str(&format!(

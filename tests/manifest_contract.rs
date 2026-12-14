@@ -191,6 +191,15 @@ fn malformed_digests_are_rejected() {
 }
 
 #[test]
+fn ambiguous_openshell_versions_are_rejected() {
+    let error = parse_invalid_manifest(
+        &valid_manifest_text().replace("version: 0.1.0", "version: 0.1.0:custom"),
+    );
+
+    assert!(error.contains("OpenShell CLI version"), "{error}");
+}
+
+#[test]
 fn unsupported_schema_versions_are_rejected() {
     let error = parse_invalid_manifest(
         &valid_manifest_text().replace("schema_version: 1", "schema_version: 2"),

@@ -1,7 +1,18 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M1.4 complete.**
+> **Status: implementation started — M0.1–M1.5 complete; lifecycle behavior not implemented.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
+
+## 0. Context-Reset Handoff
+
+**Current checkpoint (2026-12-14):**
+
+- This worktree uses a detached-HEAD checkpoint. Do not reset or checkout another ref without preserving this commit.
+- M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
+- Gate G1 passed on the Mac host with OpenShell `0.1.11`.
+- The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during M2.1.
+- The disposable `ods-tier1-test` fixture and synthetic ODS state were cleaned up after the positive host gate.
+- The next milestone is **M2.1 only**. It adds the creation journal and occupancy model; it does not execute `t1 create`.
 
 ## 1. Decisions
 
@@ -164,8 +175,10 @@ Host verification record (2026-12-14):
 ### Gate G1 — Start creation only after M1
 
 Do not begin M2 until all M0 and M1 acceptance criteria pass on the host.
-Gate G1 also requires an explicit reviewed resolution of the OpenShell `0.1.11` sandbox image-identity gap.
-Provider identity is resolved through the read-only `profile describe` API in M1.4 and must pass the Mac host gate before M2 starts.
+Gate G1 now uses the M1.5 Mac VM driver-state compatibility verifier. Provider identity is resolved
+through the read-only `profile describe` API, and image identity is verified through the exact
+per-sandbox host-side driver files. Both must pass the Mac host gate before M2 starts.
+Gate G1 passed on 2026-12-14.
 
 OpenShell `0.1.11` research findings:
 
@@ -173,10 +186,15 @@ OpenShell `0.1.11` research findings:
 - The VM driver pins registry tags to the top-level manifest/index digest, but discards the selected platform-manifest digest after pulling it.
 - VM cache events expose `image_ref` and `image_identity`; the latter is a cache/resource identity, not a stable OCI index or platform digest.
 - `WatchSandbox` copies event metadata through a public, authenticated path, but events are best-effort and cannot serve as durable creation verification.
-- No existing CLI or API path exposes the raw resolved index/platform digests. Private driver-state inspection is explicitly rejected.
+- No existing CLI or API path exposes the raw resolved index/platform digests.
+- Every VM boot writes `<state_dir>/sandboxes/<sandbox-id>/image-reference` and `image-identity`
+  under the configured per-sandbox state directory. The identity is a one-way wrapper over the
+  ASCII index digest and also binds the driver version and image account.
 - The upstream-safe fix is separate persisted public status fields for requested image, resolved index digest, and selected platform digest.
 
-Gate G1 therefore still requires an explicit choice among native upstream metadata, test-role-only event observation, or a clearly labeled image-content marker. A marker can prove image content but cannot prove authoritative VM boot identity.
+Gate G1 therefore permits only the M1.5 compatibility verifier for the exact supported Mac host.
+It does not use events, guest markers, or the mutable gateway `default_image` as trust inputs. The
+upstream public metadata request remains open.
 
 Context-reset handoff for the targeted image-identity question:
 
@@ -185,8 +203,10 @@ Context-reset handoff for the targeted image-identity question:
 - Registry pinning: `pin_registry_reference` around `driver.rs:6003` stores the top-level manifest/index digest; `pull_image_manifest` around `driver.rs:4421` returns the selected platform digest but the VM driver currently discards it (`registry_cache_tests.rs:389`).
 - `image_identity` is a cache/resource identity, not an OCI digest: `bootstrap_image_cache_identity` around `driver.rs:7284` and `prepared_image_cache_identity` around `driver.rs:7302` mix source identity with cache layout, OpenShell version, guest runtime, and configured account.
 - Public read paths: `proto/openshell.proto` around lines 1200 and 1354 exposes the full `Sandbox` including `spec.template.image`; CLI `sandbox_to_json` in `crates/openshell-cli/src/run.rs` around line 3554 omits `spec`; `WatchSandbox` event metadata is copied through `crates/openshell-server/src/compute/mod.rs` around line 8764.
-- Safe upstream design: persist and expose requested image, resolved OCI index digest, and selected platform digest separately. Do not expose or inspect private `state_dir`, cache paths, bootstrap state, credentials, or image-update internals.
-- Recommended interim decision, pending review: permit only disposable test-role creation with a clearly labeled `image-content-marker provisional` check, a build/source marker embedded by GitHub Actions, an external build-ID-to-digest mapping, requested-image observation, and best-effort VM event capture. Keep default-role creation blocked until native metadata exists.
+- Supported compatibility identity:
+  `sandbox-prepared-rootfs-ext4-umoci-v4:openshell-<VERSION>:<ACCOUNT>:<sha256("sha256:<digest-hex>")>`.
+  The hash input includes the ASCII `sha256:` prefix.
+- Safe upstream design: persist and expose requested image, resolved OCI index digest, and selected platform digest separately.
 
 ### M1.4 — Full provider identity verification
 
@@ -228,6 +248,74 @@ Host verification record (2026-12-14, second attempt):
 - Manifest digest: `sha256:329fbe6a5db13f6c775423e575b5dcc417d11fb2843051f7b00b9ca5353a7364`.
 - Test plan hash: `sha256:4cc0730463c12c2aa2018a2c605244e1fb7260158085f1105cff204aaf87add6`.
 
+### M1.5 — Mac VM image-identity verification
+
+Deliver:
+
+- Host-local VM configuration with an exact `state_dir` and supported `image-account`.
+- Read-only reads of the per-sandbox `image-reference` and `image-identity` files for managed
+  sandboxes in OpenShell's `Ready` phase only.
+- Exact comparison of the requested image reference against the digest-pinned manifest reference.
+- Exact comparison of the complete prepared-rootfs identity wrapper against a recomputed value.
+- Fail-closed handling for missing, malformed, symlinked, oversized, or unsafe state.
+- A separate host-state check for the recorded resolved index digest.
+
+Implementation notes:
+
+- Foreign sandboxes are not inspected through VM driver state.
+- The verifier does not reverse the identity wrapper or infer a digest from it.
+- A managed sandbox outside the `Ready` phase is unauditable for current-boot identity; its
+  last-boot files are not treated as proof.
+- The gateway's mutable `default_image` is not used for provenance; the plan's explicit
+  digest-pinned `--from` reference is authoritative.
+- The identity binds the pinned top-level index digest, OpenShell version, and image account, but
+  not the selected platform-manifest digest.
+- Optional `debugfs` inspection of the cached rootfs marker is deferred; it is not required for
+  Gate G1 and cache-path sanitization is not part of the first verifier.
+
+Acceptance:
+
+- Unit and fixture tests cover exact match, identity drift, missing state, non-ready sandboxes,
+  real-file reads, symlink rejection, invalid host configuration, and ambiguous OpenShell versions.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and
+  `git diff --check` pass.
+- A Mac host gate confirms that a digest-pinned managed sandbox passes the image checks with
+  snapshots unchanged.
+
+Host verification record (2026-12-14, first attempt):
+
+- Failed closed with no sandbox, gateway, VM-metadata, or ODS-state mutation.
+- OpenShell was `0.1.11`, the existing `tier1` was in phase `Ready`, and all three provider profile
+  identities verified.
+- The live VM requested `ghcr.io/bbrowning/openshell-dev-base:latest`, not the manifest's
+  digest-pinned reference.
+- The live identity was
+  `sandbox-prepared-rootfs-ext4-umoci-v4:openshell-0.1.11:image-account:2962bf6b84d0812e14dc260455347146589846c687f1d51ac83a900af10fa5a8`,
+  not the expected identity for manifest digest
+  `sha256:42ea2d10bbab1fb0d74fe2ef1fbf8ad499efb06e723723095be109f14a1de79d`.
+- The synthetic provider-identity mismatch was expected because the gate staged an empty provider
+  identity list; it does not affect the image-drift conclusion.
+- This proves drift detection on the real host but does not pass Gate G1. The existing `tier1`
+  cannot be adopted as manifest-compliant.
+- Next action: create a disposable `ods-tier1-test` fixture from the manifest's digest-pinned image
+  and run the positive M1.5 gate with `ODS_M15_SANDBOX=ods-tier1-test` and
+  `ODS_M15_ROLE=test`.
+
+Host verification record (2026-12-14, positive gate):
+
+- Passed on the Mac host with OpenShell `0.1.11`.
+- The disposable `ods-tier1-test` sandbox was in phase `Ready`.
+- The live image reference exactly matched the manifest's digest-pinned reference:
+  `ghcr.io/bbrowning/openshell-dev-base@sha256:42ea2d10bbab1fb0d74fe2ef1fbf8ad499efb06e723723095be109f14a1de79d`.
+- The live VM identity exactly matched
+  `sandbox-prepared-rootfs-ext4-umoci-v4:openshell-0.1.11:image-account:3dcb9d3e465ad04f4cc7887276bb1aa744bf31811628cbcfa31643d64450b4c5`.
+- `vm-sandbox-ready`, `vm-image-reference`, `vm-image-identity`, and
+  `host-state-image-digest` all passed.
+- Gateway, VM-metadata, and ODS-state snapshots remained unchanged.
+- The synthetic provider-identity and attached-provider mismatches were expected because this was
+  a metadata-only positive image gate, not an ODS-created transaction.
+- The existing `tier1` remained foreign and was not inspected through VM driver state.
+
 ### M2.1 — Creation journal
 
 Deliver:
@@ -235,6 +323,16 @@ Deliver:
 - Transaction phases for `t1 create`.
 - Crash resume state.
 - Exact role occupancy checks.
+
+Scope and acceptance:
+
+- Model the transaction as a strict, versioned journal with atomic writes and crash-injection tests.
+- Map every typed plan command to exactly one journal phase and command index.
+- Resume must select only the first incomplete phase and reject gaps, duplicate completions, plan-hash changes, and manifest changes.
+- Occupancy checks must distinguish managed/default, managed/test, foreign, absent, duplicate-name, duplicate-ID, and wrong-role states.
+- A foreign sandbox with the planned physical name must prevent create, but must never be selected or mutated.
+- M2.1 must not execute OpenShell commands, create a sandbox, resume a sandbox, or expose mutating CLI subcommands.
+- Required validation: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`.
 
 ### M2.2 — Create and resume
 
@@ -289,7 +387,8 @@ Acceptance:
 | M1.2 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check` | Run read-only host gate |
 | M1.3 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.3 gate `PASS` | Resolve Gate G1 metadata decision |
 | M1.4 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.4 gate `PASS` | Resolve Gate G1 image-identity decision |
-| M2 | Blocked by Gate G1 | — | — | Do not implement yet |
+| M1.5 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M1.5 negative-drift gate `FAIL (expected)`; Mac M1.5 positive gate `PASS` | Start M2.1 |
+| M2 | Not started | — | — | Implement M2.1 creation journal |
 | M3 | Blocked by Gate G2 | — | — | Do not implement yet |
 
 ## 5. Session Reset Protocol

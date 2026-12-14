@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — M0.1–M1.4 complete; lifecycle behavior not implemented.**
+> **Status: revised design proposal — M0.1–M1.5 complete; lifecycle behavior not implemented.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -177,9 +177,15 @@ with a `0700` directory and `0600` file:
 
 ```yaml
 llm_host: <internal-endpoint-host>
+vm:
+  state_dir: /opt/homebrew/var/openshell/vm-driver
+  image_account: image-account
 ```
 
-The repository never contains the hostname. `ods t1 plan` reads it, substitutes it into the two
+The repository never contains the hostname or host-local state path. `vm.state_dir` must exactly
+match `[openshell.drivers.vm] state_dir` in the gateway configuration. The current verifier supports
+the default `image-account`; custom `sandbox_uid`/`sandbox_gid` configurations fail closed until
+they are explicitly modeled. `ods t1 plan` reads the endpoint host, substitutes it into the two
 rendered LLM profiles and `.llm.env`, and includes the resulting rendered-file hashes in the
 canonical plan hash. The hostname itself is not printed in the plan preview. The generated
 `.profile.local.yaml` and `.llm.env` files are intentionally gitignored and are not written by the
@@ -309,11 +315,15 @@ ownership: an unrecorded pre-`ods` sandbox is reported as `foreign`, while the s
 select only its recorded role. The `status` command reads host configuration and state but creates
 neither path.
 
-OpenShell `0.1.11` does not expose a sandbox image digest. A managed sandbox whose image digest is
-unavailable therefore fails its image check; mutation must not begin until Gate G1 resolves that
-identity gap. The VM driver retains a cache/resource identity and pins the registry index digest,
-but the current CLI has no stable public field for either the resolved index digest or platform
-digest. Provider identity no longer needs to be limited: the adapter renders the repository
+OpenShell `0.1.11` does not expose a sandbox image digest through its CLI. For an exact managed
+sandbox in OpenShell's `Ready` phase on the supported Mac VM host, `status` additionally reads only the driver's per-sandbox
+`image-reference` and `image-identity` files. It requires `image-reference` to equal the
+digest-pinned manifest reference and recomputes the complete
+`sandbox-prepared-rootfs-ext4-umoci-v4` identity from the pinned index digest, OpenShell version,
+and configured image account. Missing, malformed, symlinked, or mismatched state fails closed. The
+identity proves the pinned top-level index digest for the current boot under this exact driver layout,
+but not the selected platform-manifest digest. A managed sandbox outside the `Ready` phase is
+reported unauditable rather than treating its last-boot files as current-boot proof. Provider identity no longer needs to be limited: the adapter renders the repository
 profile with host-local substitutions, compares its full non-secret semantic definition against
 `openshell profile describe`, and excludes runtime metadata (`resource_version`, `source`, and
 `scope`). A mismatch reports
@@ -378,7 +388,7 @@ Compare live tier1 state against the reviewed manifest.
 
 It should report:
 
-- image digest,
+- image reference and VM image identity,
 - base policy,
 - effective policy,
 - attached providers,
@@ -388,7 +398,9 @@ It should report:
 - unknown extra providers or policy layers,
 - whether the state is healthy, drifted, incomplete, or unauditable.
 
-Guest-reported hashes and tool versions are informational. Security-sensitive checks must use gateway metadata wherever possible.
+Guest-reported hashes and tool versions are informational. Security-sensitive image and provider
+checks must use host-side metadata wherever possible; the guest marker is not part of the trust
+decision.
 
 ## 7. Drift and Remediation Matrix
 
@@ -573,6 +585,7 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 ### Phase 1 — Read-only core
 
 - Implement `ods status`.
+- Verify the Mac VM driver's host-side image identity.
 - Implement `ods t1 plan`.
 - Compare rendered commands against a mock OpenShell CLI.
 
@@ -612,6 +625,8 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 - Plan tests must compare typed command objects, not shell strings.
 - State-machine tests must inject failure after every phase.
 - Provider tests must simulate same-name/different-profile collisions.
+- VM identity tests must simulate exact matches, identity drift, missing state, unsafe IDs, and
+  symlinked metadata. They must also treat a stopped managed sandbox as unauditable.
 - Drift tests must distinguish immutable, policy, provider, guest-file, and userland drift.
 - Adoption tests must prove the operation writes metadata only and refuses role collisions.
 - Cleanup tests must prove default, adopted, foreign, missing, ambiguous, and mismatched-ID sandboxes cannot be selected.
@@ -630,6 +645,9 @@ mkdir -p "$HOME/.config/ods"
 chmod 0700 "$HOME/.config/ods"
 cat > "$HOME/.config/ods/config.yaml" <<'EOF'
 llm_host: <internal-endpoint-host>
+vm:
+  state_dir: /opt/homebrew/var/openshell/vm-driver
+  image_account: image-account
 EOF
 chmod 0600 "$HOME/.config/ods/config.yaml"
 ```
@@ -686,9 +704,48 @@ captures gateway, provider-list, provider-profile, and host-state snapshots befo
 three provider profiles are fully verified, the existing tier1 remains foreign, the plan hash matches
 the M1.3 record, the internal host is absent from command output, and every snapshot is unchanged.
 
+### M1.5 VM identity host gate
+
+The Mac still does not need Rust, Cargo, or other development dependencies. Build the universal
+archive in the development sandbox, copy both files to the same Mac directory, and run:
+
+```sh
+chmod +x run-ods-m15.sh
+bash ./run-ods-m15.sh ./ods-m15-macos-universal.tar.gz
+```
+
+The script verifies the archive checksum, extracts a self-contained repository snapshot and binary,
+ad-hoc signs the binary, and updates the ODS host configuration with the exact gateway VM state
+directory. It requires a single `Ready` `tier1`, reads the current VM metadata, stages a temporary
+`adopted-as-is` ODS state record so the read-only status command exercises the managed-sandbox
+path, and removes that synthetic state afterward. It snapshots the gateway, VM metadata, and ODS
+state before and after. The gate passes only when the ready-sandbox, image-reference,
+image-identity, and recorded-digest checks are all `ok`, and every snapshot is restored unchanged.
+Overall status may still fail the synthetic record's provider-identity check; that does not invalidate
+the M1.5 image gate.
+
+For a positive Gate G1 fixture without touching the protected `tier1`, create the disposable test
+role manually from the manifest's immutable image reference:
+
+```sh
+openshell sandbox create --name ods-tier1-test --detach \
+  --policy policies/tier1.yaml \
+  --from ghcr.io/bbrowning/openshell-dev-base@sha256:42ea2d10bbab1fb0d74fe2ef1fbf8ad499efb06e723723095be109f14a1de79d
+```
+
+Wait until its OpenShell phase is `Ready`, then run the gate with:
+
+```sh
+ODS_M15_SANDBOX=ods-tier1-test ODS_M15_ROLE=test \
+  bash ./run-ods-m15.sh ./ods-m15-macos-universal.tar.gz
+```
+
+This operator-created fixture is only for validating M1.5 before M2. It is not an `ods` create or
+resume transaction. Preserve the gate output before any manual cleanup of the disposable sandbox.
+
 ## 15. Open Questions
 
 - Should the manifest stay in one `ods.lock.yaml` or use `config/ods/`?
 - Should tier2 request files be JSON or YAML?
 - Should backup use OpenShell file transfer or direct VM-to-VM streaming?
-- Can image identity be validated through a native OpenShell API, or should disposable test-role creation use a clearly labeled image-content marker until upstream support exists?
+- Which upstream API should expose the requested image, resolved index digest, and selected platform digest so the Mac VM compatibility verifier can become a public, cross-driver check?
