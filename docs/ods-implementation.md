@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M1.5 complete; lifecycle behavior not implemented.**
+> **Status: implementation started — M0.1–M2.1 complete; command execution not implemented.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -388,7 +388,8 @@ Acceptance:
 | M1.3 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.3 gate `PASS` | Resolve Gate G1 metadata decision |
 | M1.4 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.4 gate `PASS` | Resolve Gate G1 image-identity decision |
 | M1.5 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M1.5 negative-drift gate `FAIL (expected)`; Mac M1.5 positive gate `PASS` | Start M2.1 |
-| M2 | Not started | — | — | Implement M2.1 creation journal |
+| M2.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check` | Start M2.2 create and resume |
+| M2.2 | Not started | — | — | Implement `ods t1 create --role test` and `ods t1 resume --role test` |
 | M3 | Blocked by Gate G2 | — | — | Do not implement yet |
 
 ## 5. Session Reset Protocol

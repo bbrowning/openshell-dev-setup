@@ -164,10 +164,19 @@ mod tests {
 
     #[test]
     fn mutating_tier1_commands_are_not_available() {
-        let error = Cli::try_parse_from(["ods", "t1", "create"])
+        let create_error = Cli::try_parse_from(["ods", "t1", "create"])
             .expect_err("create command should not exist");
+        let resume_error = Cli::try_parse_from(["ods", "t1", "resume"])
+            .expect_err("resume command should not exist");
 
-        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+        assert_eq!(
+            create_error.kind(),
+            clap::error::ErrorKind::InvalidSubcommand
+        );
+        assert_eq!(
+            resume_error.kind(),
+            clap::error::ErrorKind::InvalidSubcommand
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::{
 
 use crate::manifest::{CredentialPlacement, Digest, ProviderCategory, ProviderEndpoint, Role};
 use fs2::FileExt;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 pub const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const STATE_FILE_NAME: &str = "state.yaml";
@@ -126,7 +126,7 @@ impl Timestamp {
         })
     }
 
-    fn validate(&self) -> Result<(), HostStateError> {
+    pub(crate) fn validate(&self) -> Result<(), HostStateError> {
         if self.nanoseconds >= 1_000_000_000 {
             return invalid("timestamp nanoseconds must be less than one second");
         }
@@ -284,6 +284,10 @@ impl HostStateStore {
         self.acquire_mutation_lock(false)
     }
 
+    pub(crate) fn validate_permissions(&self) -> Result<(), HostStateError> {
+        self.validate_directory_permissions()
+    }
+
     fn acquire_mutation_lock(&self, blocking: bool) -> Result<MutationLock, HostStateError> {
         self.ensure_state_directory()?;
         let lock_path = self.state_directory.join(LOCK_FILE_NAME);
@@ -340,29 +344,7 @@ impl HostStateStore {
     }
 
     fn read_unlocked(&self) -> Result<Option<HostState>, HostStateError> {
-        let state_path = self.state_directory.join(STATE_FILE_NAME);
-        if fs::symlink_metadata(&state_path).is_err() {
-            return Ok(None);
-        }
-
-        let metadata = fs::symlink_metadata(&state_path)?;
-        if metadata.file_type().is_symlink() {
-            return invalid("state file must be a regular file, not a symlink");
-        }
-        if metadata.len() > MAX_STATE_BYTES {
-            return invalid(format!(
-                "state file is {} bytes; maximum is {MAX_STATE_BYTES}",
-                metadata.len()
-            ));
-        }
-        if permission_mode(&state_path)? != 0o600 {
-            return invalid("state file must use mode 0600");
-        }
-
-        let text = fs::read_to_string(state_path)?;
-        let state: HostState = serde_yaml::from_str(&text)?;
-        state.validate()?;
-        Ok(Some(state))
+        self.read_yaml_file::<HostState>(STATE_FILE_NAME, MAX_STATE_BYTES)
     }
 
     fn write_unlocked(
@@ -371,17 +353,58 @@ impl HostStateStore {
         before_commit: impl FnOnce(&Path) -> Result<(), HostStateError>,
     ) -> Result<(), HostStateError> {
         state.validate()?;
-        let text = serde_yaml::to_string(state)?;
-        if text.len() as u64 > MAX_STATE_BYTES {
+        self.write_yaml_file(STATE_FILE_NAME, state, MAX_STATE_BYTES, before_commit)
+    }
+
+    pub(crate) fn read_yaml_file<T: DeserializeOwned>(
+        &self,
+        file_name: &str,
+        max_bytes: u64,
+    ) -> Result<Option<T>, HostStateError> {
+        let path = self.state_directory.join(file_name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() {
+            return invalid(format!("{file_name} must be a regular file, not a symlink"));
+        }
+        if !metadata.is_file() {
+            return invalid(format!("{file_name} must be a regular file"));
+        }
+        if metadata.len() > max_bytes {
             return invalid(format!(
-                "serialized state is {} bytes; maximum is {MAX_STATE_BYTES}",
+                "{file_name} is {} bytes; maximum is {max_bytes}",
+                metadata.len()
+            ));
+        }
+        if permission_mode(&path)? != 0o600 {
+            return invalid(format!("{file_name} must use mode 0600"));
+        }
+
+        let text = fs::read_to_string(path)?;
+        Ok(Some(serde_yaml::from_str(&text)?))
+    }
+
+    pub(crate) fn write_yaml_file<T: Serialize>(
+        &self,
+        file_name: &str,
+        value: &T,
+        max_bytes: u64,
+        before_commit: impl FnOnce(&Path) -> Result<(), HostStateError>,
+    ) -> Result<(), HostStateError> {
+        let text = serde_yaml::to_string(value)?;
+        if text.len() as u64 > max_bytes {
+            return invalid(format!(
+                "serialized {file_name} is {} bytes; maximum is {max_bytes}",
                 text.len()
             ));
         }
 
-        let state_path = self.state_directory.join(STATE_FILE_NAME);
+        let path = self.state_directory.join(file_name);
         let mut temporary = tempfile::Builder::new()
-            .prefix(".state-")
+            .prefix(".ods-state-")
             .suffix(".tmp")
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
             .tempfile_in(&self.state_directory)?;
@@ -392,7 +415,7 @@ impl HostStateStore {
 
         before_commit(&temporary_path)?;
         temporary_path
-            .persist(state_path)
+            .persist(path)
             .map_err(|error| HostStateError::Io(error.error))?;
         File::open(&self.state_directory)?.sync_all()?;
 
