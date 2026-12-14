@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M1.3 complete.**
+> **Status: implementation started — M0.1–M1.4 complete.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 1. Decisions
@@ -164,7 +164,69 @@ Host verification record (2026-12-14):
 ### Gate G1 — Start creation only after M1
 
 Do not begin M2 until all M0 and M1 acceptance criteria pass on the host.
-Gate G1 also requires an explicit reviewed resolution of the OpenShell `0.1.11` image-digest and provider-identity metadata gap; limited identity is acceptable only for read-only status.
+Gate G1 also requires an explicit reviewed resolution of the OpenShell `0.1.11` sandbox image-identity gap.
+Provider identity is resolved through the read-only `profile describe` API in M1.4 and must pass the Mac host gate before M2 starts.
+
+OpenShell `0.1.11` research findings:
+
+- The gateway's public `GetSandbox` response contains the requested `spec.template.image`, but `sandbox get -o json` omits the `spec` field.
+- The VM driver pins registry tags to the top-level manifest/index digest, but discards the selected platform-manifest digest after pulling it.
+- VM cache events expose `image_ref` and `image_identity`; the latter is a cache/resource identity, not a stable OCI index or platform digest.
+- `WatchSandbox` copies event metadata through a public, authenticated path, but events are best-effort and cannot serve as durable creation verification.
+- No existing CLI or API path exposes the raw resolved index/platform digests. Private driver-state inspection is explicitly rejected.
+- The upstream-safe fix is separate persisted public status fields for requested image, resolved index digest, and selected platform digest.
+
+Gate G1 therefore still requires an explicit choice among native upstream metadata, test-role-only event observation, or a clearly labeled image-content marker. A marker can prove image content but cannot prove authoritative VM boot identity.
+
+Context-reset handoff for the targeted image-identity question:
+
+- Requested/default image flow: `crates/openshell-server/src/grpc/sandbox.rs` (`handle_create_sandbox_inner` around line 563 and `sandbox_spec_from_workload_template` around line 985), then `crates/openshell-server/src/compute/mod.rs` around line 7888.
+- VM image selection: `crates/openshell-driver-vm/src/driver.rs` (`requested_sandbox_image` around line 6710, `resolved_sandbox_image` around line 3707, and rootfs-tar precedence around line 3528).
+- Registry pinning: `pin_registry_reference` around `driver.rs:6003` stores the top-level manifest/index digest; `pull_image_manifest` around `driver.rs:4421` returns the selected platform digest but the VM driver currently discards it (`registry_cache_tests.rs:389`).
+- `image_identity` is a cache/resource identity, not an OCI digest: `bootstrap_image_cache_identity` around `driver.rs:7284` and `prepared_image_cache_identity` around `driver.rs:7302` mix source identity with cache layout, OpenShell version, guest runtime, and configured account.
+- Public read paths: `proto/openshell.proto` around lines 1200 and 1354 exposes the full `Sandbox` including `spec.template.image`; CLI `sandbox_to_json` in `crates/openshell-cli/src/run.rs` around line 3554 omits `spec`; `WatchSandbox` event metadata is copied through `crates/openshell-server/src/compute/mod.rs` around line 8764.
+- Safe upstream design: persist and expose requested image, resolved OCI index digest, and selected platform digest separately. Do not expose or inspect private `state_dir`, cache paths, bootstrap state, credentials, or image-update internals.
+- Recommended interim decision, pending review: permit only disposable test-role creation with a clearly labeled `image-content-marker provisional` check, a build/source marker embedded by GitHub Actions, an external build-ID-to-digest mapping, requested-image observation, and best-effort VM event capture. Keep default-role creation blocked until native metadata exists.
+
+### M1.4 — Full provider identity verification
+
+Deliver:
+
+- A strict typed model of the non-secret provider profile exposed by OpenShell `0.1.11`.
+- Real adapter verification through `openshell profile describe <profile> -o json`.
+- Mismatch reporting by field category without exposing endpoint values.
+- A prebuilt macOS host-gate script that requires no Rust toolchain on the Mac.
+
+Implementation notes:
+
+- The expected profile is rendered from the repository template with host-local substitutions.
+- `resource_version` is parsed but excluded from semantic identity.
+- `source` and `scope` are parsed but excluded from semantic identity because they describe runtime profile resolution, not the authored profile contract.
+- Provider instances continue to be matched by instance name and profile type; gateway instance IDs are not treated as profile IDs.
+- Status invokes only the read-only `profile describe` command and never prints an endpoint value.
+
+Acceptance:
+
+- Same-name/different-profile fixtures fail closed.
+- Real-adapter fixture tests require all three profiles to match their rendered repository definitions.
+- The internal LLM host does not appear in status output.
+- Mac host verification is required before M1.4 is marked complete.
+
+Host verification record (2026-12-14, first attempt):
+
+- Failed closed with no mutation; sandbox, provider-profile, and host-state snapshots were unchanged.
+- The two self-hosted LLM profiles verified. GitHub failed only because its matching profile resolved from a static source/scope rather than a user/workspace source/scope.
+- M1.4 was revised to compare authored semantic profile content and exclude resolution metadata. A second Mac host run is required.
+
+Host verification record (2026-12-14, second attempt):
+
+- Passed on the Mac host with OpenShell `0.1.11`.
+- `ods status` and `ods t1 plan --role test` both exited `0`.
+- All three provider profiles reported full identity verification.
+- The existing tier1 remained foreign and attached providers were unchanged.
+- Sandbox/gateway, provider-profile, and host-state snapshots were byte-for-byte unchanged.
+- Manifest digest: `sha256:329fbe6a5db13f6c775423e575b5dcc417d11fb2843051f7b00b9ca5353a7364`.
+- Test plan hash: `sha256:4cc0730463c12c2aa2018a2c605244e1fb7260158085f1105cff204aaf87add6`.
 
 ### M2.1 — Creation journal
 
@@ -226,6 +288,7 @@ Acceptance:
 | M1.1 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Implement mock status |
 | M1.2 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check` | Run read-only host gate |
 | M1.3 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.3 gate `PASS` | Resolve Gate G1 metadata decision |
+| M1.4 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.4 gate `PASS` | Resolve Gate G1 image-identity decision |
 | M2 | Blocked by Gate G1 | — | — | Do not implement yet |
 | M3 | Blocked by Gate G2 | — | — | Do not implement yet |
 

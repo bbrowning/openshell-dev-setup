@@ -7,7 +7,7 @@ use std::{
 use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::{
-    host_state::{HostStateError, HostStateStore, ProviderIdentity},
+    host_state::{HostStateError, HostStateStore},
     manifest::{Digest, Manifest, ManifestError, Role},
     plan::{self, HostConfig},
 };
@@ -45,7 +45,6 @@ pub struct GatewayProvider {
     pub id: String,
     pub name: String,
     pub provider_type: String,
-    pub identity: Option<ProviderIdentity>,
 }
 
 pub trait OpenShellAdapter {
@@ -53,6 +52,382 @@ pub trait OpenShellAdapter {
     fn gateway_reachable(&self) -> Result<bool, StatusError>;
     fn list_sandboxes(&self) -> Result<Vec<GatewaySandbox>, StatusError>;
     fn list_providers(&self) -> Result<Vec<GatewayProvider>, StatusError>;
+    fn describe_provider_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<ProviderProfileDescription, StatusError>;
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderProfileDescription {
+    pub id: String,
+    #[serde(default)]
+    pub resource_version: u64,
+    #[serde(default)]
+    pub annotations: BTreeMap<String, String>,
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    pub category: String,
+    #[serde(default)]
+    pub credentials: Vec<CredentialProfileDescription>,
+    #[serde(default)]
+    pub files: Vec<ProviderFileProfileDescription>,
+    #[serde(default)]
+    pub endpoints: Vec<EndpointProfileDescription>,
+    #[serde(default)]
+    pub binaries: Vec<BinaryProfileDescription>,
+    #[serde(default)]
+    pub inference_capable: bool,
+    #[serde(default)]
+    pub discovery: DiscoveryProfileDescription,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub scope: String,
+}
+
+impl ProviderProfileDescription {
+    fn semantic_mismatch(&self, actual: &Self) -> Option<&'static str> {
+        if self.id != actual.id {
+            Some("id")
+        } else if self.annotations != actual.annotations {
+            Some("annotations")
+        } else if self.display_name != actual.display_name {
+            Some("display name")
+        } else if self.description != actual.description {
+            Some("description")
+        } else if self.category != actual.category {
+            Some("category")
+        } else if self.credentials != actual.credentials {
+            Some("credential configuration")
+        } else if self.files != actual.files {
+            Some("file configuration")
+        } else if self.endpoints != actual.endpoints {
+            Some("endpoint configuration")
+        } else if self.binaries != actual.binaries {
+            Some("binary allowlist")
+        } else if self.inference_capable != actual.inference_capable {
+            Some("inference capability")
+        } else if self.discovery != actual.discovery {
+            Some("discovery configuration")
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialProfileDescription {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub env_vars: Vec<String>,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub stable_placeholder: bool,
+    #[serde(default)]
+    pub auth_style: String,
+    #[serde(default)]
+    pub header_name: String,
+    #[serde(default)]
+    pub query_param: String,
+    #[serde(default)]
+    pub refresh: Option<CredentialRefreshProfileDescription>,
+    #[serde(default)]
+    pub path_template: String,
+    #[serde(default)]
+    pub token_grant: Option<TokenGrantProfileDescription>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialRefreshProfileDescription {
+    #[serde(default = "default_refresh_strategy")]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_url: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub refresh_before_seconds: i64,
+    #[serde(default)]
+    pub refresh_before: Option<String>,
+    #[serde(default)]
+    pub max_lifetime_seconds: i64,
+    #[serde(default)]
+    pub max_lifetime: Option<String>,
+    #[serde(default)]
+    pub material: Vec<CredentialRefreshMaterialProfileDescription>,
+    #[serde(default)]
+    pub additional_outputs: Vec<CredentialRefreshOutputProfileDescription>,
+}
+
+fn default_refresh_strategy() -> String {
+    "unspecified".to_string()
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialRefreshMaterialProfileDescription {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialRefreshOutputProfileDescription {
+    pub output: String,
+    pub credential: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TokenGrantProfileDescription {
+    #[serde(default = "default_token_grant_type")]
+    pub grant_type: String,
+    pub token_endpoint: String,
+    #[serde(default)]
+    pub audience: String,
+    #[serde(default)]
+    pub jwt_svid_audience: String,
+    #[serde(default)]
+    pub client_assertion_type: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub cache_ttl_seconds: i64,
+    #[serde(default)]
+    pub cache_ttl: Option<String>,
+    #[serde(default)]
+    pub audience_overrides: Vec<TokenGrantAudienceOverrideProfileDescription>,
+    #[serde(default)]
+    pub subject_token: Option<TokenGrantSubjectTokenProfileDescription>,
+    #[serde(default)]
+    pub requested_token_type: String,
+}
+
+fn default_token_grant_type() -> String {
+    "client_credentials".to_string()
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TokenGrantSubjectTokenProfileDescription {
+    pub source: String,
+    pub credential: String,
+    #[serde(default)]
+    pub subject_token_type: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TokenGrantAudienceOverrideProfileDescription {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: u32,
+    #[serde(default)]
+    pub path: String,
+    pub audience: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderFileProfileDescription {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub env_var: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointProfileDescription {
+    pub host: String,
+    #[serde(default)]
+    pub port: u32,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub tls: String,
+    #[serde(default)]
+    pub access: String,
+    #[serde(default)]
+    pub enforcement: String,
+    #[serde(default)]
+    pub rules: Option<Vec<L7RuleProfileDescription>>,
+    #[serde(default)]
+    pub allowed_ips: Vec<String>,
+    #[serde(default)]
+    pub ports: Vec<u32>,
+    #[serde(default)]
+    pub deny_rules: Option<Vec<L7DenyRuleProfileDescription>>,
+    #[serde(default)]
+    pub allow_encoded_slash: bool,
+    #[serde(default)]
+    pub websocket_credential_rewrite: bool,
+    #[serde(default)]
+    pub request_body_credential_rewrite: bool,
+    #[serde(default)]
+    pub allow_uninspected_credentials: bool,
+    #[serde(default)]
+    pub persisted_queries: String,
+    #[serde(default)]
+    pub graphql_persisted_queries: BTreeMap<String, GraphqlOperationProfileDescription>,
+    #[serde(default)]
+    pub graphql_max_body_bytes: u32,
+    #[serde(default)]
+    pub json_rpc_max_body_bytes: u32,
+    #[serde(default)]
+    pub mcp: Option<serde_json::Value>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub credential_signing: String,
+    #[serde(default)]
+    pub signing_service: String,
+    #[serde(default)]
+    pub signing_region: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryProfileDescription {
+    #[serde(default)]
+    pub credentials: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct L7RuleProfileDescription {
+    #[serde(default)]
+    pub allow: Option<L7AllowProfileDescription>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct L7AllowProfileDescription {
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub query: BTreeMap<String, QueryMatcherProfileDescription>,
+    #[serde(default)]
+    pub operation_type: String,
+    #[serde(default)]
+    pub operation_name: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub params: BTreeMap<String, QueryMatcherProfileDescription>,
+    #[serde(default)]
+    pub tool: Option<QueryMatcherProfileDescription>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct L7DenyRuleProfileDescription {
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub query: BTreeMap<String, QueryMatcherProfileDescription>,
+    #[serde(default)]
+    pub operation_type: String,
+    #[serde(default)]
+    pub operation_name: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub params: BTreeMap<String, QueryMatcherProfileDescription>,
+    #[serde(default)]
+    pub tool: Option<QueryMatcherProfileDescription>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryMatcherProfileDescription {
+    pub glob: String,
+    pub any: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for QueryMatcherProfileDescription {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum QueryMatcherInput {
+            Glob(String),
+            Matcher {
+                #[serde(default)]
+                glob: String,
+                #[serde(default)]
+                any: Vec<String>,
+            },
+        }
+
+        match QueryMatcherInput::deserialize(deserializer)? {
+            QueryMatcherInput::Glob(glob) => Ok(Self {
+                glob,
+                any: Vec::new(),
+            }),
+            QueryMatcherInput::Matcher { glob, any } => Ok(Self { glob, any }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GraphqlOperationProfileDescription {
+    #[serde(default)]
+    pub operation_type: String,
+    #[serde(default)]
+    pub operation_name: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryProfileDescription {
+    pub path: String,
+}
+
+impl<'de> Deserialize<'de> for BinaryProfileDescription {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum BinaryInput {
+            Path(String),
+            Object { path: String },
+        }
+
+        match BinaryInput::deserialize(deserializer)? {
+            BinaryInput::Path(path) => Ok(Self { path }),
+            BinaryInput::Object { path } => Ok(Self { path }),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -61,6 +436,7 @@ pub struct MockOpenShell {
     gateway_reachable: bool,
     sandboxes: Vec<GatewaySandbox>,
     providers: Vec<GatewayProvider>,
+    provider_profiles: BTreeMap<String, ProviderProfileDescription>,
 }
 
 impl MockOpenShell {
@@ -69,26 +445,28 @@ impl MockOpenShell {
         manifest: &Manifest,
         host_config: &HostConfig,
     ) -> Result<Self, StatusError> {
-        let providers = manifest
+        let default_providers = &manifest
             .roles
             .iter()
             .find(|role| role.role == Role::Default)
             .ok_or_else(|| StatusError::Validation {
                 message: "manifest is missing the default role".to_string(),
             })?
-            .providers
+            .providers;
+        let providers = default_providers
             .iter()
-            .map(|provider| {
-                plan::rendered_provider_identity(repository_root, manifest, provider, host_config)
-                    .map(|identity| GatewayProvider {
-                        id: provider.id.clone(),
-                        name: provider.provider_name.clone(),
-                        provider_type: provider.provider_type.clone(),
-                        identity: Some(identity),
-                    })
-                    .map_err(StatusError::Plan)
+            .map(|provider| GatewayProvider {
+                id: provider.id.clone(),
+                name: provider.provider_name.clone(),
+                provider_type: provider.provider_type.clone(),
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Vec<_>>();
+        let mut provider_profiles = BTreeMap::new();
+        for provider in default_providers {
+            let profile =
+                rendered_provider_profile(repository_root, manifest, provider, host_config)?;
+            provider_profiles.insert(profile.id.clone(), profile);
+        }
 
         Ok(Self {
             cli_version: manifest.openshell_cli.version.clone(),
@@ -100,6 +478,7 @@ impl MockOpenShell {
                 attached_providers: Vec::new(),
             }],
             providers,
+            provider_profiles,
         })
     }
 
@@ -122,6 +501,11 @@ impl MockOpenShell {
         self.providers = providers;
         self
     }
+
+    pub fn with_provider_profile(mut self, profile: ProviderProfileDescription) -> Self {
+        self.provider_profiles.insert(profile.id.clone(), profile);
+        self
+    }
 }
 
 impl OpenShellAdapter for MockOpenShell {
@@ -139,6 +523,18 @@ impl OpenShellAdapter for MockOpenShell {
 
     fn list_providers(&self) -> Result<Vec<GatewayProvider>, StatusError> {
         Ok(self.providers.clone())
+    }
+
+    fn describe_provider_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<ProviderProfileDescription, StatusError> {
+        self.provider_profiles
+            .get(profile_id)
+            .cloned()
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell is missing profile '{profile_id}'"),
+            })
     }
 }
 
@@ -374,7 +770,6 @@ impl OpenShellAdapter for RealOpenShell {
                             id: provider.id,
                             name: provider.name,
                             provider_type: provider.r#type,
-                            identity: None,
                         })
                         .collect(),
                     next_page_token,
@@ -389,6 +784,40 @@ impl OpenShellAdapter for RealOpenShell {
         }
 
         Ok(providers)
+    }
+
+    fn describe_provider_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<ProviderProfileDescription, StatusError> {
+        let args = vec![
+            "profile".to_string(),
+            "describe".to_string(),
+            profile_id.to_string(),
+            "-o".to_string(),
+            "json".to_string(),
+            "--workspace".to_string(),
+            "default".to_string(),
+            "--color".to_string(),
+            "never".to_string(),
+        ];
+        let output = self.run(&args)?;
+        let profile: ProviderProfileDescription =
+            serde_json::from_str(&output).map_err(|error| StatusError::OpenShell {
+                message: format!(
+                    "'{} {}' returned invalid JSON: {error}",
+                    self.executable,
+                    args.join(" ")
+                ),
+            })?;
+        if profile.id != profile_id {
+            return invalid(format!(
+                "OpenShell returned profile '{}' when profile '{}' was requested",
+                profile.id, profile_id
+            ));
+        }
+
+        Ok(profile)
     }
 }
 
@@ -427,14 +856,13 @@ pub struct ProviderStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderIdentityStatus {
     Verified,
-    Limited,
     Mismatch,
     Missing,
 }
 
 impl ProviderIdentityStatus {
     fn is_ok(&self) -> bool {
-        matches!(self, Self::Verified | Self::Limited)
+        matches!(self, Self::Verified)
     }
 }
 
@@ -466,7 +894,52 @@ struct ExpectedProvider {
     id: String,
     name: String,
     provider_type: String,
-    identity: ProviderIdentity,
+    profile: ProviderProfileDescription,
+}
+
+fn rendered_provider_profile(
+    repository_root: &Path,
+    manifest: &Manifest,
+    provider: &crate::manifest::Provider,
+    host_config: &HostConfig,
+) -> Result<ProviderProfileDescription, StatusError> {
+    let profile_path = provider
+        .source
+        .as_ref()
+        .trim_start_matches("repo://")
+        .to_string();
+    let template =
+        std::fs::read_to_string(repository_root.join(profile_path)).map_err(|error| {
+            StatusError::Validation {
+                message: format!("provider profile '{}' cannot be read: {error}", provider.id),
+            }
+        })?;
+    let mut rendered = template;
+    for substitution in &manifest.host_substitutions {
+        let applies = provider
+            .endpoints
+            .iter()
+            .any(|endpoint| endpoint.host == substitution.placeholder);
+        if applies {
+            rendered = rendered.replace(
+                substitution.placeholder.as_str(),
+                host_config.value(substitution.host_config_key),
+            );
+        }
+    }
+
+    let mut profile: ProviderProfileDescription =
+        serde_yaml::from_str(&rendered).map_err(|error| StatusError::Validation {
+            message: format!("provider profile '{}' is invalid: {error}", provider.id),
+        })?;
+    if profile.id != provider.provider_type {
+        return invalid(format!(
+            "provider profile '{}' has id '{}' instead of provider type '{}'",
+            provider.id, profile.id, provider.provider_type
+        ));
+    }
+    profile.resource_version = 0;
+    Ok(profile)
 }
 
 pub fn run(
@@ -520,13 +993,13 @@ pub fn run_with_manifest(
     let mut expected_providers = BTreeMap::new();
     for role in &manifest.roles {
         for provider in &role.providers {
-            let identity =
-                plan::rendered_provider_identity(repository_root, manifest, provider, host_config)?;
+            let profile =
+                rendered_provider_profile(repository_root, manifest, provider, host_config)?;
             let expected = ExpectedProvider {
                 id: provider.id.clone(),
                 name: provider.provider_name.clone(),
                 provider_type: provider.provider_type.clone(),
-                identity,
+                profile,
             };
             if expected_providers
                 .insert(provider.id.clone(), expected.clone())
@@ -552,30 +1025,29 @@ pub fn run_with_manifest(
                 "provider profile is missing".to_string(),
             ),
             Some(actual) => {
-                let identity = match &actual.identity {
-                    Some(actual_identity) => {
-                        if actual.id == expected.id && *actual_identity == expected.identity {
-                            ProviderIdentityStatus::Verified
-                        } else {
-                            ProviderIdentityStatus::Mismatch
-                        }
+                let actual_profile = if actual.provider_type == expected.provider_type {
+                    Some(adapter.describe_provider_profile(&expected.provider_type)?)
+                } else {
+                    None
+                };
+                let identity = if let Some(ref actual_profile) = actual_profile {
+                    match expected.profile.semantic_mismatch(actual_profile) {
+                        None => ProviderIdentityStatus::Verified,
+                        Some(_) => ProviderIdentityStatus::Mismatch,
                     }
-                    None => {
-                        if actual.provider_type == expected.provider_type {
-                            ProviderIdentityStatus::Limited
-                        } else {
-                            ProviderIdentityStatus::Mismatch
-                        }
-                    }
+                } else {
+                    ProviderIdentityStatus::Mismatch
                 };
                 let detail = match identity {
-                    ProviderIdentityStatus::Verified => "profile identity verified".to_string(),
-                    ProviderIdentityStatus::Limited => {
-                        "provider name and type match; OpenShell JSON does not expose endpoint/config identity".to_string()
+                    ProviderIdentityStatus::Verified => {
+                        "provider profile identity verified".to_string()
                     }
-                    ProviderIdentityStatus::Mismatch => {
-                        "same-name provider has a different profile identity".to_string()
-                    }
+                    ProviderIdentityStatus::Mismatch => actual_profile
+                        .and_then(|profile| expected.profile.semantic_mismatch(&profile))
+                        .map(|category| format!("same-name provider differs in {category}"))
+                        .unwrap_or_else(|| {
+                            "same-name provider has a different provider type".to_string()
+                        }),
                     ProviderIdentityStatus::Missing => "provider profile is missing".to_string(),
                 };
                 (true, identity, detail)

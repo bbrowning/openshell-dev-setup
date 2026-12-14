@@ -11,7 +11,10 @@ use ods::{
     },
     manifest::{Digest, Manifest, Role},
     plan::{self, HostConfig},
-    status::{self, GatewayProvider, GatewaySandbox, MockOpenShell, SandboxClassification},
+    status::{
+        self, GatewayProvider, GatewaySandbox, MockOpenShell, ProviderProfileDescription,
+        SandboxClassification,
+    },
 };
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -135,18 +138,16 @@ fn adopted_exact_id_classifies_as_default() {
 fn same_name_different_profile_fails_closed() {
     let home = tempfile::tempdir().expect("temporary home");
     let (repository_root, manifest, host_config) = repository_fixture();
-    let mut providers = mock_gateway_providers(&repository_root, &manifest, &host_config);
-    providers[0]
-        .identity
-        .as_mut()
-        .expect("mock identity")
-        .profile_hash = Digest::try_from(
-        "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string(),
-    )
-    .expect("digest");
+    let providers = mock_gateway_providers(&manifest);
+    let unexpected_profile = ProviderProfileDescription {
+        id: "github".to_string(),
+        display_name: "Unexpected GitHub profile".to_string(),
+        ..ProviderProfileDescription::default()
+    };
     let adapter = MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
         .expect("mock adapter")
-        .with_providers(providers);
+        .with_providers(providers)
+        .with_provider_profile(unexpected_profile);
 
     let report = status::run_with_manifest(
         &repository_root,
@@ -162,7 +163,7 @@ fn same_name_different_profile_fails_closed() {
         report
             .providers
             .iter()
-            .any(|provider| provider.detail.contains("different profile identity")),
+            .any(|provider| provider.detail.contains("differs in display name")),
         "{}",
         report.human_readable()
     );
@@ -301,11 +302,7 @@ fn expected_providers(
         .collect()
 }
 
-fn mock_gateway_providers(
-    repository_root: &Path,
-    manifest: &Manifest,
-    host_config: &HostConfig,
-) -> Vec<GatewayProvider> {
+fn mock_gateway_providers(manifest: &Manifest) -> Vec<GatewayProvider> {
     let providers = &manifest
         .roles
         .iter()
@@ -313,14 +310,12 @@ fn mock_gateway_providers(
         .expect("default role")
         .providers;
 
-    expected_providers(repository_root, manifest, host_config)
-        .into_iter()
-        .zip(providers)
-        .map(|(identity, provider)| GatewayProvider {
+    providers
+        .iter()
+        .map(|provider| GatewayProvider {
             id: provider.id.clone(),
             name: provider.provider_name.clone(),
             provider_type: provider.provider_type.clone(),
-            identity: Some(identity),
         })
         .collect()
 }

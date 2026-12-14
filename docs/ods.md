@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — M0.1–M1.3 complete; lifecycle behavior not implemented.**
+> **Status: revised design proposal — M0.1–M1.4 complete; lifecycle behavior not implemented.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -300,7 +300,8 @@ Read-only host and gateway preflight:
 
 M1.2 provides the mock-backed preflight and M1.3 adds a real adapter pinned to OpenShell `0.1.11`.
 The real adapter invokes only read-only commands: `openshell --version`, `openshell status -o json`,
-`openshell sandbox list -o json`, `openshell provider list -o json`, and
+`openshell sandbox list -o json`, `openshell provider list -o json`,
+`openshell profile describe <profile> -o json`, and
 `openshell sandbox provider list <sandbox> -o json`, always scoped to workspace `default`.
 It renders expected provider identities from the manifest and host-local configuration and
 classifies each sandbox by an exact instance ID recorded in host state. Physical names never imply
@@ -308,12 +309,15 @@ ownership: an unrecorded pre-`ods` sandbox is reported as `foreign`, while the s
 select only its recorded role. The `status` command reads host configuration and state but creates
 neither path.
 
-OpenShell `0.1.11` JSON does not expose sandbox image digests or provider endpoint/config values.
-The adapter therefore reports real provider identity as limited when name and type match, while the
-mock adapter can prove full identity in tests. A managed sandbox whose image digest is unavailable
-fails its image check. This limitation is acceptable for the read-only M1.3 gate, but mutation must
-not begin until image and provider identity verification are resolved by an explicit design
-decision or an upstream metadata improvement.
+OpenShell `0.1.11` does not expose a sandbox image digest. A managed sandbox whose image digest is
+unavailable therefore fails its image check; mutation must not begin until Gate G1 resolves that
+identity gap. The VM driver retains a cache/resource identity and pins the registry index digest,
+but the current CLI has no stable public field for either the resolved index digest or platform
+digest. Provider identity no longer needs to be limited: the adapter renders the repository
+profile with host-local substitutions, compares its full non-secret semantic definition against
+`openshell profile describe`, and excludes runtime metadata (`resource_version`, `source`, and
+`scope`). A mismatch reports
+the differing field category, never endpoint values or the internal LLM host.
 
 The M1.3 Mac host gate passed on 2026-12-14 with OpenShell `0.1.11`. `ods status` and the test-role
 plan both exited successfully, the existing tier1 remained foreign, and before/after sandbox,
@@ -665,9 +669,26 @@ sandbox and host-state snapshots byte-for-byte unchanged.
 The later end-to-end host smoke test extends this gate with adoption, create, verify, and exact-ID
 delete only after those milestones are implemented and their gates pass.
 
+### M1.4 provider-identity host gate
+
+The Mac does not install Rust, Cargo, or other development dependencies. Build the universal macOS
+archive in the Linux development environment, copy both files to the same Mac directory, and run:
+
+```sh
+chmod +x run-ods-m14.sh
+bash ./run-ods-m14.sh ./ods-provider-identity-macos-universal.tar.gz
+```
+
+The script verifies the archive checksum, extracts a self-contained repository snapshot and binary,
+ad-hoc signs the binary, and writes the host-local LLM configuration with `0700`/`0600` modes. It
+captures gateway, provider-list, provider-profile, and host-state snapshots before and after
+`ods status` and `ods t1 plan --role test`. The gate passes only when both commands exit zero, all
+three provider profiles are fully verified, the existing tier1 remains foreign, the plan hash matches
+the M1.3 record, the internal host is absent from command output, and every snapshot is unchanged.
+
 ## 15. Open Questions
 
 - Should the manifest stay in one `ods.lock.yaml` or use `config/ods/`?
 - Should tier2 request files be JSON or YAML?
 - Should backup use OpenShell file transfer or direct VM-to-VM streaming?
-- Can provider identity be validated fully through the current OpenShell API, or does it need an upstream metadata improvement?
+- Can image identity be validated through a native OpenShell API, or should disposable test-role creation use a clearly labeled image-content marker until upstream support exists?

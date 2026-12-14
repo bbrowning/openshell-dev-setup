@@ -67,7 +67,7 @@ impl HostConfig {
         Ok(config)
     }
 
-    fn value(&self, key: HostConfigKey) -> &str {
+    pub(crate) fn value(&self, key: HostConfigKey) -> &str {
         match key {
             HostConfigKey::LlmHost => &self.llm_host,
         }

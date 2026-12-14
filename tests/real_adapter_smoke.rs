@@ -15,7 +15,7 @@ const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const LLM_HOST: &str = "llm.internal.example.test";
 
 #[test]
-fn real_adapter_preflight_is_read_only_and_limited_identity_is_explicit() {
+fn real_adapter_preflight_is_read_only_and_verifies_profile_identity() {
     let home = tempfile::tempdir().expect("temporary home");
     let repository_root = PathBuf::from(REPOSITORY_ROOT);
     let manifest = Manifest::load(&repository_root).expect("repository manifest");
@@ -47,7 +47,7 @@ fn real_adapter_preflight_is_read_only_and_limited_identity_is_explicit() {
     assert!(report
         .providers
         .iter()
-        .all(|provider| provider.identity == ProviderIdentityStatus::Limited));
+        .all(|provider| provider.identity == ProviderIdentityStatus::Verified));
     assert_eq!(report.sandboxes.len(), 1);
     assert_eq!(report.sandboxes[0].id, "pre-ods-tier1");
     assert_eq!(report.sandboxes[0].image_digest, None);
@@ -57,7 +57,8 @@ fn real_adapter_preflight_is_read_only_and_limited_identity_is_explicit() {
     );
     assert!(report
         .human_readable()
-        .contains("OpenShell JSON does not expose endpoint/config identity"));
+        .contains("provider profile identity verified"));
+    assert!(!report.human_readable().contains(LLM_HOST));
     assert!(!home.path().join(".local/state/ods").exists());
 }
 
