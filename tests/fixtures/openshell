@@ -4,10 +4,10 @@ set -eu
 
 case "$*" in
   "--version")
-    printf '%s\n' 'openshell 0.1.12'
+    printf '%s\n' 'openshell 0.1.11'
     ;;
   "status -o json --workspace default --color never")
-    printf '%s\n' '{"gateway":"fixture","server":"fixture","status":"connected","authentication":{"status":"not_required","reason":"gateway"},"version":"0.1.12"}'
+    printf '%s\n' '{"gateway":"fixture","server":"fixture","status":"connected","authentication":{"status":"not_required","reason":"gateway"},"version":"0.1.11"}'
     ;;
   "sandbox list -o json --page-size 100 --workspace default --color never")
     printf '%s\n' '{"sandboxes":[{"id":"pre-ods-tier1","name":"tier1","workspace":"default","phase":"running"}],"next_page_token":"page-2"}'

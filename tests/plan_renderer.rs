@@ -12,7 +12,7 @@ const LLM_HOST: &str = "llm.internal.example.test";
 fn repository_manifest_loads_and_renders_typed_plans() {
     let repository_root = PathBuf::from(REPOSITORY_ROOT);
     let manifest = Manifest::load(&repository_root).expect("repository manifest");
-    assert_eq!(manifest.openshell_cli.version, "0.1.12");
+    assert_eq!(manifest.openshell_cli.version, "0.1.11");
     assert_eq!(manifest.roles[0].providers.len(), 3);
 
     let host_config = HostConfig::new(LLM_HOST).expect("host config");

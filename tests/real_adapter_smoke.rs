@@ -41,7 +41,7 @@ fn real_adapter_preflight_is_read_only_and_limited_identity_is_explicit() {
     .expect("repeated status report");
 
     assert!(report.ok, "{}", report.human_readable());
-    assert_eq!(report.cli_version, "0.1.12");
+    assert_eq!(report.cli_version, "0.1.11");
     assert_eq!(report, repeated_report);
     assert_eq!(report.providers.len(), 3);
     assert!(report

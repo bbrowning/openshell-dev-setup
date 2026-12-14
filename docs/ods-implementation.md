@@ -143,9 +143,9 @@ Deliver:
 
 Implementation notes:
 
-- The manifest now pins OpenShell `0.1.12`.
+- The manifest now pins OpenShell `0.1.11`, the version installed on the Mac host.
 - The adapter uses only read-only JSON commands and rejects malformed output, duplicate IDs or names, non-default workspaces, and repeated pagination tokens.
-- OpenShell `0.1.12` does not expose sandbox image digests or provider endpoint/config values. Real provider checks are explicitly limited to name and type; managed image checks fail closed when the digest is unavailable.
+- OpenShell `0.1.11` does not expose sandbox image digests or provider endpoint/config values. Real provider checks are explicitly limited to name and type; managed image checks fail closed when the digest is unavailable.
 
 Acceptance:
 
@@ -156,7 +156,7 @@ Acceptance:
 ### Gate G1 — Start creation only after M1
 
 Do not begin M2 until all M0 and M1 acceptance criteria pass on the host.
-Gate G1 also requires an explicit reviewed resolution of the OpenShell `0.1.12` image-digest and provider-identity metadata gap; limited identity is acceptable only for read-only status.
+Gate G1 also requires an explicit reviewed resolution of the OpenShell `0.1.11` image-digest and provider-identity metadata gap; limited identity is acceptable only for read-only status.
 
 ### M2.1 — Creation journal
 

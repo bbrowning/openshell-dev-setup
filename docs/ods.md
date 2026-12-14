@@ -298,7 +298,7 @@ Read-only host and gateway preflight:
 
 `status` never creates, deletes, or modifies a sandbox.
 
-M1.2 provides the mock-backed preflight and M1.3 adds a real adapter pinned to OpenShell `0.1.12`.
+M1.2 provides the mock-backed preflight and M1.3 adds a real adapter pinned to OpenShell `0.1.11`.
 The real adapter invokes only read-only commands: `openshell --version`, `openshell status -o json`,
 `openshell sandbox list -o json`, `openshell provider list -o json`, and
 `openshell sandbox provider list <sandbox> -o json`, always scoped to workspace `default`.
@@ -308,7 +308,7 @@ ownership: an unrecorded pre-`ods` sandbox is reported as `foreign`, while the s
 select only its recorded role. The `status` command reads host configuration and state but creates
 neither path.
 
-OpenShell `0.1.12` JSON does not expose sandbox image digests or provider endpoint/config values.
+OpenShell `0.1.11` JSON does not expose sandbox image digests or provider endpoint/config values.
 The adapter therefore reports real provider identity as limited when name and type match, while the
 mock adapter can prove full identity in tests. A managed sandbox whose image digest is unavailable
 fails its image check. This limitation is acceptable for the read-only M1.3 gate, but mutation must
