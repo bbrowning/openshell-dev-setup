@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — M0.1–M1.2 complete; M1.3 implemented offline and awaiting Mac verification.**
+> **Status: revised design proposal — M0.1–M1.3 complete; lifecycle behavior not implemented.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -314,6 +314,10 @@ mock adapter can prove full identity in tests. A managed sandbox whose image dig
 fails its image check. This limitation is acceptable for the read-only M1.3 gate, but mutation must
 not begin until image and provider identity verification are resolved by an explicit design
 decision or an upstream metadata improvement.
+
+The M1.3 Mac host gate passed on 2026-12-14 with OpenShell `0.1.11`. `ods status` and the test-role
+plan both exited successfully, the existing tier1 remained foreign, and before/after sandbox,
+attached-provider, and host-state snapshots were unchanged.
 
 ### `ods t1 plan`
 
