@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — core behavior not implemented; M0.1 scaffold complete.**
+> **Status: revised design proposal — core behavior not implemented; M0.1–M0.2 complete.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -82,6 +82,78 @@ The repository owns one reviewed desired-state manifest:
 - fixed tier2 profiles, if and when tier2 is enabled.
 
 The lock file contains no secrets, no live host paths, and no agent-provided values.
+
+Schema version 1 uses strict deserialization: every unknown field is rejected. Repository-owned
+inputs are referenced with `repo://<repository-relative-path>`; ordinary relative and absolute host
+paths are invalid. All hashes use `sha256:<64 lowercase hexadecimal characters>`.
+
+```yaml
+schema_version: 1
+openshell_cli:
+  version: <exact-version>
+image:
+  registry: <registry-host>
+  repository: <repository-without-tag-or-digest>
+  index_digest: sha256:<index-digest>
+  platform_digests:
+    - architecture: amd64
+      digest: sha256:<platform-digest>
+    - architecture: arm64
+      digest: sha256:<platform-digest>
+base_policy:
+  source: repo://policies/base.yaml
+  semantic_hash: sha256:<canonical-policy-hash>
+guest_adapter:
+  source: repo://guest/llm-scrubd.py
+  destination: /sandbox/.local/bin/llm-scrubd.py
+  hash: sha256:<raw-file-hash>
+  mode: "0755"
+guest_files:
+  - source: repo://guest/mise/config.toml
+    destination: /sandbox/.config/mise/config.toml
+    hash: sha256:<raw-file-hash>
+    mode: "0644"
+policy_variants:
+  - name: <unique-variant-name>
+    policy:
+      source: repo://policies/tier1.yaml
+      semantic_hash: sha256:<canonical-policy-hash>
+roles:
+  - role: default
+    physical_name_template: <sandbox-name>
+    deletion_policy: never
+    policy:
+      source: repo://policies/tier1.yaml
+      semantic_hash: sha256:<canonical-policy-hash>
+    providers:
+      - source: repo://providers/github.profile.yaml
+        id: github
+        profile_hash: sha256:<raw-profile-hash>
+        category: source_control
+        endpoints:
+          - host: api.github.com
+            port: 443
+            protocol: rest
+            access: read-only
+        credentials:
+          - env_vars: [GITHUB_TOKEN, GH_TOKEN]
+            auth_style: bearer
+            header_name: authorization
+  - role: test
+    physical_name_template: <different-sandbox-name>
+    deletion_policy: test_role_only
+    policy:
+      source: repo://policies/tier1.yaml
+      semantic_hash: sha256:<canonical-policy-hash>
+    providers: []
+```
+
+The `default` role must use `deletion_policy: never`. The `test` role must use
+`deletion_policy: test_role_only`. Both roles are required exactly once and must have distinct
+physical names. Provider entries validate the raw profile hash and the profile's ID, category,
+endpoints, and credential placements. Guest destinations must be absolute paths rooted at
+`/sandbox`. Policy hashes are semantic hashes of parsed, canonicalized YAML, so key ordering does
+not change the hash.
 
 ### Host state
 

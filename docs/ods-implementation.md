@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1 scaffold complete.**
+> **Status: implementation started — M0.1–M0.2 complete.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 1. Decisions
@@ -205,7 +205,7 @@ Acceptance:
 | Design | Complete | `7afe3f6` | `git diff --check` | Resolve implementation language and tracker |
 | Tracker | Complete | This commit | `git diff --check` | Start M0.1 |
 | M0.1 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Define manifest schema |
-| M0.2 | Not started | — | — | Define manifest schema |
+| M0.2 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Define host-state schema |
 | M0.3 | Not started | — | — | Define host-state schema |
 | M1.1 | Not started | — | — | Render typed plan |
 | M1.2 | Not started | — | — | Implement mock status |
