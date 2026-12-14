@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — core behavior not implemented; M0.1–M0.2 complete.**
+> **Status: revised design proposal — core behavior not implemented; M0.1–M0.3 complete.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -180,6 +180,39 @@ It should use a `0700` directory and atomic writes. It records:
 This separation prevents a guest from affecting desired state and prevents live state from contaminating the reviewed manifest.
 
 All host-state mutations must be serialized by a host-local lock and written atomically. Read-only commands must never repair, create, or remove state.
+
+Schema version 1 uses strict deserialization and stores one `state.yaml` file plus a
+`mutation.lock` file under `~/.local/state/ods/`. The directory must have mode `0700`, and both
+files must have mode `0600`; an existing wrong mode fails closed instead of being repaired.
+
+```yaml
+schema_version: 1
+roles:
+  - role: default
+    instance_id: <exact-instance-id>
+    provenance: ods-created
+    transaction_phase: complete
+    manifest_digest: sha256:<manifest-digest>
+    plan_hash: sha256:<plan-hash>
+    resolved_image_digest: sha256:<image-digest>
+    provider_identities: []
+    approved_requests: []
+    backup: null
+    created_at: {unix_seconds: 0, nanoseconds: 0}
+    updated_at: {unix_seconds: 0, nanoseconds: 0}
+```
+
+`adopted-as-is` state uses an explicit `plan_hash: null`, must have `transaction_phase: complete`,
+and must not claim a creation plan. `ods-created` state must record a plan hash. Unknown fields,
+duplicate roles or provider IDs, malformed instance IDs, secret-shaped values, and invalid
+timestamps fail closed.
+
+Mutations serialize through an exclusive advisory lock on `mutation.lock`. The fail-fast API
+returns a lock-conflict error when another mutation is active; the blocking API waits for the
+lock. State writes are made to a same-directory temporary file, flushed and synced, then atomically
+renamed over `state.yaml` before the directory is synced. A crash before the rename leaves the
+previous complete state; a crash after it leaves the new complete state. Reads never create the
+state directory, state file, or lock file.
 
 ### Roles, ownership, and coexistence
 

@@ -354,7 +354,7 @@ pub enum ProviderCategory {
     SourceControl,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderEndpoint {
     pub host: String,
@@ -377,7 +377,7 @@ pub enum EndpointAccess {
     ReadWrite,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialPlacement {
     pub env_vars: Vec<String>,
