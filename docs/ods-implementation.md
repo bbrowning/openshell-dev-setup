@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M1.1 complete.**
+> **Status: implementation started — M0.1–M1.2 complete.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 1. Decisions
@@ -208,7 +208,7 @@ Acceptance:
 | M0.2 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Define host-state schema |
 | M0.3 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Render typed plan |
 | M1.1 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Implement mock status |
-| M1.2 | Not started | — | — | Implement mock status |
+| M1.2 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check` | Run read-only host gate |
 | M1.3 | Not started | — | — | Run read-only host gate |
 | M2 | Blocked by Gate G1 | — | — | Do not implement yet |
 | M3 | Blocked by Gate G2 | — | — | Do not implement yet |

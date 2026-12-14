@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::host_state::ProviderIdentity;
 use crate::manifest::{
     Digest, FileMode, GuestPath, HostConfigKey, Manifest, ManifestError, PolicyArtifact,
     RepoArtifact, Resources, Role,
@@ -456,6 +457,64 @@ pub fn render(
         resources: manifest.resources.clone(),
         commands,
         plan_hash,
+    })
+}
+
+pub fn rendered_provider_identity(
+    repository_root: &Path,
+    manifest: &Manifest,
+    provider: &crate::manifest::Provider,
+    host_config: &HostConfig,
+) -> Result<ProviderIdentity, PlanError> {
+    let applicable_substitutions = manifest
+        .host_substitutions
+        .iter()
+        .filter(|substitution| {
+            provider
+                .endpoints
+                .iter()
+                .any(|endpoint| endpoint.host == substitution.placeholder)
+        })
+        .collect::<Vec<_>>();
+
+    let profile_hash = if applicable_substitutions.is_empty() {
+        provider.profile_hash.clone()
+    } else {
+        let profile_path = provider
+            .source
+            .as_ref()
+            .trim_start_matches("repo://")
+            .to_string();
+        let mut rendered = fs::read_to_string(repository_root.join(profile_path))?;
+        for substitution in applicable_substitutions {
+            rendered = rendered.replace(
+                substitution.placeholder.as_str(),
+                host_config.value(substitution.host_config_key),
+            );
+        }
+        Digest::from_sha256_bytes(rendered.as_bytes())
+    };
+
+    let endpoints = provider
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            let mut endpoint = endpoint.clone();
+            for substitution in &manifest.host_substitutions {
+                if endpoint.host == substitution.placeholder {
+                    endpoint.host = host_config.value(substitution.host_config_key).to_string();
+                }
+            }
+            endpoint
+        })
+        .collect();
+
+    Ok(ProviderIdentity {
+        id: provider.id.clone(),
+        profile_hash,
+        category: provider.category,
+        endpoints,
+        credentials: provider.credentials.clone(),
     })
 }
 

@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use ods::{
     manifest::{Manifest, Role as ManifestRole},
-    plan,
+    plan, status,
 };
 use std::path::PathBuf;
 
@@ -54,11 +54,31 @@ fn main() {
 
 fn run(command: Command) -> Result<(), String> {
     match command {
-        Command::Status => Err("`ods status` is not implemented yet".to_string()),
+        Command::Status => run_status().map(|output| print!("{output}")),
         Command::T1 { command } => match command {
             Tier1Command::Plan { role } => render_plan(role).map(|output| print!("{output}")),
         },
     }
+}
+
+fn run_status() -> Result<String, String> {
+    let repository_root = find_repository_root()?;
+    let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
+    let adapter =
+        status::MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
+            .map_err(|error| error.to_string())?;
+    let report =
+        status::run_with_manifest(&repository_root, &manifest, &host_config, &home, &adapter)
+            .map_err(|error| error.to_string())?;
+    let output = report.human_readable();
+
+    if !report.ok {
+        return Err(output);
+    }
+
+    Ok(output)
 }
 
 fn render_plan(role: Role) -> Result<String, String> {

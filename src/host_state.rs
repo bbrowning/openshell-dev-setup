@@ -34,14 +34,14 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, HostStateError> {
     })
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HostState {
     pub schema_version: u32,
     pub roles: Vec<RoleState>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RoleState {
     pub role: Role,
@@ -81,7 +81,7 @@ pub enum TransactionPhase {
     Failed,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderIdentity {
     pub id: String,
@@ -91,14 +91,14 @@ pub struct ProviderIdentity {
     pub credentials: Vec<CredentialPlacement>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovedRequest {
     pub request_id: String,
     pub snapshot_hash: Digest,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BackupMetadata {
     pub backup_id: String,
@@ -148,6 +148,7 @@ impl HostState {
         validate_strings(&value)?;
 
         let mut roles = Vec::new();
+        let mut instance_ids = Vec::new();
         for role_state in &self.roles {
             if roles.contains(&role_state.role) {
                 return invalid(format!(
@@ -156,6 +157,13 @@ impl HostState {
                 ));
             }
             roles.push(role_state.role);
+            if instance_ids.contains(&role_state.instance_id) {
+                return invalid(format!(
+                    "duplicate instance ID '{}' across roles",
+                    role_state.instance_id
+                ));
+            }
+            instance_ids.push(role_state.instance_id.clone());
             role_state.validate()?;
         }
 
@@ -243,7 +251,7 @@ impl RoleState {
         Ok(())
     }
 
-    fn role_name(&self) -> &'static str {
+    pub(crate) fn role_name(&self) -> &'static str {
         match self.role {
             Role::Default => "default",
             Role::Test => "test",
@@ -599,6 +607,23 @@ mod tests {
         let error = state.validate().expect_err("duplicate role should fail");
 
         assert!(error.to_string().contains("duplicate role"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_instance_ids_across_roles_are_rejected() {
+        let mut state = valid_state();
+        let mut test_role = state.roles[0].clone();
+        test_role.role = Role::Test;
+        state.roles.push(test_role);
+
+        let error = state
+            .validate()
+            .expect_err("duplicate instance ID should fail");
+
+        assert!(
+            error.to_string().contains("duplicate instance ID"),
+            "{error}"
+        );
     }
 
     #[test]

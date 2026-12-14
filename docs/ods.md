@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — status and lifecycle behavior not implemented; M0.1–M1.1 complete.**
+> **Status: revised design proposal — M0.1–M1.2 complete; lifecycle behavior not implemented.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -297,6 +297,13 @@ Read-only host and gateway preflight:
 6. Print a concise check table with expected/actual values.
 
 `status` never creates, deletes, or modifies a sandbox.
+
+M1.2 implements this as a mock-backed preflight. The adapter checks the CLI version and gateway
+reachability, renders expected provider identities from the manifest and host-local configuration,
+verifies provider presence and identity, and classifies each sandbox by an exact instance ID
+recorded in host state. Physical names never imply ownership: an unrecorded pre-`ods` sandbox is
+reported as `foreign`, while the same exact ID can select only its recorded role. The `status`
+command reads host configuration and state but creates neither path.
 
 ### `ods t1 plan`
 
