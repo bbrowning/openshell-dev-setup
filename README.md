@@ -19,6 +19,11 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 
 ```text
 openshell-dev-setup/
+|-- Cargo.toml                 # `ods` Rust CLI
+|-- Cargo.lock
+|-- ods.lock.yaml              # Reviewed, digest-pinned desired state for `ods`
+|-- src/                       # `ods` implementation
+|-- tests/
 |-- images/base/                 # Multi-arch Fedora base Dockerfile
 |-- policies/
 |   |-- base.yaml                # Minimal creation-time policy (default-deny)

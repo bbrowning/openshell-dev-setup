@@ -245,6 +245,10 @@ image:
       digest: sha256:fbd187fe2847cc3e73d11ef1eb942a658efba9d3a934197c6b92c58ea96fd0f4
     - architecture: arm64
       digest: sha256:19941bf85328f1c3acc79c0293d73503917aced1c95687796386578113194564
+resources:
+  vcpus: 4
+  memory_mib: 8192
+  overlay_disk_mib: 65536
 base_policy:
   source: repo://policies/base.yaml
   semantic_hash: {base_hash}
@@ -258,6 +262,7 @@ guest_files:
     destination: /sandbox/.config/mise/config.toml
     hash: {mise_hash}
     mode: "0644"
+host_substitutions: []
 policy_variants: []
 roles:
   - role: default
@@ -269,6 +274,10 @@ roles:
     providers:
       - source: repo://providers/github.profile.yaml
         id: github
+        provider_name: github
+        provider_type: github
+        credential: GITHUB_TOKEN
+        import_global: true
         profile_hash: {github_hash}
         category: source_control
         endpoints:
@@ -296,6 +305,10 @@ roles:
     providers:
       - source: repo://providers/github.profile.yaml
         id: github
+        provider_name: github
+        provider_type: github
+        credential: GITHUB_TOKEN
+        import_global: true
         profile_hash: {github_hash}
         category: source_control
         endpoints:
@@ -333,6 +346,10 @@ image:
       digest: sha256:fbd187fe2847cc3e73d11ef1eb942a658efba9d3a934197c6b92c58ea96fd0f4
     - architecture: arm64
       digest: sha256:19941bf85328f1c3acc79c0293d73503917aced1c95687796386578113194564
+resources:
+  vcpus: 4
+  memory_mib: 8192
+  overlay_disk_mib: 65536
 base_policy:
   source: repo://policies/base.yaml
   semantic_hash: {base_hash}
@@ -342,6 +359,7 @@ guest_adapter:
   hash: {guest_hash}
   mode: "0644"
 guest_files: []
+host_substitutions: []
 policy_variants: []
 roles:
   - role: default

@@ -51,7 +51,7 @@ impl Digest {
         Ok(())
     }
 
-    fn from_sha256_bytes(bytes: &[u8]) -> Self {
+    pub(crate) fn from_sha256_bytes(bytes: &[u8]) -> Self {
         Self(format!("sha256:{:x}", Sha256::digest(bytes)))
     }
 
@@ -222,6 +222,12 @@ impl From<FileMode> for String {
     }
 }
 
+impl AsRef<str> for FileMode {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 fn validate_repo_path(path: &str) -> Result<(), ManifestError> {
     if path.is_empty() || path.starts_with('/') {
         return invalid("repository artifact path must be relative to the repository root");
@@ -252,9 +258,11 @@ pub struct Manifest {
     pub schema_version: u32,
     pub openshell_cli: OpenShellCli,
     pub image: Image,
+    pub resources: Resources,
     pub base_policy: PolicyArtifact,
     pub guest_adapter: GuestFile,
     pub guest_files: Vec<GuestFile>,
+    pub host_substitutions: Vec<HostSubstitution>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy_variants: Vec<PolicyVariant>,
     pub roles: Vec<RoleConfig>,
@@ -275,6 +283,14 @@ pub struct Image {
     pub platform_digests: Vec<PlatformDigest>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    pub vcpus: u32,
+    pub memory_mib: u32,
+    pub overlay_disk_mib: u64,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlatformDigest {
@@ -289,7 +305,7 @@ pub enum Architecture {
     Arm64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyArtifact {
     pub source: RepoArtifact,
@@ -303,7 +319,7 @@ pub struct PolicyVariant {
     pub policy: PolicyArtifact,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GuestFile {
     pub source: RepoArtifact,
@@ -341,10 +357,27 @@ pub enum DeletionPolicy {
 pub struct Provider {
     pub source: RepoArtifact,
     pub id: String,
+    pub provider_name: String,
+    pub provider_type: String,
+    pub credential: String,
+    pub import_global: bool,
     pub profile_hash: Digest,
     pub category: ProviderCategory,
     pub endpoints: Vec<ProviderEndpoint>,
     pub credentials: Vec<CredentialPlacement>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSubstitution {
+    pub placeholder: String,
+    pub host_config_key: HostConfigKey,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HostConfigKey {
+    LlmHost,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -426,6 +459,8 @@ impl Manifest {
 
         self.validate_strings()?;
         self.validate_image()?;
+        self.validate_resources()?;
+        self.validate_host_substitutions()?;
         self.validate_policy_artifact(&self.base_policy, repository_root)?;
 
         let mut variant_names = Vec::new();
@@ -451,6 +486,19 @@ impl Manifest {
         }
 
         self.validate_roles(repository_root)
+    }
+
+    pub fn semantic_digest(&self) -> Result<Digest, ManifestError> {
+        let value = serde_json::to_value(self)?;
+        let canonical = serde_json::to_vec(&value)?;
+        Ok(Digest::from_sha256_bytes(&canonical))
+    }
+
+    pub fn image_reference(&self) -> String {
+        format!(
+            "{}/{}@{}",
+            self.image.registry, self.image.repository, self.image.index_digest
+        )
     }
 
     fn validate_strings(&self) -> Result<(), ManifestError> {
@@ -486,6 +534,65 @@ impl Manifest {
             || !architectures.contains(&Architecture::Arm64)
         {
             return invalid("image must pin both linux/amd64 and linux/arm64 platform digests");
+        }
+
+        Ok(())
+    }
+
+    fn validate_resources(&self) -> Result<(), ManifestError> {
+        if self.resources.vcpus == 0
+            || self.resources.memory_mib == 0
+            || self.resources.overlay_disk_mib == 0
+        {
+            return invalid("resource values must be positive");
+        }
+
+        Ok(())
+    }
+
+    fn validate_host_substitutions(&self) -> Result<(), ManifestError> {
+        let mut placeholders = Vec::new();
+        let mut keys = Vec::new();
+        for substitution in &self.host_substitutions {
+            let inner_end = substitution.placeholder.len().saturating_sub(1);
+            if !(substitution.placeholder.starts_with('<')
+                && substitution.placeholder.ends_with('>')
+                && inner_end > 1
+                && substitution.placeholder[1..inner_end]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+            {
+                return invalid("host substitution placeholder must be <kebab-case-name>");
+            }
+            if placeholders.contains(&substitution.placeholder) {
+                return invalid(format!(
+                    "duplicate host substitution placeholder '{}'",
+                    substitution.placeholder
+                ));
+            }
+            placeholders.push(substitution.placeholder.clone());
+            if keys.contains(&substitution.host_config_key) {
+                return invalid("duplicate host substitution configuration key");
+            }
+            keys.push(substitution.host_config_key);
+        }
+
+        for role in &self.roles {
+            for provider in &role.providers {
+                for endpoint in &provider.endpoints {
+                    let declared = placeholders.contains(&endpoint.host);
+                    if (endpoint.host.starts_with('<') || endpoint.host.ends_with('>')) && !declared
+                    {
+                        return invalid(format!(
+                            "provider endpoint '{}' uses an undeclared host substitution",
+                            endpoint.host
+                        ));
+                    }
+                    if !declared && (endpoint.host.contains('<') || endpoint.host.contains('>')) {
+                        return invalid("provider endpoint contains malformed substitution syntax");
+                    }
+                }
+            }
         }
 
         Ok(())
@@ -564,6 +671,7 @@ impl Manifest {
             self.validate_policy_artifact(&role.policy, repository_root)?;
 
             let mut provider_ids = Vec::new();
+            let mut provider_names = Vec::new();
             for provider in &role.providers {
                 if provider_ids.contains(&provider.id) {
                     return invalid(format!(
@@ -573,6 +681,33 @@ impl Manifest {
                     ));
                 }
                 provider_ids.push(provider.id.clone());
+                if provider.provider_name.is_empty()
+                    || provider.provider_name.contains('/')
+                    || provider.provider_name.contains('\\')
+                    || provider.provider_name.contains('\0')
+                    || provider.provider_name.trim() != provider.provider_name
+                {
+                    return invalid(format!(
+                        "provider '{}' in role '{}' has an invalid provider name",
+                        provider.id,
+                        role.role_name()
+                    ));
+                }
+                if provider_names.contains(&provider.provider_name) {
+                    return invalid(format!(
+                        "duplicate provider name '{}' in role '{}'",
+                        provider.provider_name,
+                        role.role_name()
+                    ));
+                }
+                provider_names.push(provider.provider_name.clone());
+                if provider.provider_type.is_empty() || provider.credential.is_empty() {
+                    return invalid(format!(
+                        "provider '{}' in role '{}' must define a type and credential",
+                        provider.id,
+                        role.role_name()
+                    ));
+                }
                 self.validate_provider(provider, repository_root)?;
             }
         }

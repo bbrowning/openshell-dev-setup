@@ -1,4 +1,9 @@
 use clap::{Parser, Subcommand};
+use ods::{
+    manifest::{Manifest, Role as ManifestRole},
+    plan,
+};
+use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -51,11 +56,48 @@ fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Status => Err("`ods status` is not implemented yet".to_string()),
         Command::T1 { command } => match command {
-            Tier1Command::Plan { role } => Err(format!(
-                "`ods t1 plan --role {role:?}` is not implemented yet"
-            )),
+            Tier1Command::Plan { role } => render_plan(role).map(|output| print!("{output}")),
         },
     }
+}
+
+fn render_plan(role: Role) -> Result<String, String> {
+    let repository_root = find_repository_root()?;
+    let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
+    let rendered_plan = plan::render(
+        &repository_root,
+        &manifest,
+        match role {
+            Role::Default => ManifestRole::Default,
+            Role::Test => ManifestRole::Test,
+        },
+        &host_config,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(rendered_plan.human_readable())
+}
+
+fn find_repository_root() -> Result<PathBuf, String> {
+    let mut directory = std::env::current_dir().map_err(|error| error.to_string())?;
+
+    loop {
+        if directory.join("ods.lock.yaml").is_file() {
+            return Ok(directory);
+        }
+
+        if !directory.pop() {
+            return Err("could not find ods.lock.yaml in any parent directory".to_string());
+        }
+    }
+}
+
+fn home_directory() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set".to_string())
 }
 
 #[cfg(test)]
@@ -111,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_commands_fail_closed() {
+    fn commands_fail_closed_without_required_host_input() {
         assert!(run(Command::Status).is_err());
         assert!(run(Command::T1 {
             command: Tier1Command::Plan {

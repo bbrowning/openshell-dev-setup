@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — core behavior not implemented; M0.1–M0.3 complete.**
+> **Status: revised design proposal — status and lifecycle behavior not implemented; M0.1–M1.1 complete.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -100,6 +100,10 @@ image:
       digest: sha256:<platform-digest>
     - architecture: arm64
       digest: sha256:<platform-digest>
+resources:
+  vcpus: 4
+  memory_mib: 8192
+  overlay_disk_mib: 65536
 base_policy:
   source: repo://policies/base.yaml
   semantic_hash: sha256:<canonical-policy-hash>
@@ -113,6 +117,9 @@ guest_files:
     destination: /sandbox/.config/mise/config.toml
     hash: sha256:<raw-file-hash>
     mode: "0644"
+host_substitutions:
+  - placeholder: <llm-host>
+    host_config_key: llm_host
 policy_variants:
   - name: <unique-variant-name>
     policy:
@@ -128,6 +135,10 @@ roles:
     providers:
       - source: repo://providers/github.profile.yaml
         id: github
+        provider_name: github
+        provider_type: github
+        credential: GITHUB_TOKEN
+        import_global: true
         profile_hash: sha256:<raw-profile-hash>
         category: source_control
         endpoints:
@@ -154,6 +165,25 @@ physical names. Provider entries validate the raw profile hash and the profile's
 endpoints, and credential placements. Guest destinations must be absolute paths rooted at
 `/sandbox`. Policy hashes are semantic hashes of parsed, canonicalized YAML, so key ordering does
 not change the hash.
+
+An internal endpoint is represented in the manifest as a declared placeholder, such as
+`<llm-host>`, plus the name of a host-local configuration key. The actual endpoint lives only in:
+
+```text
+~/.config/ods/config.yaml
+```
+
+with a `0700` directory and `0600` file:
+
+```yaml
+llm_host: <internal-endpoint-host>
+```
+
+The repository never contains the hostname. `ods t1 plan` reads it, substitutes it into the two
+rendered LLM profiles and `.llm.env`, and includes the resulting rendered-file hashes in the
+canonical plan hash. The hostname itself is not printed in the plan preview. The generated
+`.profile.local.yaml` and `.llm.env` files are intentionally gitignored and are not written by the
+read-only plan command.
 
 ### Host state
 
@@ -279,6 +309,13 @@ Render the exact typed `openshell` command plan for a fresh tier1 create for the
 - expected resource usage.
 
 Then show grouped `argv` commands and a canonical plan hash. The hash is the binding between preview and execution.
+
+M1.1 implements this read-only renderer. Commands are represented by a closed Rust enum; unknown
+commands cannot be constructed. External commands are rendered as JSON arrays of exact `argv`
+strings, never as an interpolated shell string. Internal render operations display their source,
+destination, and rendered hash. Rendering is deterministic for a fixed manifest and host-local
+configuration, and the plan hash changes if the LLM endpoint changes even though the endpoint is
+not printed.
 
 ### `ods t1 create`
 
