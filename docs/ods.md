@@ -394,6 +394,8 @@ OpenShell remains the credential and network-policy boundary.
 
 ## 13. Implementation Phases
 
+The implementation language is Rust. `docs/ods-implementation.md` is the durable milestone tracker and must be updated in the same commit as each implementation change.
+
 ### Phase 0 — Manifest and state
 
 - Define `ods.lock.yaml`.
@@ -464,7 +466,6 @@ The host smoke test runs from the Mac host, not from inside the current tier1. I
 ## 15. Open Questions
 
 - Should the manifest stay in one `ods.lock.yaml` or use `config/ods/`?
-- Should the v1 implementation be Rust, Go, or a strict shell program?
 - Should tier2 request files be JSON or YAML?
 - Should backup use OpenShell file transfer or direct VM-to-VM streaming?
 - Can provider identity be validated fully through the current OpenShell API, or does it need an upstream metadata improvement?
