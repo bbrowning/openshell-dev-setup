@@ -1,0 +1,28 @@
+#!/bin/sh
+
+set -eu
+
+case "$*" in
+  "--version")
+    printf '%s\n' 'openshell 0.1.12'
+    ;;
+  "status -o json --workspace default --color never")
+    printf '%s\n' '{"gateway":"fixture","server":"fixture","status":"connected","authentication":{"status":"not_required","reason":"gateway"},"version":"0.1.12"}'
+    ;;
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{"sandboxes":[{"id":"pre-ods-tier1","name":"tier1","workspace":"default","phase":"running"}],"next_page_token":"page-2"}'
+    ;;
+  "sandbox list -o json --page-size 100 --page-token page-2 --workspace default --color never")
+    printf '%s\n' '{"sandboxes":[],"next_page_token":""}'
+    ;;
+  "sandbox provider list -o json --page-size 100 tier1 --workspace default --color never")
+    printf '%s\n' '{"providers":[{"name":"github","type":"github"},{"name":"llm","type":"llm-selfhosted"},{"name":"llm-anthropic","type":"llm-anthropic"}],"next_page_token":""}'
+    ;;
+  "provider list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{"providers":[{"id":"gateway-github-id","name":"github","type":"github"},{"id":"gateway-llm-id","name":"llm","type":"llm-selfhosted"},{"id":"gateway-llm-anthropic-id","name":"llm-anthropic","type":"llm-anthropic"}],"next_page_token":""}'
+    ;;
+  *)
+    printf 'unexpected fixture command: %s\n' "$*" >&2
+    exit 99
+    ;;
+esac

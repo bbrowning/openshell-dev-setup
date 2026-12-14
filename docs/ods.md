@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — M0.1–M1.2 complete; lifecycle behavior not implemented.**
+> **Status: revised design proposal — M0.1–M1.2 complete; M1.3 implemented offline and awaiting Mac verification.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -298,12 +298,22 @@ Read-only host and gateway preflight:
 
 `status` never creates, deletes, or modifies a sandbox.
 
-M1.2 implements this as a mock-backed preflight. The adapter checks the CLI version and gateway
-reachability, renders expected provider identities from the manifest and host-local configuration,
-verifies provider presence and identity, and classifies each sandbox by an exact instance ID
-recorded in host state. Physical names never imply ownership: an unrecorded pre-`ods` sandbox is
-reported as `foreign`, while the same exact ID can select only its recorded role. The `status`
-command reads host configuration and state but creates neither path.
+M1.2 provides the mock-backed preflight and M1.3 adds a real adapter pinned to OpenShell `0.1.12`.
+The real adapter invokes only read-only commands: `openshell --version`, `openshell status -o json`,
+`openshell sandbox list -o json`, `openshell provider list -o json`, and
+`openshell sandbox provider list <sandbox> -o json`, always scoped to workspace `default`.
+It renders expected provider identities from the manifest and host-local configuration and
+classifies each sandbox by an exact instance ID recorded in host state. Physical names never imply
+ownership: an unrecorded pre-`ods` sandbox is reported as `foreign`, while the same exact ID can
+select only its recorded role. The `status` command reads host configuration and state but creates
+neither path.
+
+OpenShell `0.1.12` JSON does not expose sandbox image digests or provider endpoint/config values.
+The adapter therefore reports real provider identity as limited when name and type match, while the
+mock adapter can prove full identity in tests. A managed sandbox whose image digest is unavailable
+fails its image check. This limitation is acceptable for the read-only M1.3 gate, but mutation must
+not begin until image and provider identity verification are resolved by an explicit design
+decision or an upstream metadata improvement.
 
 ### `ods t1 plan`
 
@@ -600,17 +610,56 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 - Adapter tests must cover body limits, malformed framing, loopback enforcement, and stale-process detection.
 - End-to-end acceptance must start with `status` and `plan`, which cause no mutation.
 
-### Host smoke test
+### M1.3 read-only host gate
 
-The host smoke test runs from the Mac host, not from inside the current tier1. It proves that the existing sandbox remains untouched while a disposable test instance is managed:
+The M1.3 host gate runs from the Mac host, not from inside the current tier1. It proves that
+`status` and `plan` are read-only and that the existing sandbox remains untouched.
 
-1. Run `ods status`; confirm the pre-`ods` sandbox is shown as `foreign`, or optionally adopt it as `default`.
-2. If adopted, run `ods t1 verify --role default`; accept an `adopted-as-is` drift report without allowing repair.
-3. Run `ods t1 plan --role test`; review the exact typed commands and plan hash.
-4. Run `ods t1 create --role test`.
-5. Run `ods t1 verify --role test`.
-6. Once deletion is implemented, run `ods t1 delete --role test --instance <exact-instance-id>`.
-7. Run `ods status`; confirm the `default` or foreign sandbox is still present and unchanged.
+First create the host-local endpoint configuration without committing it:
+
+```sh
+mkdir -p "$HOME/.config/ods"
+chmod 0700 "$HOME/.config/ods"
+cat > "$HOME/.config/ods/config.yaml" <<'EOF'
+llm_host: <internal-endpoint-host>
+EOF
+chmod 0600 "$HOME/.config/ods/config.yaml"
+```
+
+Then capture before/after snapshots and run the two read-only commands:
+
+```sh
+cargo build --locked
+
+openshell sandbox list -o json --workspace default --color never > /tmp/ods-sandboxes.before.json
+openshell sandbox provider list tier1 -o json --workspace default --color never > /tmp/ods-tier1-providers.before.json
+if [ -d "$HOME/.local/state/ods" ]; then
+  find "$HOME/.local/state/ods" -type f -exec shasum -a 256 {} + | sort > /tmp/ods-state.before
+else
+  printf '%s\n' 'no-ods-state' > /tmp/ods-state.before
+fi
+
+./target/debug/ods status
+./target/debug/ods t1 plan --role test
+
+openshell sandbox list -o json --workspace default --color never > /tmp/ods-sandboxes.after.json
+openshell sandbox provider list tier1 -o json --workspace default --color never > /tmp/ods-tier1-providers.after.json
+if [ -d "$HOME/.local/state/ods" ]; then
+  find "$HOME/.local/state/ods" -type f -exec shasum -a 256 {} + | sort > /tmp/ods-state.after
+else
+  printf '%s\n' 'no-ods-state' > /tmp/ods-state.after
+fi
+
+cmp /tmp/ods-sandboxes.before.json /tmp/ods-sandboxes.after.json
+cmp /tmp/ods-tier1-providers.before.json /tmp/ods-tier1-providers.after.json
+cmp /tmp/ods-state.before /tmp/ods-state.after
+```
+
+`ods status` must report the existing `tier1` as `foreign`, and both command outputs must leave the
+sandbox and host-state snapshots byte-for-byte unchanged.
+
+The later end-to-end host smoke test extends this gate with adoption, create, verify, and exact-ID
+delete only after those milestones are implemented and their gates pass.
 
 ## 15. Open Questions
 

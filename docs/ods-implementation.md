@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M1.2 complete.**
+> **Status: implementation started — M0.1–M1.2 complete; M1.3 implemented offline and awaiting Mac verification.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 1. Decisions
@@ -139,6 +139,13 @@ Acceptance:
 Deliver:
 
 - Host instructions and fixture-driven checks for the real installed CLI.
+- A real OpenShell adapter for the pinned installed CLI version.
+
+Implementation notes:
+
+- The manifest now pins OpenShell `0.1.12`.
+- The adapter uses only read-only JSON commands and rejects malformed output, duplicate IDs or names, non-default workspaces, and repeated pagination tokens.
+- OpenShell `0.1.12` does not expose sandbox image digests or provider endpoint/config values. Real provider checks are explicitly limited to name and type; managed image checks fail closed when the digest is unavailable.
 
 Acceptance:
 
@@ -149,6 +156,7 @@ Acceptance:
 ### Gate G1 — Start creation only after M1
 
 Do not begin M2 until all M0 and M1 acceptance criteria pass on the host.
+Gate G1 also requires an explicit reviewed resolution of the OpenShell `0.1.12` image-digest and provider-identity metadata gap; limited identity is acceptable only for read-only status.
 
 ### M2.1 — Creation journal
 
@@ -209,7 +217,7 @@ Acceptance:
 | M0.3 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Render typed plan |
 | M1.1 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test` | Implement mock status |
 | M1.2 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check` | Run read-only host gate |
-| M1.3 | Not started | — | — | Run read-only host gate |
+| M1.3 | Awaiting host verification | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check` | Run the M1.3 gate in `docs/ods.md` |
 | M2 | Blocked by Gate G1 | — | — | Do not implement yet |
 | M3 | Blocked by Gate G2 | — | — | Do not implement yet |
 
