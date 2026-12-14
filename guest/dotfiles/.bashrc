@@ -40,3 +40,24 @@ alias gs='git status -sb'
 # is NOT personal wiring: it arrives from provider attach with the x-api-key
 # placement -- never alias $LLM_API_KEY into it.)
 [ -f ~/.llm.env ] && source ~/.llm.env
+
+# --- In-guest LLM scrub proxy (docs/gotchas.md #23) ---
+# The supervisor 403s any LLM request whose body carries a placeholder-shaped
+# string, and harnesses replay their full history every turn -- one stray
+# string anywhere in agent reach bricks the session. llm-scrubd.py is the
+# wire-level fix: harnesses point at http://127.0.0.1:8787
+# (providers/README.md section 3), and it mangles exactly the offending body
+# spans on the way out (headers pass through verbatim; everything is derived
+# from the placeholder env vars at startup -- no patterns in any file).
+# Idempotent start: port already served or no LLM contract -> nothing happens.
+if [ -n "$LLM_BASE_URL" ] && ! (exec 3<>"/dev/tcp/127.0.0.1/8787") 2>/dev/null; then
+  if command -v python3 >/dev/null 2>&1 && [ -f "$HOME/.local/bin/llm-scrubd.py" ]; then
+    (setsid nohup python3 "$HOME/.local/bin/llm-scrubd.py" \
+       </dev/null >>"$HOME/.llm-scrubd.log" 2>&1 &)
+    # brief readiness wait so a harness launched right after this line works
+    n=0
+    while [ "$n" -lt 30 ] && ! (exec 3<>"/dev/tcp/127.0.0.1/8787") 2>/dev/null; do
+      sleep 0.1; n=$((n+1))
+    done
+  fi
+fi

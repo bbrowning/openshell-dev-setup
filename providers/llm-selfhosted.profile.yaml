@@ -11,8 +11,12 @@
 #   LLM_BASE_URL  the endpoint root (`https://<llm-host>`), exported in the
 #                 sandbox from the uploaded ~/.llm.env (`provider attach`
 #                 delivers only the placeholder, so the host rides that
-#                 file). Any harness base URL must use this exact host
-#                 (gotcha #8) or no credential is ever injected.
+#                 file). It must use this exact host (gotcha #8) or no
+#                 credential is ever injected -- and the only connection
+#                 that uses it is the in-guest scrub proxy
+#                 (guest/llm-scrubd.py; harnesses point at
+#                 http://127.0.0.1:8787 on loopback, the proxy forwards
+#                 here). See providers/README.md section 3 and gotcha #23.
 # Model ids are NOT part of the contract: they are discovered in-guest via
 # GET $LLM_BASE_URL/v1/models and typed into whichever harness you run --
 # nothing on the Mac knows them.

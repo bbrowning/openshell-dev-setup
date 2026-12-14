@@ -42,6 +42,10 @@ openshell sandbox upload tier1 ./guest/mise/config.toml /sandbox/.config/mise/
 openshell sandbox upload tier1 ./guest/dotfiles/.bashrc       /sandbox/
 openshell sandbox upload tier1 ./guest/dotfiles/.bash_profile /sandbox/
 openshell sandbox upload tier1 ./guest/dotfiles/.tmux.conf /sandbox/
+# The LLM scrub proxy (docs/gotchas.md #23): started idempotently by the
+# .bashrc above; harnesses point at http://127.0.0.1:8787, never at
+# $LLM_BASE_URL directly (providers/README.md section 3).
+openshell sandbox upload tier1 ./guest/llm-scrubd.py /sandbox/.local/bin/
 
 # Git identity, lifted from this Mac's global gitconfig -- user.name/email only.
 # Everything else in a typical Mac gitconfig (signingKey, osxkeychain, insteadOf
@@ -105,7 +109,7 @@ printf 'export LLM_BASE_URL=https://%s\n' "$OPENSHELL_LLM_HOST" > /tmp/.llm.env
 openshell sandbox upload tier1 /tmp/.llm.env /sandbox/
 ```
 
-**The one thing that silently fails:** any harness base URL must use the exact `host` from the profile -- otherwise no credential is ever injected (gotcha #8). The profile and `~/.llm.env` are both generated from the single `$OPENSHELL_LLM_HOST` value, so they agree by construction; the failure mode left is hand-typing the host somewhere else.
+**The one thing that silently fails:** the endpoint host must be consistent where it is actually used. Harnesses never use it directly -- they point at the scrub proxy on loopback (section 5, gotcha #23), and the proxy's upstream is the `LLM_BASE_URL` from `~/.llm.env`. The profile and `~/.llm.env` are both generated from the single `$OPENSHELL_LLM_HOST` value, so they agree by construction (gotcha #8); the failure mode left is hand-typing the host somewhere, or hand-pointing a harness straight at `$LLM_BASE_URL` instead of the proxy.
 
 ## 5. Get in, install a harness, run it
 
@@ -127,6 +131,10 @@ curl -s "$LLM_BASE_URL/v1/models" -H "Authorization: Bearer $LLM_API_KEY" | jq -
 curl -s "$LLM_BASE_URL/v1/chat/completions" \
   -H "Authorization: Bearer $LLM_API_KEY" -H "content-type: application/json" \
   -d '{"model":"<id>","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}' | jq -r '.choices[0].message.content'
+
+# And the scrub proxy is up and forwarding (docs/gotchas.md #23) -- the
+# .bashrc you sourced starts it; same listing must come back over loopback:
+curl -s http://127.0.0.1:8787/v1/models -H "Authorization: Bearer $LLM_API_KEY" | jq -r '.data[].id'
 ```
 
 A completion coming back means credential injection and egress both work -- and the listing above is the source of the model ids you type into the harness. Install Claude Code with its official installer (if the proxy denies the fetch on a sandbox running an older policy, re-apply it once from the Mac -- `openshell policy set tier1 --policy policies/tier1.yaml --wait`; network rules hot-reload, no restart -- and do not approve OpenShell's pending suggested rule instead; one-offs live only in the sandbox and vanish on the next `policy set`, gotcha #12):
@@ -135,10 +143,10 @@ A completion coming back means credential injection and egress both work -- and 
 curl -fsSL https://claude.ai/install.sh | sh
 ```
 
-Launch with the base URL only -- Claude Code's `ANTHROPIC_API_KEY` arrives from `provider attach` of `llm-anthropic` already carrying the x-api-key placement, and the base URL host matches the profile by construction (gotcha #8). Do not alias `$LLM_API_KEY` into `ANTHROPIC_API_KEY`: that presents the Authorization placement's placeholder in x-api-key and the proxy fails closed with `credential_placement_mismatch`:
+Launch with the base URL only -- pointed at the in-guest scrub proxy, `http://127.0.0.1:8787` (its upstream is `$LLM_BASE_URL`, whose host matches the profile by construction, gotcha #8; the proxy's body scrub is why sessions survive reading placeholder-shaped strings, docs/gotchas.md #23). Claude Code's `ANTHROPIC_API_KEY` arrives from `provider attach` of `llm-anthropic` already carrying the x-api-key placement. Do not alias `$LLM_API_KEY` into `ANTHROPIC_API_KEY`: that presents the Authorization placement's placeholder in x-api-key and the proxy fails closed with `credential_placement_mismatch`:
 
 ```zsh
-ANTHROPIC_BASE_URL="$LLM_BASE_URL" claude
+ANTHROPIC_BASE_URL="http://127.0.0.1:8787" claude
 ```
 
 Model choice stays with the harness -- `claude --model <id>` or its in-app picker, using the ids the smoke test printed; nothing upstream pins a single model, so swapping between your served ids is a launch-time decision.
@@ -150,7 +158,7 @@ git -C /sandbox/repos clone https://github.com/<you>/<repo>.git
 cd /sandbox/repos/<repo>
 ```
 
-If the agent runs and egress works, every step above succeeded. Other harnesses install the same way with their official scripts (`pi.dev/install.sh`, `chatgpt.com/codex/install.sh`, `opencode.ai/install`) and take the same two contract values -- wiring pointers in [`providers/README.md`](../providers/README.md) section 3; gotcha #8 and the profile's `binaries` globs apply to all of them.
+If the agent runs and egress works, every step above succeeded. Other harnesses install the same way with their official scripts (`pi.dev/install.sh`, `chatgpt.com/codex/install.sh`, `opencode.ai/install`) and take the same contract values -- pointed at the scrub proxy on loopback, with wiring pointers in [`providers/README.md`](../providers/README.md) section 3; gotcha #8, gotcha #23, and the profile's `binaries` globs apply to all of them.
 
 Day to day:
 

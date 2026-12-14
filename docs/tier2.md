@@ -75,7 +75,7 @@ You can spin up Tier 2 with any harness pointed at any of your self-hosted model
 Notes for mixing harnesses and models:
 
 - One provider = one credential placement + one endpoint host. The same secret ships as two providers when the harness mix spans wire formats: `llm` (Bearer, OpenAI-wire clients) and `llm-anthropic` (x-api-key; [`providers/README.md`](../providers/README.md) section 1). Two models behind the same host and key = same provider, just a different `OPENAI_MODEL`/`--model` flag at launch — nothing to re-attach. Two endpoints = two providers; attach both.
-- Claude Code against a self-hosted endpoint: launch with `ANTHROPIC_BASE_URL` only; its `ANTHROPIC_API_KEY` arrives from attaching `llm-anthropic` — see the pointer table in [`providers/README.md`](../providers/README.md) section 3.
+- Claude Code against a self-hosted endpoint: launch with `ANTHROPIC_BASE_URL="http://127.0.0.1:8787"` only (the scrub proxy, started by the uploaded `.bashrc` — gotcha #23); its `ANTHROPIC_API_KEY` arrives from attaching `llm-anthropic` — see the pointer table in [`providers/README.md`](../providers/README.md) section 3.
 - New harness, first run: set `enforcement: audit` in the profile endpoints while you discover which hosts/paths it hits, watch `openshell logs tier2-<slug> --source sandbox`, then flip to `enforce` and re-import.
 - The harness itself installs at spin-up time: `mise use -g npm:@anthropic-ai/claude-code@latest`, or `mise use -g python:aider-chat@latest`, etc. — no image rebuild needed.
 
@@ -94,6 +94,10 @@ openshell sandbox upload tier2-$SLUG ./guest/mise/config.toml /sandbox/.config/m
 openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.bashrc       /sandbox/
 openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.bash_profile /sandbox/
 openshell sandbox upload tier2-$SLUG ./guest/dotfiles/.tmux.conf /sandbox/
+# The LLM scrub proxy (docs/gotchas.md #23): started idempotently by the
+# .bashrc above; in a YOLO sandbox it is what keeps attacker-planted
+# placeholder-shaped strings from bricking the agent's own requests.
+openshell sandbox upload tier2-$SLUG ./guest/llm-scrubd.py /sandbox/.local/bin/
 
 # Providers: self-hosted LLM (required) + read-only public GitHub (optional but handy)
 openshell sandbox provider attach tier2-$SLUG llm --wait
@@ -134,7 +138,10 @@ Already-installed tools keep working after the restore — they just can't fetch
 ssh openshell-tier2-$SLUG.default -t 'tmux -CC new -A -s dev'
 # inside:
 cd /sandbox/repo
-claude --dangerously-skip-permissions    # or: aider --yes-always, etc.
+ANTHROPIC_BASE_URL="http://127.0.0.1:8787" claude --dangerously-skip-permissions
+# other harnesses: same address, per providers/README.md section 3
+# (the .bashrc already started llm-scrubd.py; verify with:
+#  curl -s http://127.0.0.1:8787/v1/models -H "Authorization: Bearer $LLM_API_KEY")
 ```
 
 Sanity checks before walking away (2 minutes):
