@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M2.1 complete; command execution not implemented.**
+> **Status: implementation started — M0.1–M2.2 complete; create/resume stop at `Verifying`; verification not implemented.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -10,9 +10,9 @@
 - This worktree uses a detached-HEAD checkpoint. Do not reset or checkout another ref without preserving this commit.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
-- The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during M2.1.
+- The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The disposable `ods-tier1-test` fixture and synthetic ODS state were cleaned up after the positive host gate.
-- The next milestone is **M2.1 only**. It adds the creation journal and occupancy model; it does not execute `t1 create`.
+- The next milestone is **M2.3 only**. It must implement tier1 verification; deletion, adoption, and tier2 remain out of scope.
 
 ## 1. Decisions
 
@@ -342,6 +342,17 @@ Deliver:
 - `ods t1 resume --role test`.
 - Mock integration tests for every phase boundary.
 
+Implementation notes:
+
+- Create and resume are restricted to the fixed `test` role and execute the reviewed typed plan through the M2.1 journal.
+- One host-local transaction lock covers preflight, command execution, journal updates, and host-state writes for the duration of a create or resume attempt.
+- Resume validates the current manifest and plan hash, revalidates the exact journal instance ID through the occupancy model, and reruns only the first incomplete command.
+- The crash window after recording the sandbox ID but before completing the sandbox-create journal entry resumes without rerunning create.
+- Host state records `ods-created` test metadata and advances with journal phases, but stops at `Verifying`. M2.2 does not claim verification or `Complete`.
+- The real sandbox-create command requests JSON and validates the returned instance ID before occupancy accepts it. Later sandbox commands still use the reviewed plan's physical name after an exact-ID/name occupancy check.
+- Mock integration tests cover entry into every phase boundary: `RecordedPlan`, `Preflight`, `Creating`, `Uploading`, `Installing`, `AttachingProviders`, and `Verifying`.
+- No real-gateway create was run for M2.2. The existing foreign `tier1` was not inspected or mutated during this implementation.
+
 ### M2.3 — Verify
 
 Deliver:
@@ -389,7 +400,7 @@ Acceptance:
 | M1.4 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test`; `git diff --check`; Mac M1.4 gate `PASS` | Resolve Gate G1 image-identity decision |
 | M1.5 | Complete | This commit | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M1.5 negative-drift gate `FAIL (expected)`; Mac M1.5 positive gate `PASS` | Start M2.1 |
 | M2.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check` | Start M2.2 create and resume |
-| M2.2 | Not started | — | — | Implement `ods t1 create --role test` and `ods t1 resume --role test` |
+| M2.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check` | Start M2.3 verify |
 | M3 | Blocked by Gate G2 | — | — | Do not implement yet |
 
 ## 5. Session Reset Protocol

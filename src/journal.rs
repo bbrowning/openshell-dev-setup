@@ -394,6 +394,11 @@ pub struct JournalStore {
     host_store: HostStateStore,
 }
 
+pub struct JournalTransaction<'a> {
+    store: &'a JournalStore,
+    _guard: crate::host_state::MutationLock,
+}
+
 impl JournalStore {
     pub fn new(state_directory: impl Into<PathBuf>) -> Self {
         Self {
@@ -426,6 +431,13 @@ impl JournalStore {
         self.host_store
             .write_yaml_file(JOURNAL_FILE_NAME, &journal, MAX_JOURNAL_BYTES, |_| Ok(()))?;
         Ok(journal)
+    }
+
+    pub fn begin_transaction(&self) -> Result<JournalTransaction<'_>, JournalError> {
+        Ok(JournalTransaction {
+            store: self,
+            _guard: self.host_store.try_acquire_mutation_lock()?,
+        })
     }
 
     pub fn record_instance_id(
@@ -522,6 +534,94 @@ impl JournalStore {
             MAX_JOURNAL_BYTES,
             before_commit,
         )?)
+    }
+}
+
+impl<'a> JournalTransaction<'a> {
+    pub fn read_journal(&self) -> Result<Option<CreationJournal>, JournalError> {
+        self.store.read_unlocked()
+    }
+
+    pub fn initialize_journal(
+        &self,
+        plan: &Plan,
+        timestamp: Timestamp,
+    ) -> Result<CreationJournal, JournalError> {
+        if self.read_journal()?.is_some() {
+            return invalid("creation journal already exists");
+        }
+
+        let journal = CreationJournal::new(plan, timestamp)?;
+        self.write_journal(&journal)?;
+        Ok(journal)
+    }
+
+    pub fn record_instance_id(
+        &self,
+        plan: &Plan,
+        instance_id: &str,
+        timestamp: Timestamp,
+    ) -> Result<CreationJournal, JournalError> {
+        let mut journal = self.required_journal()?;
+        journal.record_instance_id(plan, instance_id, timestamp)?;
+        self.write_journal(&journal)?;
+        Ok(journal)
+    }
+
+    pub fn complete_command(
+        &self,
+        plan: &Plan,
+        command_index: usize,
+        timestamp: Timestamp,
+    ) -> Result<CreationJournal, JournalError> {
+        let mut journal = self.required_journal()?;
+        journal.complete_command(plan, command_index, timestamp)?;
+        self.write_journal(&journal)?;
+        Ok(journal)
+    }
+
+    pub fn complete_sandbox_create(
+        &self,
+        plan: &Plan,
+        timestamp: Timestamp,
+    ) -> Result<CreationJournal, JournalError> {
+        let mut journal = self.required_journal()?;
+        journal.complete_sandbox_create(plan, timestamp)?;
+        self.write_journal(&journal)?;
+        Ok(journal)
+    }
+
+    pub fn read_host_state(&self) -> Result<Option<crate::host_state::HostState>, JournalError> {
+        Ok(self
+            .store
+            .host_store
+            .read_yaml_file::<crate::host_state::HostState>(
+                "state.yaml",
+                crate::host_state::MAX_STATE_BYTES,
+            )?)
+    }
+
+    pub fn write_host_state(
+        &self,
+        state: &crate::host_state::HostState,
+    ) -> Result<(), JournalError> {
+        Ok(self.store.host_store.write_yaml_file(
+            "state.yaml",
+            state,
+            crate::host_state::MAX_STATE_BYTES,
+            |_| Ok(()),
+        )?)
+    }
+
+    fn required_journal(&self) -> Result<CreationJournal, JournalError> {
+        self.read_journal()?
+            .ok_or_else(|| JournalError::Validation {
+                message: "creation journal is absent".to_string(),
+            })
+    }
+
+    fn write_journal(&self, journal: &CreationJournal) -> Result<(), JournalError> {
+        self.store.write_unlocked(journal, |_| Ok(()))
     }
 }
 

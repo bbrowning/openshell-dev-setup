@@ -272,6 +272,8 @@ impl PlanCommand {
                 "openshell".to_string(),
                 "sandbox".to_string(),
                 "create".to_string(),
+                "-o".to_string(),
+                "json".to_string(),
                 "--name".to_string(),
                 name.clone(),
                 "--detach".to_string(),
@@ -511,6 +513,30 @@ pub fn render(
         commands,
         plan_hash,
     })
+}
+
+pub(crate) fn rendered_provider_profile_text(
+    repository_root: &Path,
+    manifest: &Manifest,
+    provider: &crate::manifest::Provider,
+    host_config: &HostConfig,
+) -> Result<String, PlanError> {
+    let profile_path = provider.source.as_ref().trim_start_matches("repo://");
+    let mut rendered = fs::read_to_string(repository_root.join(profile_path))?;
+    for substitution in &manifest.host_substitutions {
+        if provider
+            .endpoints
+            .iter()
+            .any(|endpoint| endpoint.host == substitution.placeholder)
+        {
+            rendered = rendered.replace(
+                substitution.placeholder.as_str(),
+                host_config.value(substitution.host_config_key),
+            );
+        }
+    }
+
+    Ok(rendered)
 }
 
 pub fn rendered_provider_identity(

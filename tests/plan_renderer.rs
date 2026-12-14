@@ -78,6 +78,8 @@ fn plans_compare_typed_commands_and_exact_argv() {
             "openshell".to_string(),
             "sandbox".to_string(),
             "create".to_string(),
+            "-o".to_string(),
+            "json".to_string(),
             "--name".to_string(),
             "tier1".to_string(),
             "--detach".to_string(),

@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use ods::{
+    lifecycle,
     manifest::{Manifest, Role as ManifestRole},
     plan, status,
 };
@@ -35,6 +36,18 @@ enum Tier1Command {
         #[arg(long, value_enum, default_value_t = Role::Default)]
         role: Role,
     },
+    /// Create a tier1 sandbox
+    Create {
+        /// Logical sandbox role
+        #[arg(long, value_enum)]
+        role: Role,
+    },
+    /// Resume an incomplete tier1 creation
+    Resume {
+        /// Logical sandbox role
+        #[arg(long, value_enum)]
+        role: Role,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -57,8 +70,67 @@ fn run(command: Command) -> Result<(), String> {
         Command::Status => run_status().map(|output| print!("{output}")),
         Command::T1 { command } => match command {
             Tier1Command::Plan { role } => render_plan(role).map(|output| print!("{output}")),
+            Tier1Command::Create { role } => run_create(role).map(|output| print!("{output}")),
+            Tier1Command::Resume { role } => run_resume(role).map(|output| print!("{output}")),
         },
     }
+}
+
+fn run_create(role: Role) -> Result<String, String> {
+    ensure_test_role(role)?;
+    let (repository_root, manifest, home, host_config) = mutation_context()?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let summary = lifecycle::create(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        &adapter,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(format!(
+        "Tier1 test create reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nVerification is not implemented in M2.2.\n",
+        summary.instance_id, summary.plan_hash
+    ))
+}
+
+fn run_resume(role: Role) -> Result<String, String> {
+    ensure_test_role(role)?;
+    let (repository_root, manifest, home, host_config) = mutation_context()?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let summary = lifecycle::resume(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        &adapter,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(format!(
+        "Tier1 test resume reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nVerification is not implemented in M2.2.\n",
+        summary.instance_id, summary.plan_hash
+    ))
+}
+
+fn ensure_test_role(role: Role) -> Result<(), String> {
+    if role == Role::Test {
+        Ok(())
+    } else {
+        Err("M2.2 supports only --role test".to_string())
+    }
+}
+
+fn mutation_context() -> Result<(PathBuf, Manifest, PathBuf, plan::HostConfig), String> {
+    let repository_root = find_repository_root()?;
+    let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
+
+    Ok((repository_root, manifest, home, host_config))
 }
 
 fn run_status() -> Result<String, String> {
@@ -163,27 +235,50 @@ mod tests {
     }
 
     #[test]
-    fn mutating_tier1_commands_are_not_available() {
-        let create_error = Cli::try_parse_from(["ods", "t1", "create"])
-            .expect_err("create command should not exist");
-        let resume_error = Cli::try_parse_from(["ods", "t1", "resume"])
-            .expect_err("resume command should not exist");
+    fn create_and_resume_require_a_test_role() {
+        let create_error =
+            Cli::try_parse_from(["ods", "t1", "create"]).expect_err("create role is required");
+        let resume_error =
+            Cli::try_parse_from(["ods", "t1", "resume"]).expect_err("resume role is required");
 
         assert_eq!(
             create_error.kind(),
-            clap::error::ErrorKind::InvalidSubcommand
+            clap::error::ErrorKind::MissingRequiredArgument
         );
         assert_eq!(
             resume_error.kind(),
-            clap::error::ErrorKind::InvalidSubcommand
+            clap::error::ErrorKind::MissingRequiredArgument
         );
+
+        assert!(ensure_test_role(Role::Default).is_err());
+        assert!(ensure_test_role(Role::Test).is_ok());
+    }
+
+    #[test]
+    fn create_and_resume_parse_the_test_role() {
+        for command in ["create", "resume"] {
+            let cli = Cli::try_parse_from(["ods", "t1", command, "--role", "test"])
+                .unwrap_or_else(|error| panic!("{command} should parse: {error}"));
+            let Command::T1 {
+                command: parsed_command,
+            } = cli.command
+            else {
+                panic!("expected tier1 command");
+            };
+
+            let role = match parsed_command {
+                Tier1Command::Create { role } | Tier1Command::Resume { role } => role,
+                _ => panic!("expected {command} command"),
+            };
+            assert_eq!(role, Role::Test);
+        }
     }
 
     #[test]
     fn commands_fail_closed_without_required_host_input() {
         assert!(run(Command::Status).is_err());
         assert!(run(Command::T1 {
-            command: Tier1Command::Plan {
+            command: Tier1Command::Create {
                 role: Role::Default
             }
         })

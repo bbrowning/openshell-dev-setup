@@ -1,18 +1,21 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     path::PathBuf,
     process::Command,
+    rc::Rc,
 };
 
 use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest as Sha256Digest, Sha256};
 
 use crate::{
+    execution::{execute_internal_command, ExecutionContext, ExecutionOutcome, PlanExecutor},
     host_state::{HostStateError, HostStateStore},
     manifest::{Digest, Manifest, ManifestError, Role},
-    plan::{self, HostConfig, VmHostConfig},
+    plan::{self, HostConfig, PlanCommand, VmHostConfig},
 };
 
 const MAX_VM_IDENTITY_FILE_BYTES: u64 = 4096;
@@ -464,6 +467,9 @@ pub struct MockOpenShell {
     providers: Vec<GatewayProvider>,
     provider_profiles: BTreeMap<String, ProviderProfileDescription>,
     vm_image_identities: BTreeMap<String, VmImageIdentity>,
+    created_instance_id: String,
+    created_sandbox: Rc<RefCell<Option<GatewaySandbox>>>,
+    execution_log: Rc<RefCell<Vec<PlanCommand>>>,
 }
 
 impl MockOpenShell {
@@ -507,6 +513,9 @@ impl MockOpenShell {
             providers,
             provider_profiles,
             vm_image_identities: BTreeMap::new(),
+            created_instance_id: "test-instance".to_string(),
+            created_sandbox: Rc::new(RefCell::new(None)),
+            execution_log: Rc::new(RefCell::new(Vec::new())),
         })
     }
 
@@ -549,6 +558,15 @@ impl MockOpenShell {
         self.vm_image_identities.insert(sandbox_id.into(), identity);
         self
     }
+
+    pub fn with_created_instance_id(mut self, instance_id: impl Into<String>) -> Self {
+        self.created_instance_id = instance_id.into();
+        self
+    }
+
+    pub fn executed_plan_commands(&self) -> Vec<PlanCommand> {
+        self.execution_log.borrow().clone()
+    }
 }
 
 impl OpenShellAdapter for MockOpenShell {
@@ -561,7 +579,13 @@ impl OpenShellAdapter for MockOpenShell {
     }
 
     fn list_sandboxes(&self) -> Result<Vec<GatewaySandbox>, StatusError> {
-        Ok(self.sandboxes.clone())
+        let mut sandboxes = self.sandboxes.clone();
+        if let Some(created) = self.created_sandbox.borrow().as_ref() {
+            if !sandboxes.iter().any(|sandbox| sandbox.id == created.id) {
+                sandboxes.push(created.clone());
+            }
+        }
+        Ok(sandboxes)
     }
 
     fn list_providers(&self) -> Result<Vec<GatewayProvider>, StatusError> {
@@ -585,6 +609,34 @@ impl OpenShellAdapter for MockOpenShell {
         sandbox_id: &str,
     ) -> Result<Option<VmImageIdentity>, StatusError> {
         Ok(self.vm_image_identities.get(sandbox_id).cloned())
+    }
+}
+
+impl PlanExecutor for MockOpenShell {
+    fn execute(
+        &self,
+        command: &PlanCommand,
+        context: ExecutionContext<'_>,
+    ) -> Result<ExecutionOutcome, crate::execution::ExecutionError> {
+        self.execution_log.borrow_mut().push(command.clone());
+        match command {
+            PlanCommand::RenderProviderProfile { .. }
+            | PlanCommand::RenderGuestEnvironment { .. } => {
+                execute_internal_command(command, context)
+            }
+            PlanCommand::SandboxCreate { name, .. } => {
+                *self.created_sandbox.borrow_mut() = Some(GatewaySandbox {
+                    id: self.created_instance_id.clone(),
+                    name: name.clone(),
+                    phase: "Ready".to_string(),
+                    attached_providers: Vec::new(),
+                });
+                Ok(ExecutionOutcome::SandboxCreated {
+                    instance_id: self.created_instance_id.clone(),
+                })
+            }
+            _ => Ok(ExecutionOutcome::Completed),
+        }
     }
 }
 
@@ -902,6 +954,71 @@ impl OpenShellAdapter for RealOpenShell {
             }),
             _ => None,
         })
+    }
+}
+
+#[derive(Deserialize)]
+struct SandboxCreateOutput {
+    id: String,
+}
+
+impl PlanExecutor for RealOpenShell {
+    fn execute(
+        &self,
+        command: &PlanCommand,
+        context: ExecutionContext<'_>,
+    ) -> Result<ExecutionOutcome, crate::execution::ExecutionError> {
+        match command {
+            PlanCommand::RenderProviderProfile { .. }
+            | PlanCommand::RenderGuestEnvironment { .. } => {
+                execute_internal_command(command, context)
+            }
+            PlanCommand::SandboxCreate { .. } => {
+                let argv =
+                    command
+                        .argv()
+                        .ok_or_else(|| crate::execution::ExecutionError::Validation {
+                            message: "sandbox-create command has no argv".to_string(),
+                        })?;
+                let output = self.run(&argv).map_err(|error| {
+                    crate::execution::ExecutionError::Validation {
+                        message: error.to_string(),
+                    }
+                })?;
+                let parsed: SandboxCreateOutput =
+                    serde_json::from_str(output.trim()).map_err(|error| {
+                        crate::execution::ExecutionError::Validation {
+                            message: format!(
+                                "'{} {}' returned invalid sandbox-create JSON: {error}",
+                                self.executable,
+                                argv.join(" ")
+                            ),
+                        }
+                    })?;
+                if !is_safe_sandbox_id(&parsed.id) {
+                    return Err(crate::execution::ExecutionError::Validation {
+                        message: "sandbox-create returned an unsafe sandbox ID".to_string(),
+                    });
+                }
+
+                Ok(ExecutionOutcome::SandboxCreated {
+                    instance_id: parsed.id,
+                })
+            }
+            command => {
+                let argv =
+                    command
+                        .argv()
+                        .ok_or_else(|| crate::execution::ExecutionError::Validation {
+                            message: format!("external command {command:?} has no argv"),
+                        })?;
+                self.run(&argv)
+                    .map_err(|error| crate::execution::ExecutionError::Validation {
+                        message: error.to_string(),
+                    })?;
+                Ok(ExecutionOutcome::Completed)
+            }
+        }
     }
 }
 
