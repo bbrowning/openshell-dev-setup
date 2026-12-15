@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M4.4 implemented; M4.4 Mac gate pending.**
+> **Status: implementation started — M0.1–M4.5 implemented; M4.4/M4.5 Mac gate pending.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -17,7 +17,7 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `beef413f3eec96612177cf15bbf9085d9a98c3ca7f39c549a3e298eeb6339777`. The M4.4 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `e4aa71e26d4a8203233fb5d7cd21b1fc127953d92c69b89e8122c1aa49991ff7`. The M4.5 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -613,6 +613,70 @@ Acceptance:
 - The gate emits one complete log and cleans temporary files.
 - Review findings are recorded and no blocker or should-fix issue remains.
 
+Implementation record:
+
+- `scripts/mac-gate.sh` accepts explicit `ODS` and `CHECKOUT` inputs, validates the checksummed
+  binary and reviewed profile, requires a clean Git checkout and OpenShell `0.1.11`, and writes one
+  concise terminal result while preserving a complete log.
+- The gate captures status, verification, OpenShell sandbox/provider/policy, and checksummed ODS
+  state snapshots. It proves the managed `ods-tier1-default` is healthy before inducing reversible
+  policy and `/sandbox/.tmux.conf` drift.
+- Verification must report drifted policy and guest-file state. Reconciliation must execute repair
+  commands and restore health, a second reconciliation must execute zero commands, and all
+  before/after snapshots must match.
+- The gate requires the foreign instance `4071fa3f-2a21-4108-8d50-d122eafac2c8` to remain named
+  `tier1` and classified `foreign` exactly once in both status snapshots. It never selects, adopts,
+  mutates, or deletes that instance, and it never makes the default role deletable.
+- Failure after induced drift attempts one explicit reconciliation before temporary cleanup.
+- `docs/mac-delivery.md` records the `scp` and Git-over-SSH pull model and the runtime-only Mac
+  constraint: the Mac never builds `ods` or installs Rust, Cargo, Zig, `yq`, `jq`, or another
+  development dependency.
+- `ods status`, `ods t1 verify`, and `ods t1 reconcile` now put the result and next action first,
+  then retain complete check, guest-file, and tool detail under a separate `Detail` section.
+  Healthy, drifted, incomplete, and unauditable verification states each provide an explicit next
+  action.
+
+Review record:
+
+- **Security — PASS:** exact instance/occupancy checks and fail-closed verification are retained;
+  the foreign sandbox is never targeted; binary and checkout inputs are canonicalized, non-symlink,
+  checksum/digest-bound, and require a clean work tree; no secret-bearing configuration is logged.
+- **UX — PASS:** the Mac operator runs one acceptance command and receives only the final result
+  and log path; command output leads with status and next action; all detailed checks remain
+  available.
+- **Reliability — PASS:** temporary drift is reversible, failure cleanup attempts reconciliation,
+  reconciliation idempotence is asserted with zero commands, and before/after snapshots prove state
+  restoration.
+- **Mac integration — PASS:** only standard macOS tools plus `git`, `ssh`/`scp`, `shasum`, and
+  OpenShell are required; the prebuilt Apple Silicon binary and reviewed profile are transferred
+  deterministically.
+- Findings resolved during review:
+  - Missing-input failures initially bypassed the log; the gate now creates and reports a complete
+    log for that exit path.
+  - Captured command output was initially hidden in temporary snapshot files; every captured
+    command now echoes its output into the complete log.
+  - Symlinked binary and checkout inputs were initially accepted; both explicit inputs are now
+    rejected as symlinks.
+  - The restore flag was initially set only after policy application returned success; it is now
+    set before application so a partial `policy set` failure triggers cleanup reconciliation.
+  - The first policy-swap implementation retained a placeholder instead of emitting both swapped
+    entries; the transform now buffers the first entry and emits the first two entries in reverse
+    order, and a local smoke test proves the resulting order is `/usr`, `/bin`.
+- No blocker or should-fix finding remains open. The real-Mac positive gate is still pending.
+
+Validation record:
+
+- All local validation passed. The Apple Silicon cross-build again emitted the known non-fatal
+  missing-macOS-SDK linker warning on this Linux builder.
+- `cargo fmt --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --all-targets`
+- `git diff --check`
+- `cargo zigbuild --release --target aarch64-apple-darwin`
+- Apple Silicon binary SHA-256:
+  `e4aa71e26d4a8203233fb5d7cd21b1fc127953d92c69b89e8122c1aa49991ff7`
+- Mac M4.5 gate: pending.
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -636,7 +700,7 @@ Acceptance:
 | M4.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for M4.3; do not adopt the existing foreign `tier1` |
 | M4.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.3 positive gate `PASS` | Await explicit authorization for M4.4; do not adopt the existing foreign `tier1` |
 | M4.4 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the Mac positive gate; do not adopt the existing foreign `tier1` |
-| M4.5 | Not started | — | — | Implement the one-command Mac gate and daily-driver UX review; do not ask the Mac operator to install development dependencies |
+| M4.5 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the one-command Mac positive gate; preserve the foreign `tier1` |
 
 ## 5. Session Reset Protocol
 

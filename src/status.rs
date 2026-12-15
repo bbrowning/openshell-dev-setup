@@ -2085,6 +2085,12 @@ impl StatusCheck {
 impl StatusReport {
     pub fn human_readable(&self) -> String {
         let mut output = String::from("ods status\n");
+        output.push_str(if self.ok {
+            "Status: ok\nNext action: No action required.\n"
+        } else {
+            "Status: failed\nNext action: Review the failed detail, then run \"ods t1 verify --role default\"; do not adopt or mutate foreign sandboxes.\n"
+        });
+        output.push_str("\nDetail:\n");
         output.push_str(&format!(
             "OpenShell CLI: {} (expected {}) [{}]\n",
             self.cli_version,
@@ -2158,11 +2164,6 @@ impl StatusReport {
                 check.detail
             ));
         }
-        output.push_str(if self.ok {
-            "Status: ok\n"
-        } else {
-            "Status: failed\n"
-        });
         output
     }
 }

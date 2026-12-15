@@ -124,6 +124,10 @@ fn main() {
     let cli = Cli::parse();
 
     if let Err(message) = run(cli) {
+        if message.starts_with("ods tier1 verify\n") {
+            eprint!("{message}");
+            std::process::exit(1);
+        }
         eprintln!("error: {message}");
         std::process::exit(1);
     }
@@ -325,14 +329,13 @@ fn run_reconcile(selection: &ProfileSelection, role: Role) -> Result<String, Str
     let summary = outcome.summary;
 
     Ok(format!(
-        "Tier1 {} reconcile complete.\nInstance ID: {}\nPhysical name: {}\nCreation plan hash: {}\nReconciliation plan hash: {}\nCommands: {}\n\n{}",
-        role_name(role),
+        "ods tier1 reconcile\nStatus: healthy\nNext action: No action required.\nInstance ID: {}\nPhysical name: {}\nCreation plan hash: {}\nReconciliation plan hash: {}\nCommands: {}\n\nDetail:\n{}",
         summary.instance_id,
         summary.physical_name,
         summary.creation_plan_hash,
         summary.reconciliation_plan_hash,
         summary.command_count,
-        outcome.report.human_readable()
+        outcome.report.detail()
     ))
 }
 

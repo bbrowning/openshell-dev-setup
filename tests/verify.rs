@@ -43,6 +43,18 @@ fn healthy_verification_completes_and_repeats_without_rewriting_state() {
         "{}",
         report.human_readable()
     );
+    assert!(
+        report
+            .human_readable()
+            .starts_with("ods tier1 verify\nStatus: healthy\nNext action: No action required.\n"),
+        "{}",
+        report.human_readable()
+    );
+    assert!(
+        report.human_readable().contains("\nDetail:\nChecks:\n"),
+        "{}",
+        report.human_readable()
+    );
     let state = assert_complete_state(home.path());
     let state_before_repeat = serde_yaml::to_string(&state).expect("state before repeat");
 
@@ -202,6 +214,13 @@ fn image_drift_is_reported_and_does_not_complete_state() {
         report.human_readable()
     );
     assert!(report.human_readable().contains("vm-image-identity"));
+    assert!(
+        report
+            .human_readable()
+            .contains("Next action: Run \"ods t1 reconcile --role test\"; reconciliation fails closed on immutable drift."),
+        "{}",
+        report.human_readable()
+    );
     assert_verifying_state(home.path());
 
     drop(repository);
@@ -397,6 +416,13 @@ fn missing_journal_is_incomplete_and_never_completes_state() {
     assert!(report
         .human_readable()
         .contains("creation journal is absent"));
+    assert!(
+        report.human_readable().contains(
+            "Next action: Run \"ods t1 resume --role test\", then \"ods t1 verify --role test\"; if no transaction exists, run \"ods t1 create --role test\"."
+        ),
+        "{}",
+        report.human_readable()
+    );
     assert_verifying_state(home.path());
 
     drop(repository);
@@ -431,6 +457,13 @@ fn a_foreign_planned_name_is_never_selected_for_verification() {
         report.human_readable()
     );
     assert!(report.human_readable().contains("foreign sandbox"));
+    assert!(
+        report.human_readable().contains(
+            "Next action: Do not reconcile, adopt, or mutate the instance; investigate the exact instance and ODS state."
+        ),
+        "{}",
+        report.human_readable()
+    );
     assert_verifying_state(home.path());
 
     drop(repository);

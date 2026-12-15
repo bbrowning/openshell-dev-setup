@@ -154,6 +154,7 @@ pub struct ToolCheck {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerificationReport {
     pub status: VerificationStatus,
+    pub role: Role,
     pub instance_id: Option<String>,
     pub plan_hash: Option<String>,
     pub checks: Vec<VerificationCheck>,
@@ -164,7 +165,9 @@ pub struct VerificationReport {
 
 impl VerificationReport {
     pub fn human_readable(&self) -> String {
-        let mut output = format!("ods tier1 verify\nStatus: {}\n", self.status);
+        let mut output = String::from("ods tier1 verify\n");
+        output.push_str(&format!("Status: {}\n", self.status));
+        output.push_str(&format!("Next action: {}\n", self.next_action()));
         if let Some(instance_id) = &self.instance_id {
             output.push_str(&format!("Instance ID: {instance_id}\n"));
         }
@@ -174,7 +177,14 @@ impl VerificationReport {
         if let Some(policy_hash) = &self.effective_policy_hash {
             output.push_str(&format!("Effective policy hash: {policy_hash}\n"));
         }
+        output.push_str("\nDetail:\n");
+        output.push_str(&self.detail());
 
+        output
+    }
+
+    pub fn detail(&self) -> String {
+        let mut output = String::new();
         output.push_str("Checks:\n");
         for check in &self.checks {
             output.push_str(&format!(
@@ -217,6 +227,23 @@ impl VerificationReport {
 
         output
     }
+
+    fn next_action(&self) -> String {
+        match self.status {
+            VerificationStatus::Healthy => "No action required.".to_string(),
+            VerificationStatus::Drifted => format!(
+                "Run \"ods t1 reconcile --role {}\"; reconciliation fails closed on immutable drift.",
+                role_name(self.role)
+            ),
+            VerificationStatus::Incomplete => format!(
+                "Run \"ods t1 resume --role {role}\", then \"ods t1 verify --role {role}\"; if no transaction exists, run \"ods t1 create --role {role}\".",
+                role = role_name(self.role)
+            ),
+            VerificationStatus::Unauditable => {
+                "Do not reconcile, adopt, or mutate the instance; investigate the exact instance and ODS state.".to_string()
+            }
+        }
+    }
 }
 
 pub fn run(
@@ -234,7 +261,7 @@ pub fn run(
     let journal = transaction.read_journal()?;
 
     let Some(state) = host_state.as_ref() else {
-        return Ok(incomplete_report(None, None, "host state is absent"));
+        return Ok(incomplete_report(role, None, None, "host state is absent"));
     };
     state.validate()?;
     let Some(role_state) = state
@@ -243,6 +270,7 @@ pub fn run(
         .find(|state_role| state_role.role == role)
     else {
         return Ok(incomplete_report(
+            role,
             None,
             None,
             format!("{} role is absent from host state", role_name(role)),
@@ -541,6 +569,7 @@ pub fn run(
 
     Ok(VerificationReport {
         status,
+        role,
         instance_id: Some(role_state.instance_id.clone()),
         plan_hash: Some(rendered_plan.plan_hash.to_string()),
         checks,
@@ -952,12 +981,14 @@ fn unauditable_check(
 }
 
 fn incomplete_report(
+    role: Role,
     instance_id: Option<String>,
     plan_hash: Option<String>,
     detail: impl Into<String>,
 ) -> VerificationReport {
     VerificationReport {
         status: VerificationStatus::Incomplete,
+        role,
         instance_id,
         plan_hash,
         checks: vec![incomplete_check(
@@ -989,6 +1020,7 @@ fn finish_incomplete_or_unauditable(
 
     VerificationReport {
         status,
+        role: role_state.role,
         instance_id: Some(role_state.instance_id.clone()),
         plan_hash: Some(rendered_plan.plan_hash.to_string()),
         checks,
@@ -1005,6 +1037,7 @@ fn finish_unauditable(
 ) -> VerificationReport {
     VerificationReport {
         status: VerificationStatus::Unauditable,
+        role: role_state.role,
         instance_id: Some(role_state.instance_id.clone()),
         plan_hash: Some(rendered_plan.plan_hash.to_string()),
         checks,

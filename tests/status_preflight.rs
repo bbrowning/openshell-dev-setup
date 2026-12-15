@@ -46,6 +46,13 @@ fn pre_ods_tier1_is_foreign_and_status_is_read_only() {
         SandboxClassification::Foreign
     );
     assert!(!home.path().join(".local/state/ods").exists());
+
+    let output = report.human_readable();
+    assert!(
+        output.starts_with("ods status\nStatus: ok\nNext action: No action required.\n\nDetail:\n"),
+        "{output}"
+    );
+    assert!(output.contains("Host state: absent"), "{output}");
 }
 
 #[test]
