@@ -666,6 +666,8 @@ Review record:
     supplies both explicitly, and the gate continues to require them rather than guessing paths.
   - The manifest check initially compared against a digest without the printed `sha256:` prefix;
     the expected profile digest now includes the prefix exactly as `ods profile validate` reports it.
+  - The foreign status line begins with `-`, so BSD `grep` initially treated the literal pattern as
+    an option; both foreign assertions now use the explicit `--` end-of-options marker.
 - No blocker or should-fix finding remains open. The real-Mac positive gate is still pending.
 
 Validation record:

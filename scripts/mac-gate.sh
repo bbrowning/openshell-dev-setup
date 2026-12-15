@@ -165,7 +165,7 @@ grep -F 'Host state: present' "$WORK/status.before" >/dev/null || fail 'before s
 grep -F 'Status: healthy' "$WORK/verify.before" >/dev/null || fail 'before verification was not healthy'
 
 foreign_line="- tier1 [$FOREIGN_INSTANCE_ID] foreign "
-foreign_count=$(grep -F "$foreign_line" "$WORK/status.before" | wc -l | tr -d ' ')
+foreign_count=$(grep -F -- "$foreign_line" "$WORK/status.before" | wc -l | tr -d ' ')
 printf '%s\n' "[gate] foreign matches before: $foreign_count"
 [ "$foreign_count" -eq 1 ] || fail "the foreign tier1 instance was not found exactly once before the gate"
 
@@ -241,7 +241,7 @@ capture "$WORK/ods-state.after" snapshot_ods_state || fail 'after ODS state snap
 
 grep -F 'Status: healthy' "$WORK/verify.after" >/dev/null || fail 'after verification was not healthy'
 grep -F 'Status: ok' "$WORK/status.after" >/dev/null || fail 'after status was not ok'
-foreign_count=$(grep -F "$foreign_line" "$WORK/status.after" | wc -l | tr -d ' ')
+foreign_count=$(grep -F -- "$foreign_line" "$WORK/status.after" | wc -l | tr -d ' ')
 printf '%s\n' "[gate] foreign matches after: $foreign_count"
 [ "$foreign_count" -eq 1 ] || fail "the foreign tier1 instance was not preserved exactly once after the gate"
 
