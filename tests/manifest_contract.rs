@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ods::manifest::{policy_semantic_hash, Manifest, ManifestError};
+use ods::manifest::{policy_semantic_hash, Manifest, ManifestError, Role};
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -147,6 +147,98 @@ fn policy_semantic_hash_is_stable_across_key_ordering() {
     let second_hash = policy_semantic_hash(&second).expect("second hash");
 
     assert_eq!(first_hash, second_hash);
+}
+
+#[test]
+fn named_policy_variants_resolve_for_roles() {
+    let manifest_text = named_variant_manifest_text();
+    let manifest = Manifest::parse(&manifest_text).expect("named policy variant manifest");
+    manifest
+        .validate(&PathBuf::from(REPOSITORY_ROOT))
+        .expect("named policy variant manifest should validate");
+
+    assert_eq!(manifest.policy_variants.len(), 1);
+    assert_eq!(manifest.policy_variants[0].name, "tier1");
+    assert_eq!(
+        manifest.role_policy(Role::Default).expect("default policy"),
+        manifest.role_policy(Role::Test).expect("test policy")
+    );
+}
+
+#[test]
+fn unknown_policy_variants_are_rejected() {
+    let manifest_text = named_variant_manifest_text()
+        .replace("    policy_variant: tier1", "    policy_variant: missing");
+    let error = parse_invalid_manifest(&manifest_text);
+
+    assert!(
+        error.contains("references unknown policy variant 'missing'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn unsafe_policy_variant_names_are_rejected() {
+    let manifest_text =
+        named_variant_manifest_text().replace("  - name: tier1", "  - name: Tier 1");
+    let error = parse_invalid_manifest(&manifest_text);
+
+    assert!(
+        error.contains("policy variant name must be 1-128 lowercase name characters"),
+        "{error}"
+    );
+}
+
+#[test]
+fn roles_must_select_a_policy_or_variant() {
+    let manifest_text = named_variant_manifest_text()
+        .replace("    policy_variant: tier1", "    policy_variant: null");
+    let error = parse_invalid_manifest(&manifest_text);
+
+    assert!(
+        error.contains("must define either a policy or policy_variant"),
+        "{error}"
+    );
+}
+
+#[test]
+fn duplicate_policy_variant_names_are_rejected() {
+    let repository_root = PathBuf::from(REPOSITORY_ROOT);
+    let tier1_hash = policy_semantic_hash(&repository_root.join("policies/tier1.yaml"))
+        .expect("tier1 policy hash");
+    let manifest_text = named_variant_manifest_text().replace(
+        "roles:\n  - role: default",
+        format!(
+            "  - name: tier1\n    policy:\n      source: repo://policies/tier1.yaml\n      semantic_hash: {tier1_hash}\nroles:\n  - role: default"
+        )
+        .as_str(),
+    );
+    let error = parse_invalid_manifest(&manifest_text);
+
+    assert!(
+        error.contains("duplicate policy variant 'tier1'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn roles_cannot_mix_inline_and_named_policies() {
+    let repository_root = PathBuf::from(REPOSITORY_ROOT);
+    let tier1_hash = policy_semantic_hash(&repository_root.join("policies/tier1.yaml"))
+        .expect("tier1 policy hash");
+    let manifest_text = named_variant_manifest_text().replace(
+        "    policy_variant: tier1",
+        format!(
+            "    policy_variant: tier1\n    policy:\n      source: repo://policies/tier1.yaml\n      semantic_hash: {tier1_hash}"
+        )
+        .as_str(),
+    );
+    let error = parse_invalid_manifest(&manifest_text);
+
+    assert!(
+        error.contains("defines both a policy and policy_variant"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -347,6 +439,22 @@ roles:
             header_name: authorization
 "#
     )
+}
+
+fn named_variant_manifest_text() -> String {
+    let repository_root = PathBuf::from(REPOSITORY_ROOT);
+    let tier1_hash = policy_semantic_hash(&repository_root.join("policies/tier1.yaml"))
+        .expect("tier1 policy hash");
+    let inline_policy = format!(
+        "    policy:\n      source: repo://policies/tier1.yaml\n      semantic_hash: {tier1_hash}"
+    );
+    let variant = format!(
+        "policy_variants:\n  - name: tier1\n    policy:\n      source: repo://policies/tier1.yaml\n      semantic_hash: {tier1_hash}"
+    );
+
+    valid_manifest_text()
+        .replace(&inline_policy, "    policy_variant: tier1")
+        .replace("policy_variants: []", &variant)
 }
 
 fn minimal_manifest_text(base_hash: &str, tier1_hash: &str, guest_hash: &str) -> String {

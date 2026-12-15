@@ -129,9 +129,7 @@ roles:
   - role: default
     physical_name_template: <sandbox-name>
     deletion_policy: never
-    policy:
-      source: repo://policies/tier1.yaml
-      semantic_hash: sha256:<canonical-policy-hash>
+    policy_variant: <unique-variant-name>
     providers:
       - source: repo://providers/github.profile.yaml
         id: github
@@ -153,9 +151,7 @@ roles:
   - role: test
     physical_name_template: <different-sandbox-name>
     deletion_policy: test_role_only
-    policy:
-      source: repo://policies/tier1.yaml
-      semantic_hash: sha256:<canonical-policy-hash>
+    policy_variant: <unique-variant-name>
     providers: []
 ```
 
@@ -164,7 +160,9 @@ The `default` role must use `deletion_policy: never`. The `test` role must use
 physical names. Provider entries validate the raw profile hash and the profile's ID, category,
 endpoints, and credential placements. Guest destinations must be absolute paths rooted at
 `/sandbox`. Policy hashes are semantic hashes of parsed, canonicalized YAML, so key ordering does
-not change the hash.
+not change the hash. Each role selects exactly one policy: either an inline `policy` artifact or a
+`policy_variant` name. Variant names are unique lowercase names, and role resolution fails closed on
+unknown, duplicate, missing, or mixed policy selections.
 
 An internal endpoint is represented in the manifest as a declared placeholder, such as
 `<llm-host>`, plus the name of a host-local configuration key. The actual endpoint lives only in:

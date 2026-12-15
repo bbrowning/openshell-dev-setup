@@ -428,15 +428,8 @@ pub fn run(
         },
     });
 
-    let role_config = manifest
-        .roles
-        .iter()
-        .find(|role_config| role_config.role == Role::Test)
-        .ok_or_else(|| VerificationError::Validation {
-            message: "manifest is missing the test role".to_string(),
-        })?;
-    let expected_base_path = role_config
-        .policy
+    let expected_policy = manifest.role_policy(Role::Test)?;
+    let expected_base_path = expected_policy
         .source
         .as_ref()
         .trim_start_matches("repo://");

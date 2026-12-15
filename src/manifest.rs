@@ -334,7 +334,10 @@ pub struct RoleConfig {
     pub role: Role,
     pub physical_name_template: String,
     pub deletion_policy: DeletionPolicy,
-    pub policy: PolicyArtifact,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<PolicyArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_variant: Option<String>,
     pub providers: Vec<Provider>,
 }
 
@@ -466,6 +469,7 @@ impl Manifest {
 
         let mut variant_names = Vec::new();
         for variant in &self.policy_variants {
+            validate_policy_variant_name(&variant.name)?;
             if variant_names.contains(&variant.name) {
                 return invalid(format!("duplicate policy variant '{}'", variant.name));
             }
@@ -500,6 +504,43 @@ impl Manifest {
             "{}/{}@{}",
             self.image.registry, self.image.repository, self.image.index_digest
         )
+    }
+
+    pub fn role_policy(&self, role: Role) -> Result<&PolicyArtifact, ManifestError> {
+        let role_name = match role {
+            Role::Default => "default",
+            Role::Test => "test",
+        };
+        let role_config = self
+            .roles
+            .iter()
+            .find(|role_config| role_config.role == role)
+            .ok_or_else(|| ManifestError::Validation {
+                message: format!("manifest is missing the '{role_name}' role"),
+            })?;
+
+        if let Some(policy) = &role_config.policy {
+            return Ok(policy);
+        }
+
+        let variant_name =
+            role_config
+                .policy_variant
+                .as_deref()
+                .ok_or_else(|| ManifestError::Validation {
+                    message: format!(
+                        "role '{role_name}' must define either a policy or policy_variant"
+                    ),
+                })?;
+        let variant = self
+            .policy_variants
+            .iter()
+            .find(|variant| variant.name == variant_name)
+            .ok_or_else(|| ManifestError::Validation {
+                message: format!("unknown policy variant '{variant_name}'"),
+            })?;
+
+        Ok(&variant.policy)
     }
 
     fn validate_strings(&self) -> Result<(), ManifestError> {
@@ -680,7 +721,35 @@ impl Manifest {
                 ));
             }
 
-            self.validate_policy_artifact(&role.policy, repository_root)?;
+            match (&role.policy, &role.policy_variant) {
+                (Some(_), Some(_)) => {
+                    return invalid(format!(
+                        "role '{}' defines both a policy and policy_variant",
+                        role.role_name()
+                    ));
+                }
+                (Some(policy), None) => self.validate_policy_artifact(policy, repository_root)?,
+                (None, Some(variant_name)) => {
+                    if !self
+                        .policy_variants
+                        .iter()
+                        .any(|variant| variant.name == *variant_name)
+                    {
+                        return invalid(format!(
+                            "role '{}' references unknown policy variant '{variant_name}'",
+                            role.role_name()
+                        ));
+                    }
+                }
+                (None, None) => {
+                    return invalid(format!(
+                        "role '{}' must define either a policy or policy_variant",
+                        role.role_name()
+                    ));
+                }
+            }
+
+            self.role_policy(role.role)?;
 
             let mut provider_ids = Vec::new();
             let mut provider_names = Vec::new();
@@ -852,6 +921,19 @@ struct ProviderEndpointFile {
 pub fn policy_semantic_hash(path: &Path) -> Result<Digest, ManifestError> {
     let text = fs::read_to_string(path)?;
     policy_semantic_hash_text(&text)
+}
+
+fn validate_policy_variant_name(name: &str) -> Result<(), ManifestError> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+    {
+        return invalid("policy variant name must be 1-128 lowercase name characters");
+    }
+
+    Ok(())
 }
 
 pub fn policy_semantic_hash_text(text: &str) -> Result<Digest, ManifestError> {

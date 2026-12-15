@@ -156,6 +156,7 @@ pub struct Plan {
     pub role: Role,
     pub manifest_digest: Digest,
     pub image_reference: String,
+    pub policy_variant: Option<String>,
     pub policy: PolicyArtifact,
     pub resources: Resources,
     pub commands: Vec<PlanCommand>,
@@ -414,6 +415,8 @@ pub fn render(
             message: format!("role '{role:?}' is not defined by the manifest"),
         })?;
     let sandbox_name = role_config.physical_name_template.clone();
+    let policy_variant = role_config.policy_variant.clone();
+    let policy = manifest.role_policy(role)?;
     let mut commands = Vec::new();
 
     for provider in &role_config.providers {
@@ -464,13 +467,12 @@ pub fn render(
 
     commands.push(PlanCommand::SandboxCreate {
         name: sandbox_name.clone(),
-        policy: role_config
-            .policy
+        policy: policy
             .source
             .as_ref()
             .trim_start_matches("repo://")
             .to_string(),
-        policy_hash: role_config.policy.semantic_hash.clone(),
+        policy_hash: policy.semantic_hash.clone(),
         image_reference: manifest.image_reference(),
     });
 
@@ -536,7 +538,8 @@ pub fn render(
         &manifest_digest,
         role,
         manifest.image_reference(),
-        &role_config.policy,
+        policy_variant.as_deref(),
+        policy,
         &manifest.resources,
         &commands,
     )?;
@@ -546,7 +549,8 @@ pub fn render(
         role,
         manifest_digest,
         image_reference: manifest.image_reference(),
-        policy: role_config.policy.clone(),
+        policy_variant,
+        policy: policy.clone(),
         resources: manifest.resources.clone(),
         commands,
         plan_hash,
@@ -641,6 +645,9 @@ impl Plan {
         output.push_str("ods tier1 plan\n");
         output.push_str(&format!("Role: {}\n", self.role_name()));
         output.push_str(&format!("Image: {}\n", self.image_reference));
+        if let Some(policy_variant) = &self.policy_variant {
+            output.push_str(&format!("Policy variant: {policy_variant}\n"));
+        }
         output.push_str(&format!(
             "Resources: {} vCPU, {} MiB memory, {} MiB overlay disk\n",
             self.resources.vcpus, self.resources.memory_mib, self.resources.overlay_disk_mib
@@ -746,6 +753,7 @@ struct PlanHashInput<'a> {
     role: Role,
     manifest_digest: &'a Digest,
     image_reference: &'a str,
+    policy_variant: Option<&'a str>,
     policy: &'a PolicyArtifact,
     resources: &'a Resources,
     commands: &'a [PlanCommand],
@@ -755,6 +763,7 @@ fn canonical_plan_hash(
     manifest_digest: &Digest,
     role: Role,
     image_reference: String,
+    policy_variant: Option<&str>,
     policy: &PolicyArtifact,
     resources: &Resources,
     commands: &[PlanCommand],
@@ -764,6 +773,7 @@ fn canonical_plan_hash(
         role,
         manifest_digest,
         image_reference: &image_reference,
+        policy_variant,
         policy,
         resources,
         commands,

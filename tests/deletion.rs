@@ -644,16 +644,8 @@ fn assert_lifecycle_files_present(home: &Path) {
 }
 
 fn base_policy_text(repository_root: &Path, manifest: &Manifest) -> String {
-    let role_config = manifest
-        .roles
-        .iter()
-        .find(|role_config| role_config.role == Role::Test)
-        .expect("test role");
-    let path = role_config
-        .policy
-        .source
-        .as_ref()
-        .trim_start_matches("repo://");
+    let policy = manifest.role_policy(Role::Test).expect("test role policy");
+    let path = policy.source.as_ref().trim_start_matches("repo://");
     fs::read_to_string(repository_root.join(path)).expect("base policy")
 }
 

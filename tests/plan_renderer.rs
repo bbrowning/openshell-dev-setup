@@ -56,6 +56,20 @@ fn plan_is_deterministic_and_role_specific() {
 }
 
 #[test]
+fn named_policy_variant_is_previewed() {
+    let repository_root = PathBuf::from(REPOSITORY_ROOT);
+    let manifest = Manifest::load(&repository_root).expect("repository manifest");
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let rendered_plan =
+        plan::render(&repository_root, &manifest, Role::Test, &host_config).expect("rendered plan");
+
+    assert_eq!(rendered_plan.policy_variant.as_deref(), Some("tier1"));
+    assert!(rendered_plan
+        .human_readable()
+        .contains("Policy variant: tier1"));
+}
+
+#[test]
 fn plans_compare_typed_commands_and_exact_argv() {
     let repository_root = PathBuf::from(REPOSITORY_ROOT);
     let manifest = Manifest::load(&repository_root).expect("repository manifest");

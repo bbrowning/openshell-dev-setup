@@ -42,14 +42,16 @@ guest_files:
 host_substitutions:
   - placeholder: <llm-host>
     host_config_key: llm_host
-policy_variants: []
+policy_variants:
+  - name: tier1
+    policy:
+      source: repo://policies/tier1.yaml
+      semantic_hash: sha256:b62d3eee12b2c5c4931788002f47eb99b8c61d43d056c3561434e4c5b84c8d9f
 roles:
   - role: default
     physical_name_template: tier1
     deletion_policy: never
-    policy:
-      source: repo://policies/tier1.yaml
-      semantic_hash: sha256:b62d3eee12b2c5c4931788002f47eb99b8c61d43d056c3561434e4c5b84c8d9f
+    policy_variant: tier1
     providers:
       - source: repo://providers/github.profile.yaml
         id: github
@@ -112,9 +114,7 @@ roles:
   - role: test
     physical_name_template: ods-tier1-test
     deletion_policy: test_role_only
-    policy:
-      source: repo://policies/tier1.yaml
-      semantic_hash: sha256:b62d3eee12b2c5c4931788002f47eb99b8c61d43d056c3561434e4c5b84c8d9f
+    policy_variant: tier1
     providers:
       - source: repo://providers/github.profile.yaml
         id: github
