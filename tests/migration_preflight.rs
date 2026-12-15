@@ -228,6 +228,12 @@ fn preflight_accepts_hard_linked_files_and_symlinks() {
     source
         .checksums
         .push(checksum("/sandbox/project/hard-linked-b", "hard linked"));
+    source
+        .metadata
+        .push(file_on_device("/sandbox/.bash_history", 7, 0o600, 1, 64769));
+    source
+        .checksums
+        .push(checksum("/sandbox/.bash_history", "history"));
     source.metadata.push(symlink(
         "/sandbox/.codex/packages/standalone/current",
         "1.2.3",
@@ -290,6 +296,10 @@ fn preflight_accepts_hard_linked_files_and_symlinks() {
         by_path["/sandbox/project/escaping-link"].link_target,
         Some("../../outside/tool".to_string())
     );
+    assert_eq!(
+        by_path["/sandbox/.bash_history"].classification,
+        migration::ContentClassification::GeneratedState
+    );
     assert_eq!(plan.commands, Vec::<PlanCommand>::new());
     assert!(plan
         .human_readable()
@@ -339,7 +349,7 @@ fn unsafe_inventory_entries_fail_closed() {
             "guest inventory path is not normalized: /sandbox/../escape",
         ),
         (
-            "nested mount",
+            "nested directory mount",
             GuestInventory {
                 metadata: vec![
                     directory("/sandbox"),
@@ -347,7 +357,7 @@ fn unsafe_inventory_entries_fail_closed() {
                 ],
                 checksums: Vec::new(),
             },
-            "guest inventory rejects a nested mount point: /sandbox/mount",
+            "guest inventory rejects a nested directory mount point: /sandbox/mount",
         ),
         (
             "unreadable file",
@@ -534,13 +544,23 @@ fn directory_on_device(path: &str, device_id: u64) -> GuestInventoryMetadata {
 }
 
 fn file(path: &str, size: u64, mode: u32, hard_link_count: u32) -> GuestInventoryMetadata {
+    file_on_device(path, size, mode, hard_link_count, 64768)
+}
+
+fn file_on_device(
+    path: &str,
+    size: u64,
+    mode: u32,
+    hard_link_count: u32,
+    device_id: u64,
+) -> GuestInventoryMetadata {
     GuestInventoryMetadata {
         path: path.to_string(),
         file_type: 'f',
         size,
         mode,
         hard_link_count,
-        device_id: 64768,
+        device_id,
         link_target: String::new(),
     }
 }

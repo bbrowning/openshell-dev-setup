@@ -489,9 +489,9 @@ fn validate_metadata(
         return invalid("guest inventory root is not a directory");
     }
     for entry in by_path.values() {
-        if entry.device_id != root.device_id {
+        if entry.file_type == 'd' && entry.device_id != root.device_id {
             return invalid(format!(
-                "guest inventory rejects a nested mount point: {}",
+                "guest inventory rejects a nested directory mount point: {}",
                 entry.path
             ));
         }

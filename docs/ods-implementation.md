@@ -17,7 +17,7 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `0373ae28f50e9d2f1c0c8c10bc50628eee831515b8befb008144b3a990804951`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -45,6 +45,9 @@
 - The fifth and sixth Mac M5.2 attempts found normal package-manager symlinks. The inventory now
   records each symlink target exactly, accepts internal, external, and escaping targets, and
   rejects empty or unsafe targets without following any link.
+- The seventh Mac M5.2 attempt found a bind-mounted regular `.bash_history` file. Only differing
+  directory device IDs are nested mounts; bind-mounted regular files and symlinks remain fully
+  inventoryable.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -764,8 +767,9 @@ Implementation record:
   resolves that name from the exact ID, requires it to be unique, executes, and rechecks the exact
   ID, name, and phase. Both commands use `--no-tty --no-login-shell`. Metadata is parsed from
   NUL-delimited records; checksum paths are compared with the exact requested set.
-- The inventory records each entry's device ID and rejects a nested mount point rather than silently
-  omitting its contents because `find -xdev` does not cross filesystem boundaries.
+- The inventory records each entry's device ID and rejects a nested directory mount point rather
+  than silently omitting its subtree because `find -xdev` does not cross filesystem boundaries. A
+  differing regular-file device ID is a bind-mounted file with no subtree and remains inventoryable.
 - The parser accepts up to 250,000 records and 64 MiB per pass. A record whose field count is not a
   multiple of seven is malformed; an otherwise valid inventory above 250,000 records reports an
   explicit capacity failure.
@@ -867,6 +871,8 @@ Implementation record:
 - The same migration-preflight test accepts package-style internal, external, and escaping symlinks,
   records their exact targets, emits no checksum requests for them, and emits no mutation commands.
   A separate case rejects an empty symlink target.
+- The migration-preflight test also accepts a bind-mounted `.bash_history` regular file on another
+  device and checksums it, while a separate case still rejects a nested directory mount point.
 - `tests/mac_migration_preflight_gate.rs` exercises a mock Mac host, proves the exact preflight
   argv, proves all snapshot comparisons, rejects any `ods` reconcile/verify/create/delete call, and
   fails closed if the preflight reports a command.
@@ -895,7 +901,7 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e`
+  `0373ae28f50e9d2f1c0c8c10bc50628eee831515b8befb008144b3a990804951`
 - Mac M5.2 first attempt: `FAIL` (2026-12-15) because OpenShell `0.1.11` reported
   `sandbox not found` when passed the exact gateway ID as the `sandbox exec -n` selector.
 - Mac M5.2 second attempt: `FAIL` (2026-12-15) with `guest inventory metadata has an invalid record
@@ -911,6 +917,9 @@ Validation record:
 - Mac M5.2 sixth attempt: `FAIL` (2026-12-15) because the foreign sandbox contained a mise shim
   whose target resolved outside `/sandbox`; the corrected binary records external and escaping
   targets verbatim without following them.
+- Mac M5.2 seventh attempt: `FAIL` (2026-12-15) because the foreign sandbox contained a
+  bind-mounted regular `.bash_history` file on another device; the corrected binary inventorys
+  mounted files and still rejects nested directory mounts.
 - Re-run the Mac M5.2 gate with the latest corrected binary; the result is pending.
 
 ## 4. Progress Ledger
