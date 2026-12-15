@@ -57,13 +57,13 @@ CHECKOUT=~/src/openshell-dev-setup
 ODS=/tmp/ods
 
 # Fetch the prebuilt binary from the builder worktree.
-scp <builder-host>:/sandbox/.codex/worktrees/9857/openshell-dev-setup/target/aarch64-apple-darwin/release/ods "$ODS"
+scp -p <builder-host>:/sandbox/.codex/worktrees/9857/openshell-dev-setup/target/aarch64-apple-darwin/release/ods "$ODS"
 
 # Fetch or update the profile/source checkout from the builder's local Git filesystem.
 git -C "$CHECKOUT" pull --ff-only <builder-git-url> m2.3-tier1-verification
 
-# Run the single acceptance command.
-ODS="$ODS" CHECKOUT="$CHECKOUT" "$CHECKOUT/scripts/mac-gate.sh"
+# Run the current single acceptance command.
+ODS="$ODS" CHECKOUT="$CHECKOUT" "$CHECKOUT/scripts/mac-migration-preflight-gate.sh"
 ```
 
 The exact host and Git URL are operator-specific; the important invariant is that the Mac never

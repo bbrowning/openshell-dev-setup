@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation complete through M5.1 — foreign-to-managed migration preflight.**
+> **Status: implementation complete through M5.2 — Mac migration-preflight acceptance gate.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,15 +8,15 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: await explicit authorization before any migration execution milestone. M5.1 is a
-  read-only planner only. The existing foreign `tier1` and managed `ods-tier1-default` remain
-  protected; never adopt, mutate, or delete either one outside reviewed lifecycle operations.
+- Next action: run the M5.2 Mac acceptance gate. M5.1 and M5.2 are read-only only. The existing
+  foreign `tier1` and managed `ods-tier1-default` remain protected; never adopt, mutate, or delete
+  either one outside reviewed lifecycle operations.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `98758be22e134b996df34a43551b774d9cd7ea8a6a13b124b2a7f3f7f7d0bdd6`. The M5.1 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `98758be22e134b996df34a43551b774d9cd7ea8a6a13b124b2a7f3f7f7d0bdd6`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -27,6 +27,8 @@
   exact managed default from ODS state, performs two complete source and target inventory passes,
   excludes credentials and Tier1-managed paths before checksumming, classifies eligible content,
   reports destination collisions, and emits a zero-command canonical dry-run plan.
+- M5.2 adds `scripts/mac-migration-preflight-gate.sh`, the strict one-command Mac read-only
+  acceptance gate. It does not run the older drift-inducing M4.5 `scripts/mac-gate.sh`.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -778,6 +780,74 @@ Review record:
 
 Validation record:
 
+- All local validation passed. The Apple Silicon cross-build emitted the known non-fatal
+  missing-macOS-SDK linker warning on this Linux builder.
+- `cargo fmt --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --all-targets`
+- `git diff --check`
+- `cargo zigbuild --release --target aarch64-apple-darwin`
+- Apple Silicon binary SHA-256:
+  `98758be22e134b996df34a43551b774d9cd7ea8a6a13b124b2a7f3f7f7d0bdd6`
+
+### M5.2 — Read-only Mac migration-preflight acceptance gate
+
+Deliver:
+
+- One explicit-input Mac command: `ODS=<binary-path> CHECKOUT=<profile-path>
+  scripts/mac-migration-preflight-gate.sh`.
+- Verification of the reviewed Apple Silicon binary checksum and profile manifest digest.
+- An exact OpenShell `0.1.11` requirement.
+- Gateway, sandbox, provider, base-policy, effective-policy, and ODS-state snapshots before and
+  after the preflight.
+- Exactly one migration command:
+  `ods t1 migration-preflight --instance 4071fa3f-2a21-4108-8d50-d122eafac2c8`.
+- Proof that the preflight emits dry-run mode and zero commands.
+- Proof that the exact foreign source and managed `ods-tier1-default` remain unchanged.
+- One concise `PASS` or `FAIL` result and a preserved complete log.
+
+Acceptance:
+
+- The gate never copies, uploads, backs up, restores, adopts, mutates, or deletes either sandbox.
+- It never induces drift and never runs the M4.5 `scripts/mac-gate.sh`.
+- The foreign source is never selected by its physical name.
+- The managed default remains non-deletable.
+- Tier2 remains unstarted.
+- Required validation is the standard local suite plus the Apple Silicon cross-build.
+
+Implementation record:
+
+- `scripts/mac-migration-preflight-gate.sh` requires explicit `ODS` and `CHECKOUT` inputs,
+  canonicalizes them, rejects symlinks, requires an already-executable binary, rejects a dirty Git
+  checkout, and verifies the reviewed SHA-256 and manifest digest.
+- It requires `openshell 0.1.11`, captures complete read-only snapshots, invokes the preflight once
+  with the exact foreign instance ID, and captures the same snapshots afterward.
+- The preflight output must identify the exact source ID and managed target name, declare dry-run
+  mode, report `Commands: 0`, and provide a plan hash.
+- Stable sandbox/provider fields and semantic policy hashes are compared; gateway and ODS-state
+  snapshots are compared exactly. The exact foreign instance and managed default must each remain
+  present exactly once before and after.
+- The gate requires only standard macOS tools, `git`, `shasum`, and OpenShell. It makes no changes
+  to the delivered binary or checkout.
+- `tests/mac_migration_preflight_gate.rs` exercises a mock Mac host, proves the exact preflight
+  argv, proves all snapshot comparisons, rejects any `ods` reconcile/verify/create/delete call, and
+  fails closed if the preflight reports a command.
+
+Review record:
+
+- **Security — PASS:** explicit, non-symlink inputs; reviewed binary/profile digests; exact-ID
+  selection; read-only snapshot commands; and no foreign-name selector, adoption, mutation,
+  deletion, or Tier2 path.
+- **UX — PASS:** one acceptance command, one concise final result, one preserved log path, and
+  clear executable-bit and digest failure messages.
+- **Reliability — PASS:** fail-closed profile/version/snapshot/zero-command checks; exact foreign
+  and managed presence assertions; and a mock-host negative test for non-zero command output.
+- **Mac integration — PASS:** the gate requires no Rust, Cargo, Zig, `yq`, `jq`, or other
+  development dependency and uses the prebuilt reviewed Apple Silicon binary.
+- No blocker or should-fix finding remains open.
+
+Validation record:
+
 - `cargo fmt --check`
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test --all-targets`
@@ -811,6 +881,7 @@ Validation record:
 | M4.4 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Preserve the existing foreign `tier1` |
 | M4.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Choose the next coherent vertical slice; preserve the existing foreign `tier1` |
 | M5.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the existing foreign `tier1`; do not start Tier2 |
+| M5.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the Mac M5.2 read-only acceptance gate; preserve the existing foreign `tier1`; do not start Tier2 |
 
 ## 5. Session Reset Protocol
 

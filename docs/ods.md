@@ -493,6 +493,25 @@ upload, backup, restore, adopt, mutate, or delete either sandbox and does not st
 migration milestone must treat every reported collision as blocking and must never make `default`
 deletable.
 
+### M5.2 Mac migration-preflight acceptance gate
+
+The current Mac acceptance command is:
+
+```sh
+ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
+  "$CHECKOUT/scripts/mac-migration-preflight-gate.sh"
+```
+
+`ODS` and `CHECKOUT` are explicit inputs. The gate verifies the reviewed Apple Silicon binary
+checksum and profile manifest digest, requires OpenShell `0.1.11`, rejects a dirty checkout, and
+captures gateway, sandbox, provider, base-policy, effective-policy, and ODS-state snapshots. It
+then runs only `ods t1 migration-preflight --instance
+4071fa3f-2a21-4108-8d50-d122eafac2c8`, requires a dry-run plan with zero commands, captures the
+snapshots again, and proves the exact foreign instance and `ods-tier1-default` remain unchanged.
+The gate never selects the foreign sandbox by name, copies, uploads, backs up, restores, adopts,
+mutates, deletes either sandbox, makes the default deletable, or starts Tier2. It emits one
+concise `PASS` or `FAIL` result and preserves the complete log.
+
 ### `ods t1 verify`
 
 Compare live tier1 state against the reviewed manifest.

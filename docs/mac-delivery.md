@@ -21,35 +21,33 @@ From an existing Mac checkout, replace `<builder-host>` with the SSH host name:
 ODS=/tmp/ods
 CHECKOUT="$HOME/src/openshell-dev-setup"
 
-scp <builder-host>:/sandbox/.codex/worktrees/9857/openshell-dev-setup/target/aarch64-apple-darwin/release/ods "$ODS"
+scp -p <builder-host>:/sandbox/.codex/worktrees/9857/openshell-dev-setup/target/aarch64-apple-darwin/release/ods "$ODS"
 git -C "$CHECKOUT" pull --ff-only <builder-host>:/sandbox/.codex/worktrees/9857/openshell-dev-setup m2.3-tier1-verification
 ```
 
 The Git source is the same local worktree filesystem over SSH. The checkout must remain clean;
-the gate rejects local modifications. `scp` may deliver the binary without the executable bit, so
-the gate verifies the checksum first and then makes the already-validated file executable.
+the gate rejects local modifications. Use `scp -p` so the reviewed binary arrives executable; the
+read-only M5.2 gate never changes the delivered binary.
 
 ## One-Command Acceptance
 
 ```zsh
-ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" ./scripts/mac-gate.sh
+ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" ./scripts/mac-migration-preflight-gate.sh
 ```
 
 The command emits one concise `PASS` or `FAIL` line and the path to its complete log. `ODS` and
-`CHECKOUT` must be supplied inline or exported. On failure after inducing drift, the gate attempts
-one explicit reconciliation to restore the managed default before removing its temporary work
-directory.
+`CHECKOUT` must be supplied inline or exported.
 
 The gate validates the binary checksum, profile manifest digest, clean Git checkout, and exact
-OpenShell version. It snapshots status, verification, sandbox, provider, policy, and ODS state;
-proves the managed default is healthy; swaps the first two read-only policy entries in a temporary
-policy; appends a harmless comment to `/sandbox/.tmux.conf`; proves verification fails closed;
-reconciles; proves a second reconciliation executes zero commands; and compares the before/after
-snapshots. Sandbox and provider comparisons use stable identity, name, phase, and semantic-policy
-fields; OpenShell's intentionally changing resource and policy version counters remain in the
-complete log but do not make a restored state fail. It never selects, adopts, mutates, or deletes
-the foreign `tier1` instance
-`4071fa3f-2a21-4108-8d50-d122eafac2c8`.
+OpenShell version. It captures gateway, sandbox, provider, base-policy, effective-policy, and ODS
+state snapshots; runs only the exact-ID migration preflight; requires `Mode: dry run; no mutation
+commands` and `Commands: 0`; captures the same snapshots again; and proves they are unchanged.
+It proves the exact foreign instance and `ods-tier1-default` each remain present exactly once.
+The foreign instance is never selected by name, adopted, mutated, or deleted, and the managed
+default is never made deletable.
+
+Do not run `scripts/mac-gate.sh` for M5.2. That older M4.5 gate intentionally induces and
+reconciles drift; M5.2 must remain strictly read-only.
 
 ## Mac Runtime Constraints
 
