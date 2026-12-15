@@ -458,6 +458,41 @@ It must:
 Reconciliation is unavailable for foreign, ambiguous, incomplete, or unauditable state. It never
 repairs immutable image, provider identity, effective-policy provider layers, or tool drift.
 
+### `ods t1 migration-preflight`
+
+Render a read-only foreign-to-managed Tier1 migration preflight:
+
+```sh
+ods t1 migration-preflight --instance <exact-foreign-instance-id>
+```
+
+The source must be selected by its exact gateway instance ID. ODS resolves the target only from the
+complete managed `default` role in ODS state, cross-checks exact gateway occupancy and the reviewed
+manifest/creation plan, and requires both sandboxes to be `Ready`. A physical source name is never
+accepted as a selector, and the foreign source is never inspected through VM-driver state.
+
+For each sandbox, the preflight uses fixed read-only guest commands scoped by the exact instance ID:
+
+1. `/usr/bin/find /sandbox -xdev -printf ...` records NUL-delimited path, type, size, mode, and
+   hard-link count.
+2. `/usr/bin/sha256sum --zero` records SHA-256 values only for files that remain eligible after
+   exclusions.
+
+The preflight performs two complete inventory passes for both source and target and fails closed if
+metadata, paths, or checksums differ. It rejects symlinks, hard-linked files, special files,
+unreadable eligible files, duplicate or unnormalized paths, nested mount points, non-UTF-8 output,
+and paths outside the normalized `/sandbox` tree. Credential-shaped paths and paths managed by the
+Tier1 plan are excluded before checksumming. Eligible files are classified as user content,
+dotfiles, tool caches, or
+generated state, and the plan records each path, file type, size, canonical octal mode, SHA-256,
+classification, and exclusion reason where applicable.
+
+The result is a canonical typed dry-run plan with a plan hash and zero commands. It reports path
+collisions against the managed-default destination but does not resolve them. M5.1 does not copy,
+upload, backup, restore, adopt, mutate, or delete either sandbox and does not start Tier2. A future
+migration milestone must treat every reported collision as blocking and must never make `default`
+deletable.
+
 ### `ods t1 verify`
 
 Compare live tier1 state against the reviewed manifest.
@@ -597,7 +632,8 @@ The tier1 rule is narrower still: ordinary tier1 deletion is never implemented. 
 
 ## 10. Backup and Migration
 
-Backup and migration are future phases, not v1.
+Backup and migration execution are future phases, not v1. M5.1 supplies only the read-only
+foreign-to-managed migration preflight described in the command surface.
 
 When implemented:
 
@@ -687,6 +723,7 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 
 ### Phase 5 — Backup and migration
 
+- Add exact-instance, read-only migration preflight.
 - Add quiesced backup.
 - Add checksummed migration.
 
@@ -708,6 +745,9 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 - Drift tests must distinguish immutable, policy, provider, guest-file, and userland drift.
 - Adoption tests must prove the operation writes metadata only and refuses role collisions.
 - Cleanup tests must prove default, adopted, foreign, missing, ambiguous, and mismatched-ID sandboxes cannot be selected.
+- Migration-preflight tests must prove exact foreign-instance selection, exact managed-default
+  resolution, two-pass checksum stability, unsafe-file rejection, credential and managed-path
+  exclusion, classification, destination collisions, and zero executed commands.
 - Adapter tests must cover body limits, malformed framing, loopback enforcement, and stale-process detection.
 - End-to-end acceptance must start with `status` and `plan`, which cause no mutation.
 

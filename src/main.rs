@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use ods::{
     lifecycle,
     manifest::{Manifest, Role as ManifestRole},
-    plan, profile, status, verify,
+    migration, plan, profile, status, verify,
 };
 use std::path::PathBuf;
 
@@ -112,6 +112,12 @@ enum Tier1Command {
         #[arg(long)]
         instance: String,
     },
+    /// Render a read-only foreign-to-managed default migration preflight
+    MigrationPreflight {
+        /// Exact foreign gateway sandbox instance ID
+        #[arg(long)]
+        instance: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -168,6 +174,9 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Tier1Command::Delete { role, instance } => {
                 run_delete(&selection, role, &instance).map(|output| print!("{output}"))
+            }
+            Tier1Command::MigrationPreflight { instance } => {
+                run_migration_preflight(&selection, &instance).map(|output| print!("{output}"))
             }
         },
     }
@@ -375,6 +384,29 @@ fn run_delete(
     ))
 }
 
+fn run_migration_preflight(
+    selection: &ProfileSelection,
+    instance_id: &str,
+) -> Result<String, String> {
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let preflight = migration::preflight(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        instance_id,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(preflight.human_readable())
+}
+
 fn ensure_test_role(role: Role) -> Result<(), String> {
     if role == Role::Test {
         Ok(())
@@ -518,6 +550,26 @@ mod tests {
         };
 
         assert_eq!(role, Role::Test);
+    }
+
+    #[test]
+    fn migration_preflight_accepts_exact_instance_id() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "migration-preflight",
+            "--instance",
+            "4071fa3f-2a21-4108-8d50-d122eafac2c8",
+        ])
+        .expect("migration preflight command should parse");
+        let Command::T1 {
+            command: Tier1Command::MigrationPreflight { instance },
+        } = cli.command
+        else {
+            panic!("expected migration preflight command");
+        };
+
+        assert_eq!(instance, "4071fa3f-2a21-4108-8d50-d122eafac2c8");
     }
 
     #[test]

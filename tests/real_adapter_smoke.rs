@@ -7,9 +7,13 @@ use std::{
 
 use ods::{
     execution::{ExecutionContext, ExecutionOutcome, PlanExecutor},
+    manifest::GuestPath,
     manifest::{Manifest, Role},
     plan::{self, HostConfig, PlanCommand},
-    status::{self, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus, RealOpenShell},
+    status::{
+        self, GuestChecksum, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus,
+        RealOpenShell,
+    },
 };
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -172,6 +176,65 @@ esac
         effective_policy,
         "network_policies:\n  provider: {}\nversion: 1\n".to_string()
     );
+}
+
+#[test]
+fn real_adapter_inventories_only_the_exact_instance_id() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let command_path = directory.path().join("commands");
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" >> {}
+case "$*" in
+  *"find"*)
+    printf '%s\0%s\0%s\0%s\0%s\0%s\0' d 4096 755 2 64768 /sandbox
+    ;;
+  *"sha256sum"*)
+    printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/user.txt
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+            command_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let metadata = adapter
+        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .expect("inventory metadata");
+    let path = GuestPath::try_from("/sandbox/user.txt".to_string()).expect("guest path");
+    let checksums = adapter
+        .read_guest_file_checksums("4071fa3f-2a21-4108-8d50-d122eafac2c8", &[path])
+        .expect("guest checksums");
+
+    assert_eq!(metadata.len(), 1);
+    assert_eq!(metadata[0].path, "/sandbox");
+    assert_eq!(
+        checksums,
+        vec![GuestChecksum {
+            path: "/sandbox/user.txt".to_string(),
+            sha256: ods::manifest::Digest::try_from(
+                "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                    .to_string(),
+            )
+            .expect("digest"),
+        }]
+    );
+    let commands = fs::read_to_string(command_path).expect("recorded commands");
+    let command_lines = commands.lines().collect::<Vec<_>>();
+    for index in [3, 13] {
+        assert_eq!(command_lines[index], "4071fa3f-2a21-4108-8d50-d122eafac2c8");
+        assert_ne!(command_lines[index], "tier1");
+    }
 }
 
 #[test]

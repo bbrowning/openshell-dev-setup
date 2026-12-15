@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -19,6 +20,8 @@ use crate::{
 };
 
 const MAX_VM_IDENTITY_FILE_BYTES: u64 = 4096;
+const MAX_INVENTORY_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_INVENTORY_ENTRIES: usize = 100_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StatusError {
@@ -61,6 +64,28 @@ pub struct GatewayProvider {
     pub provider_type: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestInventoryMetadata {
+    pub path: String,
+    pub file_type: char,
+    pub size: u64,
+    pub mode: u32,
+    pub hard_link_count: u32,
+    pub device_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestChecksum {
+    pub path: String,
+    pub sha256: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestInventory {
+    pub metadata: Vec<GuestInventoryMetadata>,
+    pub checksums: Vec<GuestChecksum>,
+}
+
 pub trait OpenShellAdapter {
     fn cli_version(&self) -> Result<String, StatusError>;
     fn gateway_reachable(&self) -> Result<bool, StatusError>;
@@ -86,6 +111,15 @@ pub trait OpenShellAdapter {
         sandbox_name: &str,
         path: &GuestPath,
     ) -> Result<String, StatusError>;
+    fn read_guest_inventory_metadata(
+        &self,
+        instance_id: &str,
+    ) -> Result<Vec<GuestInventoryMetadata>, StatusError>;
+    fn read_guest_file_checksums(
+        &self,
+        instance_id: &str,
+        paths: &[GuestPath],
+    ) -> Result<Vec<GuestChecksum>, StatusError>;
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError>;
 }
 
@@ -486,6 +520,8 @@ pub struct MockOpenShell {
     base_policy: Rc<RefCell<Option<String>>>,
     effective_policy: Rc<RefCell<Option<String>>>,
     guest_files: Rc<RefCell<BTreeMap<String, MockGuestFile>>>,
+    guest_inventory_passes: Rc<RefCell<BTreeMap<String, VecDeque<GuestInventory>>>>,
+    current_guest_inventory: Rc<RefCell<BTreeMap<String, GuestInventory>>>,
     tool_versions: Option<String>,
 }
 
@@ -542,6 +578,8 @@ impl MockOpenShell {
             base_policy: Rc::new(RefCell::new(None)),
             effective_policy: Rc::new(RefCell::new(None)),
             guest_files: Rc::new(RefCell::new(BTreeMap::new())),
+            guest_inventory_passes: Rc::new(RefCell::new(BTreeMap::new())),
+            current_guest_inventory: Rc::new(RefCell::new(BTreeMap::new())),
             tool_versions: None,
         })
     }
@@ -618,6 +656,17 @@ impl MockOpenShell {
                 mode: mode.into(),
             },
         );
+        self
+    }
+
+    pub fn with_guest_inventories(
+        self,
+        instance_id: impl Into<String>,
+        passes: Vec<GuestInventory>,
+    ) -> Self {
+        self.guest_inventory_passes
+            .borrow_mut()
+            .insert(instance_id.into(), passes.into());
         self
     }
 
@@ -713,6 +762,57 @@ impl OpenShellAdapter for MockOpenShell {
             .ok_or_else(|| StatusError::Validation {
                 message: format!("mock OpenShell has no guest file mode for '{sandbox_name}'"),
             })
+    }
+
+    fn read_guest_inventory_metadata(
+        &self,
+        instance_id: &str,
+    ) -> Result<Vec<GuestInventoryMetadata>, StatusError> {
+        let mut passes = self.guest_inventory_passes.borrow_mut();
+        let inventory = passes
+            .get_mut(instance_id)
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no inventory pass for '{instance_id}'"),
+            })?;
+        self.current_guest_inventory
+            .borrow_mut()
+            .insert(instance_id.to_string(), inventory.clone());
+
+        Ok(inventory.metadata)
+    }
+
+    fn read_guest_file_checksums(
+        &self,
+        instance_id: &str,
+        paths: &[GuestPath],
+    ) -> Result<Vec<GuestChecksum>, StatusError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let inventories = self.current_guest_inventory.borrow();
+        let inventory = inventories
+            .get(instance_id)
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no current inventory for '{instance_id}'"),
+            })?;
+        paths
+            .iter()
+            .map(|path| {
+                inventory
+                    .checksums
+                    .iter()
+                    .find(|checksum| checksum.path == path.as_ref())
+                    .cloned()
+                    .ok_or_else(|| StatusError::Validation {
+                        message: format!(
+                            "mock OpenShell has no checksum for '{}' in '{instance_id}'",
+                            path.as_ref()
+                        ),
+                    })
+            })
+            .collect()
     }
 
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError> {
@@ -1410,6 +1510,60 @@ impl OpenShellAdapter for RealOpenShell {
         ])
     }
 
+    fn read_guest_inventory_metadata(
+        &self,
+        instance_id: &str,
+    ) -> Result<Vec<GuestInventoryMetadata>, StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot inventory an unsafe sandbox instance ID");
+        }
+
+        let output = self.run(&[
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            instance_id.to_string(),
+            "--".to_string(),
+            "/usr/bin/find".to_string(),
+            "/sandbox".to_string(),
+            "-xdev".to_string(),
+            "-printf".to_string(),
+            "%y\\0%s\\0%m\\0%n\\0%D\\0%p\\0".to_string(),
+        ])?;
+
+        parse_inventory_metadata(&output)
+    }
+
+    fn read_guest_file_checksums(
+        &self,
+        instance_id: &str,
+        paths: &[GuestPath],
+    ) -> Result<Vec<GuestChecksum>, StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot checksum an unsafe sandbox instance ID");
+        }
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut output = String::new();
+        for chunk in paths.chunks(64) {
+            let mut args = vec![
+                "sandbox".to_string(),
+                "exec".to_string(),
+                "-n".to_string(),
+                instance_id.to_string(),
+                "--".to_string(),
+                "/usr/bin/sha256sum".to_string(),
+                "--zero".to_string(),
+            ];
+            args.extend(chunk.iter().map(|path| path.as_ref().to_string()));
+            output.push_str(&self.run(&args)?);
+        }
+
+        parse_guest_checksums(&output)
+    }
+
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError> {
         self.run(&[
             "sandbox".to_string(),
@@ -1422,6 +1576,112 @@ impl OpenShellAdapter for RealOpenShell {
             "--json".to_string(),
         ])
     }
+}
+
+fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>, StatusError> {
+    if output.len() > MAX_INVENTORY_OUTPUT_BYTES {
+        return invalid(format!(
+            "guest inventory output exceeds {} bytes",
+            MAX_INVENTORY_OUTPUT_BYTES
+        ));
+    }
+    if !output.ends_with('\0') {
+        return invalid("guest inventory metadata output is not NUL-terminated");
+    }
+
+    let mut fields = output.split('\0').collect::<Vec<_>>();
+    if fields.pop() != Some("") {
+        return invalid("guest inventory metadata output is malformed");
+    }
+    if fields.len() % 6 != 0 || fields.len() / 6 > MAX_INVENTORY_ENTRIES {
+        return invalid("guest inventory metadata has an invalid record count");
+    }
+
+    let mut metadata = Vec::new();
+    for record in fields.chunks(6) {
+        let [file_type, size, mode, hard_link_count, device_id, path] = record else {
+            return invalid("guest inventory metadata record is incomplete");
+        };
+        let mut file_type_characters = file_type.chars();
+        let file_type = file_type_characters
+            .next()
+            .ok_or_else(|| StatusError::Validation {
+                message: "guest inventory file type is empty".to_string(),
+            })?;
+        if file_type_characters.next().is_some() {
+            return invalid("guest inventory file type is not one character");
+        }
+        let size = size
+            .parse::<u64>()
+            .map_err(|error| StatusError::Validation {
+                message: format!("guest inventory size is invalid: {error}"),
+            })?;
+        let mode = u32::from_str_radix(mode, 8).map_err(|error| StatusError::Validation {
+            message: format!("guest inventory mode is invalid: {error}"),
+        })?;
+        let hard_link_count =
+            hard_link_count
+                .parse::<u32>()
+                .map_err(|error| StatusError::Validation {
+                    message: format!("guest inventory hard-link count is invalid: {error}"),
+                })?;
+        let device_id = device_id
+            .parse::<u64>()
+            .map_err(|error| StatusError::Validation {
+                message: format!("guest inventory device ID is invalid: {error}"),
+            })?;
+
+        if path.is_empty() {
+            return invalid("guest inventory path is empty");
+        }
+        metadata.push(GuestInventoryMetadata {
+            path: path.to_string(),
+            file_type,
+            size,
+            mode,
+            hard_link_count,
+            device_id,
+        });
+    }
+
+    Ok(metadata)
+}
+
+fn parse_guest_checksums(output: &str) -> Result<Vec<GuestChecksum>, StatusError> {
+    if output.len() > MAX_INVENTORY_OUTPUT_BYTES {
+        return invalid(format!(
+            "guest checksum output exceeds {} bytes",
+            MAX_INVENTORY_OUTPUT_BYTES
+        ));
+    }
+    if !output.ends_with('\0') {
+        return invalid("guest checksum output is not NUL-terminated");
+    }
+
+    let mut records = output.split('\0').collect::<Vec<_>>();
+    if records.pop() != Some("") {
+        return invalid("guest checksum output is malformed");
+    }
+    if records.len() > MAX_INVENTORY_ENTRIES {
+        return invalid("guest checksum output has too many records");
+    }
+
+    let mut checksums = Vec::new();
+    for record in records {
+        let Some((digest, path)) = record.split_once("  ") else {
+            return invalid("guest checksum record is malformed");
+        };
+        let sha256 = Digest::try_from(format!("sha256:{digest}"))?;
+        if path.is_empty() {
+            return invalid("guest checksum path is empty");
+        }
+        checksums.push(GuestChecksum {
+            path: path.to_string(),
+            sha256,
+        });
+    }
+
+    Ok(checksums)
 }
 
 #[derive(Deserialize)]
