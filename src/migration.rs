@@ -1,15 +1,21 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Component, Path},
 };
 
 use crate::{
-    host_state::{HostState, HostStateError, Provenance, RoleState, TransactionPhase},
+    host_state::{
+        HostState, HostStateError, HostStateStore, Provenance, RoleState, TransactionPhase,
+    },
     manifest::{Digest, GuestPath, Manifest, Role},
     occupancy, plan,
     status::{GatewaySandbox, GuestChecksum, GuestInventoryMetadata, OpenShellAdapter},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as Sha256Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -23,6 +29,10 @@ pub enum MigrationError {
     Occupancy(#[from] occupancy::OccupancyError),
     #[error(transparent)]
     HostState(#[from] HostStateError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
     #[error("tier1 migration preflight is invalid: {message}")]
     Validation { message: String },
 }
@@ -77,13 +87,13 @@ pub enum ContentClassification {
     GeneratedState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExcludedEntry {
     pub path: GuestPath,
     pub reason: ExclusionReason,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExclusionReason {
     CredentialShaped,
@@ -102,6 +112,67 @@ struct InventoryPass {
     metadata: Vec<GuestInventoryMetadata>,
     checksums: Vec<GuestChecksum>,
     eligible_paths: Vec<GuestPath>,
+}
+
+pub const BACKUP_SOURCE_ROOT: &str = "/sandbox";
+const BACKUP_SCHEMA_VERSION: u32 = 1;
+const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
+const BACKUP_MANIFEST_NAME: &str = "backup.json";
+const BACKUP_QUIESCENCE_PASSES: u32 = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuiescedBackupManifest {
+    pub schema_version: u32,
+    pub source_instance_id: String,
+    pub source_name: String,
+    pub target_instance_id: String,
+    pub target_name: String,
+    pub manifest_digest: Digest,
+    pub creation_plan_hash: Option<Digest>,
+    pub source_root: String,
+    pub backup_id: String,
+    pub archive_name: String,
+    pub archive_sha256: Digest,
+    pub archive_size: u64,
+    pub files: Vec<BackupFileRecord>,
+    pub directories: Vec<BackupDirectoryRecord>,
+    pub symlinks: Vec<BackupSymlinkRecord>,
+    pub excluded: Vec<ExcludedEntry>,
+    pub quiescence_passes: u32,
+    pub backup_hash: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupFileRecord {
+    pub path: GuestPath,
+    pub size: u64,
+    pub mode: String,
+    pub sha256: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupDirectoryRecord {
+    pub path: GuestPath,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupSymlinkRecord {
+    pub path: GuestPath,
+    pub size: u64,
+    pub mode: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuiescedBackup {
+    pub manifest: QuiescedBackupManifest,
+    pub archive_path: std::path::PathBuf,
+    pub manifest_path: std::path::PathBuf,
 }
 
 pub fn preflight(
@@ -206,6 +277,181 @@ pub fn preflight(
     })
 }
 
+pub fn quiesced_backup(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &plan::HostConfig,
+    home: &Path,
+    source_instance_id: &str,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<QuiescedBackup, MigrationError> {
+    validate_instance_id(source_instance_id)?;
+    let rendered_plan = plan::render(repository_root, manifest, Role::Default, host_config)?;
+    let target_name = physical_name(&rendered_plan)?;
+    let host_state =
+        HostStateStore::for_home(home)
+            .read()?
+            .ok_or_else(|| MigrationError::Validation {
+                message: "managed default target is absent from ODS state".to_string(),
+            })?;
+    let target_state = validate_target_state(&host_state, manifest, &rendered_plan)?;
+    let target_instance_id = target_state.instance_id.clone();
+
+    let initial_sandboxes = adapter.list_sandbox_summaries()?;
+    let source = require_exact_sandbox(&initial_sandboxes, source_instance_id)?;
+    let target = require_exact_sandbox(&initial_sandboxes, &target_instance_id)?;
+    ensure_target_occupancy(
+        &host_state,
+        &initial_sandboxes,
+        &target,
+        target_name,
+        &target_instance_id,
+    )?;
+    ensure_foreign_source(&host_state, &source, &target_instance_id)?;
+
+    let first_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
+    let second_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
+    if first_pass != second_pass {
+        return invalid("foreign source inventory changed before the backup stream");
+    }
+    let symlinks = backup_symlink_records(&second_pass)?;
+
+    let backup_root = ensure_fixed_backup_root(home)?;
+    let source_directory = ensure_backup_directory(&backup_root, source_instance_id)?;
+    let staging = tempfile::tempdir_in(&source_directory)?;
+    let archive_path = staging.path().join(BACKUP_ARCHIVE_NAME);
+    let mut archive_file = tempfile::Builder::new()
+        .prefix(".ods-backup-")
+        .suffix(".tar")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .tempfile_in(staging.path())?;
+    let managed_exclusions = managed_exclusions(&second_pass, &rendered_plan)?;
+    adapter.stream_guest_backup(
+        source_instance_id,
+        &managed_exclusions,
+        archive_file.as_file_mut(),
+    )?;
+    archive_file.flush()?;
+    archive_file.as_file().sync_all()?;
+    archive_file
+        .persist(&archive_path)
+        .map_err(|error| MigrationError::Io(error.error))?;
+
+    let third_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
+    if second_pass != third_pass {
+        return invalid("foreign source inventory changed during the backup stream");
+    }
+
+    let final_sandboxes = adapter.list_sandbox_summaries()?;
+    let final_source = require_exact_sandbox(&final_sandboxes, source_instance_id)?;
+    let final_target = require_exact_sandbox(&final_sandboxes, &target_instance_id)?;
+    if final_source != source || final_target != target {
+        return invalid("gateway identity changed during quiesced backup");
+    }
+
+    let archive_sha256 = file_sha256(&archive_path)?;
+    let archive_size = fs::metadata(&archive_path)?.len();
+    let files = backup_file_records(&third_pass, &rendered_plan)?;
+    let directories = backup_directory_records(&third_pass)?;
+    let excluded = excluded_entries(&third_pass, &rendered_plan)?;
+    let backup_id = format!(
+        "{source_instance_id}-{}",
+        archive_sha256
+            .as_ref()
+            .strip_prefix("sha256:")
+            .unwrap_or_default()
+    );
+    let backup_hash = canonical_backup_hash(BackupHashInput {
+        schema_version: BACKUP_SCHEMA_VERSION,
+        source_instance_id,
+        source_name: &source.name,
+        target_instance_id: &target_instance_id,
+        target_name: &target.name,
+        manifest_digest: &rendered_plan.manifest_digest,
+        creation_plan_hash: target_state.plan_hash.as_ref(),
+        source_root: BACKUP_SOURCE_ROOT,
+        backup_id: &backup_id,
+        archive_name: BACKUP_ARCHIVE_NAME,
+        archive_sha256: &archive_sha256,
+        archive_size,
+        files: &files,
+        directories: &directories,
+        symlinks: &symlinks,
+        excluded: &excluded,
+        quiescence_passes: BACKUP_QUIESCENCE_PASSES,
+    });
+    let backup_manifest = QuiescedBackupManifest {
+        schema_version: BACKUP_SCHEMA_VERSION,
+        source_instance_id: source_instance_id.to_string(),
+        source_name: source.name.clone(),
+        target_instance_id,
+        target_name: target.name.clone(),
+        manifest_digest: rendered_plan.manifest_digest,
+        creation_plan_hash: target_state.plan_hash.clone(),
+        source_root: BACKUP_SOURCE_ROOT.to_string(),
+        backup_id,
+        archive_name: BACKUP_ARCHIVE_NAME.to_string(),
+        archive_sha256,
+        archive_size,
+        files,
+        directories,
+        symlinks,
+        excluded,
+        quiescence_passes: BACKUP_QUIESCENCE_PASSES,
+        backup_hash,
+    };
+
+    verify_backup_archive(&archive_path, &backup_manifest, Some(&third_pass)).map_err(|error| {
+        MigrationError::Validation {
+            message: format!("backup verification failed: {error}"),
+        }
+    })?;
+    let manifest_path = staging.path().join(BACKUP_MANIFEST_NAME);
+    write_backup_manifest(&manifest_path, &backup_manifest)?;
+
+    let final_directory = source_directory.join(
+        backup_manifest
+            .backup_id
+            .strip_prefix(&format!("{source_instance_id}-"))
+            .unwrap_or(&backup_manifest.backup_id),
+    );
+    if final_directory.exists() {
+        let existing_archive = final_directory.join(BACKUP_ARCHIVE_NAME);
+        let existing_manifest_path = final_directory.join(BACKUP_MANIFEST_NAME);
+        let existing_manifest = read_backup_manifest(&existing_manifest_path)?;
+        if existing_manifest != backup_manifest {
+            return invalid("an existing backup directory does not match the verified backup");
+        }
+        verify_backup_file(&existing_archive, &existing_manifest)?;
+        return Ok(QuiescedBackup {
+            manifest: existing_manifest,
+            archive_path: existing_archive,
+            manifest_path: existing_manifest_path,
+        });
+    }
+
+    fs::rename(staging.path(), &final_directory)?;
+    set_mode(&final_directory, 0o700)?;
+    set_mode(&final_directory.join(BACKUP_ARCHIVE_NAME), 0o600)?;
+    set_mode(&final_directory.join(BACKUP_MANIFEST_NAME), 0o600)?;
+    File::open(&source_directory)?.sync_all()?;
+
+    Ok(QuiescedBackup {
+        manifest: backup_manifest,
+        archive_path: final_directory.join(BACKUP_ARCHIVE_NAME),
+        manifest_path: final_directory.join(BACKUP_MANIFEST_NAME),
+    })
+}
+
+pub fn verify_backup(
+    archive_path: &Path,
+    manifest_path: &Path,
+) -> Result<QuiescedBackupManifest, MigrationError> {
+    let manifest = read_backup_manifest(manifest_path)?;
+    verify_backup_file(archive_path, &manifest)?;
+    Ok(manifest)
+}
+
 impl MigrationPreflightPlan {
     pub fn human_readable(&self) -> String {
         let mut output = String::from("ods tier1 migration preflight plan\n");
@@ -271,6 +517,678 @@ impl MigrationPreflightPlan {
 
         output
     }
+}
+
+impl QuiescedBackupManifest {
+    pub fn human_readable(&self, archive_path: &Path) -> String {
+        let mut output = String::from("ods tier1 quiesced backup\n");
+        output.push_str("Status: verified\n");
+        output.push_str("Mode: read-only source; host backup only\n");
+        output.push_str(&format!(
+            "Source instance ID: {}\n",
+            self.source_instance_id
+        ));
+        output.push_str(&format!("Source physical name: {}\n", self.source_name));
+        output.push_str(&format!(
+            "Target instance ID: {}\n",
+            self.target_instance_id
+        ));
+        output.push_str(&format!("Target physical name: {}\n", self.target_name));
+        output.push_str(&format!("Source root: {}\n", self.source_root));
+        output.push_str(&format!("Backup ID: {}\n", self.backup_id));
+        output.push_str(&format!("Archive: {}\n", archive_path.display()));
+        output.push_str(&format!("Archive size: {}\n", self.archive_size));
+        output.push_str(&format!("Archive SHA-256: {}\n", self.archive_sha256));
+        output.push_str(&format!("Backup hash: {}\n", self.backup_hash));
+        output.push_str(&format!("Files: {}\n", self.files.len()));
+        output.push_str(&format!("Directories: {}\n", self.directories.len()));
+        output.push_str(&format!(
+            "Recorded non-archived symlinks: {}\n",
+            self.symlinks.len()
+        ));
+        output.push_str(&format!("Excluded entries: {}\n", self.excluded.len()));
+        output.push_str(&format!("Quiescence passes: {}\n", self.quiescence_passes));
+        output.push_str("Commands: 0\n");
+        output.push_str(
+            "Next action: Migration execution is not implemented; preserve this backup and both sandboxes.\n",
+        );
+
+        output
+    }
+}
+
+fn ensure_fixed_backup_root(home: &Path) -> Result<std::path::PathBuf, MigrationError> {
+    let home_metadata = fs::symlink_metadata(home)?;
+    if home_metadata.file_type().is_symlink() || !home_metadata.is_dir() {
+        return invalid("HOME must be a directory, not a symlink");
+    }
+
+    let mut current = home.to_path_buf();
+    for component in [".local", "state", "ods", "backups", "tier1"] {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)?;
+                set_mode(&current, 0o700)?;
+            }
+            Err(error) => return Err(error.into()),
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return invalid(format!(
+                        "fixed backup path '{}' must be a directory, not a symlink",
+                        current.display()
+                    ));
+                }
+            }
+        }
+    }
+    if permission_mode(&current)? != 0o700 {
+        return invalid("the fixed tier1 backup root must use mode 0700");
+    }
+
+    Ok(current)
+}
+
+fn ensure_backup_directory(
+    parent: &Path,
+    instance_id: &str,
+) -> Result<std::path::PathBuf, MigrationError> {
+    let directory = parent.join(instance_id);
+    match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&directory)?;
+            set_mode(&directory, 0o700)?;
+        }
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return invalid(format!(
+                    "backup directory for '{instance_id}' must be a directory, not a symlink"
+                ));
+            }
+            if permission_mode(&directory)? != 0o700 {
+                return invalid("the source-instance backup directory must use mode 0700");
+            }
+        }
+    }
+
+    Ok(directory)
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), MigrationError> {
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+    Ok(())
+}
+
+fn permission_mode(path: &Path) -> Result<u32, MigrationError> {
+    Ok(fs::metadata(path)?.permissions().mode() & 0o777)
+}
+
+fn managed_exclusions(
+    pass: &InventoryPass,
+    rendered_plan: &plan::Plan,
+) -> Result<Vec<GuestPath>, MigrationError> {
+    pass.metadata
+        .iter()
+        .filter(|entry| entry.file_type == 'f')
+        .filter(|entry| {
+            matches!(
+                exclusion_reason(&entry.path, rendered_plan),
+                Some(ExclusionReason::ManifestManaged)
+            )
+        })
+        .map(|entry| GuestPath::try_from(entry.path.clone()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(MigrationError::from)
+}
+
+fn backup_file_records(
+    pass: &InventoryPass,
+    rendered_plan: &plan::Plan,
+) -> Result<Vec<BackupFileRecord>, MigrationError> {
+    let checksums = pass
+        .checksums
+        .iter()
+        .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
+        .collect::<BTreeMap<_, _>>();
+    let mut files = Vec::new();
+    for entry in &pass.metadata {
+        if entry.file_type != 'f' || exclusion_reason(&entry.path, rendered_plan).is_some() {
+            continue;
+        }
+        let Some(sha256) = checksums.get(entry.path.as_str()) else {
+            return invalid(format!("backup file has no checksum: {}", entry.path));
+        };
+        files.push(BackupFileRecord {
+            path: GuestPath::try_from(entry.path.clone())?,
+            size: entry.size,
+            mode: format!("{:04o}", entry.mode),
+            sha256: (*sha256).clone(),
+        });
+    }
+    files.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
+    Ok(files)
+}
+
+fn backup_directory_records(
+    pass: &InventoryPass,
+) -> Result<Vec<BackupDirectoryRecord>, MigrationError> {
+    let mut directories = Vec::new();
+    for entry in &pass.metadata {
+        if entry.file_type != 'd' || entry.path == BACKUP_SOURCE_ROOT {
+            continue;
+        }
+        directories.push(BackupDirectoryRecord {
+            path: GuestPath::try_from(entry.path.clone())?,
+            mode: format!("{:04o}", entry.mode),
+        });
+    }
+    directories.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
+    Ok(directories)
+}
+
+fn backup_symlink_records(
+    pass: &InventoryPass,
+) -> Result<Vec<BackupSymlinkRecord>, MigrationError> {
+    let mut symlinks = Vec::new();
+    for entry in &pass.metadata {
+        if entry.file_type != 'l' {
+            continue;
+        }
+        validate_symlink_target(entry)?;
+        symlinks.push(BackupSymlinkRecord {
+            path: GuestPath::try_from(entry.path.clone())?,
+            size: entry.size,
+            mode: format!("{:04o}", entry.mode),
+            target: entry.link_target.clone(),
+        });
+    }
+    symlinks.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
+
+    Ok(symlinks)
+}
+
+fn write_backup_manifest(
+    path: &Path,
+    manifest: &QuiescedBackupManifest,
+) -> Result<(), MigrationError> {
+    let contents = serde_json::to_vec_pretty(manifest)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".ods-backup-manifest-")
+        .suffix(".tmp")
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .tempfile_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    std::io::Write::write_all(&mut temporary, &contents)?;
+    temporary.flush()?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(path)
+        .map_err(|error| MigrationError::Io(error.error))?;
+
+    Ok(())
+}
+
+fn read_backup_manifest(path: &Path) -> Result<QuiescedBackupManifest, MigrationError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return invalid("backup manifest must be a regular file, not a symlink");
+    }
+    if metadata.len() > 128 * 1024 * 1024 {
+        return invalid("backup manifest exceeds 128 MiB");
+    }
+    let contents = fs::read(path)?;
+    let manifest: QuiescedBackupManifest = serde_json::from_slice(&contents)?;
+    validate_backup_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+fn validate_backup_manifest(manifest: &QuiescedBackupManifest) -> Result<(), MigrationError> {
+    if manifest.schema_version != BACKUP_SCHEMA_VERSION
+        || manifest.source_root != BACKUP_SOURCE_ROOT
+        || manifest.archive_name != BACKUP_ARCHIVE_NAME
+        || manifest.quiescence_passes != BACKUP_QUIESCENCE_PASSES
+    {
+        return invalid("backup manifest has unsupported fixed-state values");
+    }
+    validate_instance_id(&manifest.source_instance_id)?;
+    let expected_backup_id = format!(
+        "{}-{}",
+        manifest.source_instance_id,
+        manifest
+            .archive_sha256
+            .as_ref()
+            .strip_prefix("sha256:")
+            .unwrap_or_default()
+    );
+    if manifest.backup_id != expected_backup_id {
+        return invalid("backup ID does not match the source and archive checksum");
+    }
+    if manifest.source_instance_id == manifest.target_instance_id {
+        return invalid("backup source and target instance IDs must differ");
+    }
+    if has_duplicate_paths(&manifest.files)
+        || has_duplicate_paths(&manifest.directories)
+        || has_duplicate_paths(&manifest.symlinks)
+        || has_duplicate_paths(&manifest.excluded)
+    {
+        return invalid("backup manifest contains duplicate records");
+    }
+    if !is_sorted(&manifest.files)
+        || !is_sorted(&manifest.directories)
+        || !is_sorted(&manifest.symlinks)
+        || !is_sorted(&manifest.excluded)
+    {
+        return invalid("backup manifest records are not canonical");
+    }
+    if canonical_backup_hash(BackupHashInput::from_manifest(manifest)) != manifest.backup_hash {
+        return invalid("backup hash does not match the manifest contents");
+    }
+    for symlink in &manifest.symlinks {
+        validate_recorded_symlink(symlink)?;
+    }
+
+    Ok(())
+}
+
+fn has_duplicate_paths<T: backup_record_path::BackupRecordPath>(records: &[T]) -> bool {
+    let mut seen = BTreeSet::new();
+    records
+        .iter()
+        .any(|record| !seen.insert(record.path().as_ref().to_string()))
+}
+
+fn is_sorted<T: backup_record_path::BackupRecordPath>(records: &[T]) -> bool {
+    records
+        .windows(2)
+        .all(|records| records[0].path().as_ref() <= records[1].path().as_ref())
+}
+
+fn validate_recorded_symlink(symlink: &BackupSymlinkRecord) -> Result<(), MigrationError> {
+    let target = symlink.target.as_str();
+    if target.is_empty()
+        || target.len() > 4096
+        || target.contains('\\')
+        || target.chars().any(char::is_control)
+        || symlink.size != target.len() as u64
+    {
+        return invalid(format!(
+            "backup manifest has an unsafe symlink record: {}",
+            symlink.path.as_ref()
+        ));
+    }
+
+    Ok(())
+}
+
+mod backup_record_path {
+    use super::{BackupDirectoryRecord, BackupFileRecord, BackupSymlinkRecord, ExcludedEntry};
+
+    pub trait BackupRecordPath {
+        fn path(&self) -> &crate::manifest::GuestPath;
+    }
+
+    impl BackupRecordPath for BackupFileRecord {
+        fn path(&self) -> &crate::manifest::GuestPath {
+            &self.path
+        }
+    }
+
+    impl BackupRecordPath for BackupDirectoryRecord {
+        fn path(&self) -> &crate::manifest::GuestPath {
+            &self.path
+        }
+    }
+
+    impl BackupRecordPath for BackupSymlinkRecord {
+        fn path(&self) -> &crate::manifest::GuestPath {
+            &self.path
+        }
+    }
+
+    impl BackupRecordPath for ExcludedEntry {
+        fn path(&self) -> &crate::manifest::GuestPath {
+            &self.path
+        }
+    }
+}
+
+fn file_sha256(path: &Path) -> Result<Digest, MigrationError> {
+    let mut file = File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+
+    Ok(finalize_sha256(digest))
+}
+
+fn verify_backup_file(
+    archive_path: &Path,
+    manifest: &QuiescedBackupManifest,
+) -> Result<(), MigrationError> {
+    let metadata = fs::symlink_metadata(archive_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return invalid("backup archive must be a regular file, not a symlink");
+    }
+    if metadata.len() != manifest.archive_size {
+        return invalid("backup archive size does not match the manifest");
+    }
+    if file_sha256(archive_path)? != manifest.archive_sha256 {
+        return invalid("backup archive checksum does not match the manifest");
+    }
+    verify_backup_archive(archive_path, manifest, None)
+}
+
+fn verify_backup_archive(
+    archive_path: &Path,
+    manifest: &QuiescedBackupManifest,
+    source_pass: Option<&InventoryPass>,
+) -> Result<(), MigrationError> {
+    validate_backup_manifest(manifest)?;
+    if let Some(source_pass) = source_pass {
+        let source_files = source_pass
+            .eligible_paths
+            .iter()
+            .map(|path| path.as_ref())
+            .collect::<BTreeSet<_>>();
+        let metadata = source_pass
+            .metadata
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let checksums = source_pass
+            .checksums
+            .iter()
+            .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
+            .collect::<BTreeMap<_, _>>();
+        let recorded_files = manifest
+            .files
+            .iter()
+            .map(|record| record.path.as_ref())
+            .collect::<BTreeSet<_>>();
+        if recorded_files != source_files {
+            return invalid("backup manifest does not match the quiesced source file set");
+        }
+        for record in &manifest.files {
+            let entry =
+                metadata
+                    .get(record.path.as_ref())
+                    .ok_or_else(|| MigrationError::Validation {
+                        message: format!("quiesced source is missing {}", record.path.as_ref()),
+                    })?;
+            if entry.file_type != 'f'
+                || entry.size != record.size
+                || format!("{:04o}", entry.mode) != record.mode
+                || checksums.get(record.path.as_ref()) != Some(&&record.sha256)
+            {
+                return invalid(format!(
+                    "backup manifest does not match the quiesced source: {}",
+                    record.path.as_ref()
+                ));
+            }
+        }
+        let source_directories = source_pass
+            .metadata
+            .iter()
+            .filter(|entry| entry.file_type == 'd')
+            .filter(|entry| entry.path != BACKUP_SOURCE_ROOT)
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let recorded_directories = manifest
+            .directories
+            .iter()
+            .map(|record| record.path.as_ref())
+            .collect::<BTreeSet<_>>();
+        if recorded_directories.len() != source_directories.len() {
+            return invalid("backup manifest does not match the quiesced directory set");
+        }
+        for record in &manifest.directories {
+            let entry = source_directories
+                .get(record.path.as_ref())
+                .ok_or_else(|| MigrationError::Validation {
+                    message: format!("quiesced source is missing {}", record.path.as_ref()),
+                })?;
+            if format!("{:04o}", entry.mode) != record.mode {
+                return invalid(format!(
+                    "backup manifest does not match the quiesced source: {}",
+                    record.path.as_ref()
+                ));
+            }
+        }
+        let source_symlinks = source_pass
+            .metadata
+            .iter()
+            .filter(|entry| entry.file_type == 'l')
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let recorded_symlinks = manifest
+            .symlinks
+            .iter()
+            .map(|record| record.path.as_ref())
+            .collect::<BTreeSet<_>>();
+        if recorded_symlinks.len() != source_symlinks.len() {
+            return invalid("backup manifest does not match the quiesced symlink set");
+        }
+        for record in &manifest.symlinks {
+            let entry = source_symlinks.get(record.path.as_ref()).ok_or_else(|| {
+                MigrationError::Validation {
+                    message: format!("quiesced source is missing {}", record.path.as_ref()),
+                }
+            })?;
+            if entry.size != record.size
+                || format!("{:04o}", entry.mode) != record.mode
+                || entry.link_target != record.target
+            {
+                return invalid(format!(
+                    "backup manifest does not match the quiesced source: {}",
+                    record.path.as_ref()
+                ));
+            }
+        }
+    }
+
+    let file = File::open(archive_path)?;
+    let mut archive = tar::Archive::new(file);
+    let entries = archive.entries()?;
+    let mut seen = BTreeSet::new();
+    let mut files = manifest
+        .files
+        .iter()
+        .map(|record| (record.path.as_ref().to_string(), record))
+        .collect::<BTreeMap<_, _>>();
+    let mut directories = manifest
+        .directories
+        .iter()
+        .map(|record| (record.path.as_ref().to_string(), record))
+        .collect::<BTreeMap<_, _>>();
+
+    for entry in entries {
+        let mut entry = entry?;
+        let path_string = archive_guest_path(&entry.path()?)?;
+        if path_string == BACKUP_SOURCE_ROOT {
+            if entry.header().entry_type() != tar::EntryType::Directory {
+                return invalid("backup archive has a non-directory source root");
+            }
+            continue;
+        }
+        let path = GuestPath::try_from(path_string.clone())?;
+        if !seen.insert(path.as_ref().to_string()) {
+            return invalid(format!(
+                "backup archive contains a duplicate path: {}",
+                path.as_ref()
+            ));
+        }
+        let mode = entry.header().mode()? & 0o777;
+        match entry.header().entry_type() {
+            tar::EntryType::Directory => {
+                let record = directories.remove(path.as_ref()).ok_or_else(|| {
+                    MigrationError::Validation {
+                        message: format!(
+                            "backup archive has an unexpected directory: {}",
+                            path.as_ref()
+                        ),
+                    }
+                })?;
+                if format!("{mode:04o}") != record.mode {
+                    return invalid(format!(
+                        "backup archive directory mode differs: {}",
+                        path.as_ref()
+                    ));
+                }
+            }
+            tar::EntryType::Regular => {
+                let record =
+                    files
+                        .remove(path.as_ref())
+                        .ok_or_else(|| MigrationError::Validation {
+                            message: format!(
+                                "backup archive has an unexpected file: {}",
+                                path.as_ref()
+                            ),
+                        })?;
+                let size = entry.header().size()?;
+                if size != record.size {
+                    return invalid(format!(
+                        "backup archive file size differs: {}",
+                        path.as_ref()
+                    ));
+                }
+                if format!("{mode:04o}") != record.mode {
+                    return invalid(format!(
+                        "backup archive file mode differs: {}",
+                        path.as_ref()
+                    ));
+                }
+                let digest = entry_sha256(&mut entry, size)?;
+                if digest != record.sha256 {
+                    return invalid(format!(
+                        "backup archive file checksum differs: {} (expected {}, computed {digest})",
+                        path.as_ref(),
+                        record.sha256
+                    ));
+                }
+            }
+            _ => {
+                return invalid(format!(
+                    "backup archive contains a non-regular entry: {}",
+                    path.as_ref()
+                ))
+            }
+        }
+    }
+    if !files.is_empty() {
+        return invalid("backup archive does not contain every recorded file");
+    }
+    if !directories.is_empty() {
+        return invalid("backup archive does not contain every recorded directory");
+    }
+
+    Ok(())
+}
+
+fn entry_sha256<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    size: u64,
+) -> Result<Digest, MigrationError> {
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut limited = entry.by_ref().take(size);
+    loop {
+        let count = limited.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        Sha256Digest::update(&mut digest, &buffer[..count]);
+    }
+
+    Ok(finalize_sha256(digest))
+}
+
+fn finalize_sha256(digest: Sha256) -> Digest {
+    Digest::try_from(format!("sha256:{:x}", digest.finalize()))
+        .expect("SHA-256 output is always a valid digest")
+}
+
+fn archive_guest_path(value: &Path) -> Result<String, MigrationError> {
+    let text = value.to_str().ok_or_else(|| MigrationError::Validation {
+        message: "backup archive contains a non-UTF-8 path".to_string(),
+    })?;
+    let relative = if text == "." {
+        ""
+    } else if let Some(relative) = text.strip_prefix("./") {
+        relative.trim_end_matches('/')
+    } else if let Some(relative) = text.strip_prefix("sandbox/") {
+        relative.trim_end_matches('/')
+    } else if text == "sandbox" {
+        ""
+    } else if text.starts_with('/') {
+        return invalid(format!("backup archive contains an unsafe path: {text}"));
+    } else {
+        text.trim_end_matches('/')
+    };
+    let guest_path = if relative.is_empty() {
+        "/sandbox".to_string()
+    } else {
+        format!("/sandbox/{relative}")
+    };
+    validate_inventory_path(&guest_path)?;
+
+    Ok(guest_path)
+}
+
+#[derive(Serialize)]
+struct BackupHashInput<'a> {
+    schema_version: u32,
+    source_instance_id: &'a str,
+    source_name: &'a str,
+    target_instance_id: &'a str,
+    target_name: &'a str,
+    manifest_digest: &'a Digest,
+    creation_plan_hash: Option<&'a Digest>,
+    source_root: &'a str,
+    backup_id: &'a str,
+    archive_name: &'a str,
+    archive_sha256: &'a Digest,
+    archive_size: u64,
+    files: &'a [BackupFileRecord],
+    directories: &'a [BackupDirectoryRecord],
+    symlinks: &'a [BackupSymlinkRecord],
+    excluded: &'a [ExcludedEntry],
+    quiescence_passes: u32,
+}
+
+impl<'a> BackupHashInput<'a> {
+    fn from_manifest(manifest: &'a QuiescedBackupManifest) -> Self {
+        Self {
+            schema_version: manifest.schema_version,
+            source_instance_id: &manifest.source_instance_id,
+            source_name: &manifest.source_name,
+            target_instance_id: &manifest.target_instance_id,
+            target_name: &manifest.target_name,
+            manifest_digest: &manifest.manifest_digest,
+            creation_plan_hash: manifest.creation_plan_hash.as_ref(),
+            source_root: &manifest.source_root,
+            backup_id: &manifest.backup_id,
+            archive_name: &manifest.archive_name,
+            archive_sha256: &manifest.archive_sha256,
+            archive_size: manifest.archive_size,
+            files: &manifest.files,
+            directories: &manifest.directories,
+            symlinks: &manifest.symlinks,
+            excluded: &manifest.excluded,
+            quiescence_passes: manifest.quiescence_passes,
+        }
+    }
+}
+
+fn canonical_backup_hash(input: BackupHashInput<'_>) -> Digest {
+    let canonical = serde_json::to_vec(&input).expect("backup hash input is serializable");
+    Digest::from_sha256_bytes(&canonical)
 }
 
 fn validate_instance_id(value: &str) -> Result<(), MigrationError> {

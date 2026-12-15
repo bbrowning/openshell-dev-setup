@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -156,6 +157,301 @@ fn checksum_drift_between_inventory_passes_fails_closed() {
             .contains("foreign source inventory changed between the two required passes"),
         "{error}"
     );
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn quiesced_backup_creates_and_verifies_an_atomic_host_artifact() {
+    let source = backup_source_pass();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let state_before =
+        fs::read_to_string(environment.home.path().join(".local/state/ods/state.yaml"))
+            .expect("state before");
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let adapter = adapter.with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("quiesced backup");
+
+    assert!(backup.archive_path.starts_with(
+        environment
+            .home
+            .path()
+            .join(".local/state/ods/backups/tier1")
+    ));
+    assert_eq!(backup.manifest.source_instance_id, SOURCE_INSTANCE_ID);
+    assert_eq!(backup.manifest.source_name, "tier1");
+    assert_eq!(backup.manifest.target_instance_id, TARGET_INSTANCE_ID);
+    assert_eq!(backup.manifest.target_name, "ods-tier1-default");
+    assert_eq!(backup.manifest.source_root, "/sandbox");
+    assert_eq!(backup.manifest.quiescence_passes, 3);
+    assert_eq!(backup.manifest.files.len(), 4);
+    assert_eq!(backup.manifest.directories.len(), 5);
+    assert_eq!(backup.manifest.excluded.len(), 2);
+    assert!(backup
+        .manifest
+        .excluded
+        .iter()
+        .any(|entry| entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
+            && entry.reason == migration::ExclusionReason::CredentialShaped));
+    assert!(backup
+        .manifest
+        .excluded
+        .iter()
+        .any(|entry| entry.path.as_ref() == "/sandbox/.bashrc"
+            && entry.reason == migration::ExclusionReason::ManifestManaged));
+    assert!(!backup
+        .manifest
+        .files
+        .iter()
+        .any(|record| record.path.as_ref() == "/sandbox/.ssh/id_rsa"
+            || record.path.as_ref() == "/sandbox/.bashrc"));
+    assert!(backup.manifest.archive_size > 0);
+
+    let archive_metadata = fs::metadata(&backup.archive_path).expect("archive metadata");
+    let manifest_metadata = fs::metadata(&backup.manifest_path).expect("manifest metadata");
+    assert!(archive_metadata.is_file());
+    assert!(manifest_metadata.is_file());
+    assert_eq!(archive_metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(manifest_metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(backup.archive_path.parent().expect("backup parent"))
+            .expect("backup parent metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    let verified = migration::verify_backup(&backup.archive_path, &backup.manifest_path)
+        .expect("backup verification");
+    assert_eq!(verified, backup.manifest);
+    let state_after =
+        fs::read_to_string(environment.home.path().join(".local/state/ods/state.yaml"))
+            .expect("state after");
+    assert_eq!(state_before, state_after);
+    assert!(adapter.executed_plan_commands().is_empty());
+    assert!(backup
+        .manifest
+        .human_readable(&backup.archive_path)
+        .contains("Status: verified"));
+}
+
+#[test]
+fn quiesced_backup_is_idempotent_for_identical_verified_content() {
+    let source = backup_source_pass();
+    let environment = environment(
+        vec![
+            source.clone(),
+            source.clone(),
+            source.clone(),
+            source.clone(),
+            source.clone(),
+            source.clone(),
+        ],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let adapter = adapter.with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+
+    let first = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("first backup");
+    let second = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("second backup");
+
+    assert_eq!(first.archive_path, second.archive_path);
+    assert_eq!(first.manifest_path, second.manifest_path);
+    assert_eq!(first.manifest.backup_id, second.manifest.backup_id);
+}
+
+#[test]
+fn quiescence_drift_during_backup_stream_fails_closed_without_publishing() {
+    let source = backup_source_pass();
+    let mut changed_pass = source.clone();
+    changed_pass
+        .checksums
+        .iter_mut()
+        .find(|checksum| checksum.path == "/sandbox/project/notes.txt")
+        .expect("user checksum")
+        .sha256 = digest("changed");
+    let environment = environment(
+        vec![source.clone(), source.clone(), changed_pass],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+
+    let error = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect_err("post-stream drift must fail");
+
+    assert!(
+        error
+            .to_string()
+            .contains("foreign source inventory changed during the backup stream"),
+        "{error}"
+    );
+    assert_no_published_backup(environment.home.path());
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn quiesced_backup_records_a_symlink_without_archiving_or_following_it() {
+    let mut source = backup_source_pass();
+    source.metadata.push(symlink("/sandbox/link", "target"));
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("symlink source must be recorded without archiving");
+
+    assert_eq!(backup.manifest.symlinks.len(), 1);
+    assert_eq!(backup.manifest.symlinks[0].path.as_ref(), "/sandbox/link");
+    assert_eq!(backup.manifest.symlinks[0].target, "target");
+    assert_eq!(backup.manifest.symlinks[0].size, 6);
+    assert!(
+        migration::verify_backup(&backup.archive_path, &backup.manifest_path)
+            .expect("symlink-recording backup verification")
+            .symlinks
+            .len()
+            == 1
+    );
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn quiesced_backup_rejects_a_symlink_archive_entry() {
+    let mut source = backup_source_pass();
+    let link = symlink("/sandbox/link", "target");
+    source.metadata.push(link.clone());
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let archive = backup_archive_with_symlink(&source, &link);
+    let adapter = adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, archive);
+
+    let error = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect_err("archive symlinks must fail");
+
+    assert!(
+        error.to_string().contains("backup verification failed")
+            && error.to_string().contains("non-regular entry"),
+        "{error}"
+    );
+    assert_no_published_backup(environment.home.path());
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn quiesced_backup_rejects_physical_name_and_managed_default_selectors() {
+    let source = backup_source_pass();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+
+    for selector in ["tier1", TARGET_INSTANCE_ID] {
+        let adapter = adapter(&environment)
+            .with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+        let error = migration::quiesced_backup(
+            &environment.repository_root,
+            &environment.manifest,
+            &environment.host_config,
+            environment.home.path(),
+            selector,
+            &adapter,
+        )
+        .expect_err("unsafe selector must fail");
+
+        assert!(
+            error.to_string().contains("tier1")
+                || error
+                    .to_string()
+                    .contains("source and target instance IDs must differ"),
+            "{selector}: {error}"
+        );
+        assert!(adapter.executed_plan_commands().is_empty());
+    }
+}
+
+#[test]
+fn corrupted_backup_stream_fails_closed_without_publishing() {
+    let source = backup_source_pass();
+    let mut archive = backup_archive(&source);
+    let corrupt_index = archive.len() / 2;
+    archive[corrupt_index] ^= 0xff;
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter = adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, archive);
+
+    let error = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect_err("corrupt archive must fail");
+
+    assert!(
+        error.to_string().contains("backup verification failed"),
+        "{error}"
+    );
+    assert_no_published_backup(environment.home.path());
     assert!(adapter.executed_plan_commands().is_empty());
 }
 
@@ -509,6 +805,160 @@ fn source_pass() -> GuestInventory {
             checksum("/sandbox/.cache/tool/cache.bin", "cache"),
             checksum("/sandbox/.local/state/app/state.json", "state"),
         ],
+    }
+}
+
+fn backup_source_pass() -> GuestInventory {
+    GuestInventory {
+        metadata: vec![
+            directory("/sandbox"),
+            directory("/sandbox/project"),
+            directory("/sandbox/.editorconfig-parent"),
+            directory("/sandbox/.cache/tool"),
+            directory("/sandbox/.local/state/app"),
+            directory("/sandbox/.ssh"),
+            file(
+                "/sandbox/project/notes.txt",
+                "user content".len() as u64,
+                0o644,
+                1,
+            ),
+            file("/sandbox/.editorconfig", "dotfile".len() as u64, 0o600, 1),
+            file(
+                "/sandbox/.cache/tool/cache.bin",
+                "cache".len() as u64,
+                0o600,
+                1,
+            ),
+            file(
+                "/sandbox/.local/state/app/state.json",
+                "state".len() as u64,
+                0o600,
+                1,
+            ),
+            file("/sandbox/.ssh/id_rsa", 10, 0o600, 1),
+            file("/sandbox/.bashrc", 10, 0o644, 1),
+        ],
+        checksums: vec![
+            checksum("/sandbox/project/notes.txt", "user content"),
+            checksum("/sandbox/.editorconfig", "dotfile"),
+            checksum("/sandbox/.cache/tool/cache.bin", "cache"),
+            checksum("/sandbox/.local/state/app/state.json", "state"),
+        ],
+    }
+}
+
+fn backup_archive(source: &GuestInventory) -> Vec<u8> {
+    backup_archive_builder(source)
+        .into_inner()
+        .expect("backup archive")
+}
+
+fn backup_archive_builder(source: &GuestInventory) -> tar::Builder<Vec<u8>> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for entry in &source.metadata {
+        if entry.file_type != 'd' {
+            continue;
+        }
+        let archive_path = if entry.path == "/sandbox" {
+            ".".to_string()
+        } else {
+            archive_relative_path(entry)
+        };
+        append_archive_entry(&mut builder, entry, &archive_path, Vec::new());
+    }
+    let checksums = source
+        .checksums
+        .iter()
+        .map(|checksum| (checksum.path.as_str(), checksum))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for entry in &source.metadata {
+        if entry.file_type != 'f' || !checksums.contains_key(entry.path.as_str()) {
+            continue;
+        }
+        let checksum = checksums[entry.path.as_str()];
+        let content = content_for_checksum(checksum);
+        append_archive_entry(&mut builder, entry, &archive_relative_path(entry), content);
+    }
+    builder
+}
+
+fn backup_archive_with_symlink(source: &GuestInventory, link: &GuestInventoryMetadata) -> Vec<u8> {
+    let mut builder = backup_archive_builder(source);
+    let mut header = tar::Header::new_gnu();
+    header
+        .set_path(archive_relative_path(link))
+        .expect("archive symlink path");
+    header.set_mode(link.mode);
+    header.set_size(0);
+    header.set_mtime(0);
+    header.set_entry_type(tar::EntryType::Symlink);
+    header
+        .set_link_name(&link.link_target)
+        .expect("link target");
+    header.set_cksum();
+    builder
+        .append(&header, std::io::empty())
+        .expect("archive symlink");
+    builder.into_inner().expect("backup archive with symlink")
+}
+
+fn archive_relative_path(entry: &GuestInventoryMetadata) -> String {
+    format!(
+        ".{}",
+        entry.path.strip_prefix("/sandbox").expect("sandbox path")
+    )
+}
+
+fn append_archive_entry(
+    builder: &mut tar::Builder<Vec<u8>>,
+    entry: &GuestInventoryMetadata,
+    path: &str,
+    content: Vec<u8>,
+) {
+    let mut header = tar::Header::new_gnu();
+    header.set_path(path).expect("archive path");
+    header.set_mode(entry.mode);
+    header.set_size(content.len() as u64);
+    header.set_mtime(0);
+    header.set_entry_type(if entry.file_type == 'd' {
+        tar::EntryType::Directory
+    } else {
+        tar::EntryType::Regular
+    });
+    header.set_cksum();
+    builder
+        .append(&header, content.as_slice())
+        .expect("archive entry");
+}
+
+fn content_for_checksum(checksum: &GuestChecksum) -> Vec<u8> {
+    let content = if checksum.path == "/sandbox/project/notes.txt" {
+        "user content"
+    } else if checksum.path == "/sandbox/.editorconfig" {
+        "dotfile"
+    } else if checksum.path == "/sandbox/.cache/tool/cache.bin" {
+        "cache"
+    } else if checksum.path == "/sandbox/.local/state/app/state.json" {
+        "state"
+    } else {
+        panic!("unexpected backup checksum path: {}", checksum.path);
+    };
+    assert_eq!(digest(content), checksum.sha256);
+    content.as_bytes().to_vec()
+}
+
+fn assert_no_published_backup(home: &Path) {
+    let source_directory = home
+        .join(".local/state/ods/backups/tier1")
+        .join(SOURCE_INSTANCE_ID);
+    if source_directory.exists() {
+        let entries = fs::read_dir(&source_directory).expect("failed backup directory");
+        assert_eq!(
+            entries.count(),
+            0,
+            "a failed backup must not publish an artifact"
+        );
     }
 }
 

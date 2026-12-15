@@ -517,7 +517,7 @@ deletable.
 
 ### M5.2 Mac migration-preflight acceptance gate
 
-The current Mac acceptance command is:
+The completed M5.2 Mac acceptance command was:
 
 ```sh
 ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
@@ -535,6 +535,75 @@ mutates, deletes either sandbox, makes the default deletable, or starts Tier2. W
 `0.1.11` requires a physical name for guest execution, ODS derives it only from the exact gateway
 instance ID and rechecks the exact identity after every read-only command. It emits one concise
 `PASS` or `FAIL` result and preserves the complete log.
+
+### `ods t1 backup`
+
+Create and verify a quiesced foreign-to-managed-default backup:
+
+```sh
+ods t1 backup --instance <exact-foreign-instance-id>
+```
+
+The command has no destination argument. The destination root is fixed to
+`$HOME/.local/state/ods/backups/tier1`, and each verified backup is published atomically under
+`<source-instance-id>/<archive-sha256>/`. A failed run removes its staging directory and never
+publishes an archive/manifest pair.
+
+The source is selected only by its exact gateway instance ID. The target is resolved only from the
+complete managed `default` role in ODS state and is required to retain exact managed-default
+occupancy throughout. Neither sandbox is adopted, uploaded to, copied into, reconciled, mutated, or
+deleted. The existing foreign source is never selected by its physical name, and `default` never
+becomes deletable.
+
+The only allowlisted guest source root is `/sandbox`. The command performs three complete
+metadata-and-checksum inventory passes around a single read-only tar stream. The first two passes
+must match before streaming; the third must match after streaming and is used to verify the
+archive. Every guest execution resolves the exact ID to its current unique physical name, uses
+`--no-tty --no-login-shell`, and rechecks exact identity and `Ready` phase afterward.
+
+Quiesced backup is intentionally stricter than migration preflight:
+
+- every source symlink is recorded with its exact target but is never followed or placed in the
+  archive;
+- every FIFO, socket, block, or character device fails closed, and every symlink or special archive
+  entry fails closed;
+- eligible entries are regular files and directories only;
+- credential-shaped files and Tier1-managed files are excluded from both checksumming and archive
+  membership;
+- duplicate, unnormalized, non-UTF-8, unsafe, unreadable, incomplete, and oversized inventory state
+  fails closed.
+
+The streamed archive contains only allowlisted directories and eligible regular files. The command
+records each file's path, size, canonical octal mode, and SHA-256; records archive size and
+SHA-256; records every source symlink's path, size, mode, and exact target without following it;
+and verifies every archive member against the third quiesced pass without extracting the archive.
+It writes `backup.tar` and a closed `backup.json` manifest with mode `0600` inside a `0700`
+destination directory. The manifest also records the exact source and target IDs, physical names,
+reviewed manifest digest, creation plan hash, exclusions, three-pass count, and canonical backup
+hash.
+
+Restoration, migration execution, adoption, deletion, and Tier2 work remain unimplemented. The
+backup is never extracted automatically, and both sandboxes must remain preserved until a separate
+reviewed migration milestone.
+
+### M5.3 Mac quiesced-backup acceptance gate
+
+The current Mac acceptance command is:
+
+```sh
+ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
+  SOURCE_INSTANCE_ID=4071fa3f-2a21-4108-8d50-d122eafac2c8 \
+  "$CHECKOUT/scripts/mac-quiesced-backup-gate.sh"
+```
+
+`ODS`, `CHECKOUT`, and `SOURCE_INSTANCE_ID` are explicit inputs. The gate verifies the reviewed
+binary checksum, profile manifest digest, clean checkout, and OpenShell `0.1.11`. It runs the
+read-only M5.2 preflight before and after backup, requires the same plan hash, runs only the
+exact-ID M5.3 backup command, verifies `backup.json` and the archive checksum, lists the tar
+without extraction, and proves gateway, sandbox, provider, base-policy, and effective-policy
+snapshots unchanged. It intentionally does not compare the entire ODS state directory because the
+backup is the expected host-side state change. It emits one concise `PASS` or `FAIL` result and
+preserves the complete log. It does not run the older drift-inducing `scripts/mac-gate.sh`.
 
 ### `ods t1 verify`
 
@@ -675,8 +744,8 @@ The tier1 rule is narrower still: ordinary tier1 deletion is never implemented. 
 
 ## 10. Backup and Migration
 
-Backup and migration execution are future phases, not v1. M5.1 supplies only the read-only
-foreign-to-managed migration preflight described in the command surface.
+Migration execution remains a future phase. M5.1 supplies the read-only preflight and M5.3 supplies
+the quiesced backup described in the command surface.
 
 When implemented:
 

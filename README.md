@@ -68,7 +68,7 @@ Full runbook: [`docs/tier2.md`](docs/tier2.md). **Status: draft -- designed, nev
 ## Further Reading
 
 - [`docs/tier1.md`](docs/tier1.md) -- Tier 1 daily-driver runbook: providers, repos layout, lifecycle. Push is an opt-in addendum.
-- [`docs/ods.md`](docs/ods.md) -- Proposed host-only `ods` manager for reproducible tier1 bring-up and guarded disposable test roles; tier2, backup, and ordinary tier1 deletion remain deferred.
+- [`docs/ods.md`](docs/ods.md) -- Proposed host-only `ods` manager for reproducible tier1 bring-up, guarded disposable test roles, and quiesced foreign-to-managed backup; migration execution, Tier2, and ordinary tier1 deletion remain deferred.
 - [`docs/ods-implementation.md`](docs/ods-implementation.md) -- Durable implementation decisions, milestones, gates, and progress ledger for `ods`.
 - [`docs/tier2.md`](docs/tier2.md) -- Tier 2 blast-chamber runbook: spin-up, read-only `gh` PAT, self-hosted LLM profiles, harvest & delete. **Draft -- untested.**
 - [`docs/lifecycle.md`](docs/lifecycle.md) -- Daily `stop`/`start`, `sync` before stop, userland updates, and VM-to-VM base-image migration.

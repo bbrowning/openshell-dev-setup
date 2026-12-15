@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: M5.2 implementation, local validation, and Mac acceptance complete.**
+> **Status: M5.3 implementation and local validation complete; Mac acceptance pending.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,15 +8,19 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: await explicit authorization for the next coherent slice. M5.1 and M5.2 are
-  read-only only. The existing foreign `tier1` and managed `ods-tier1-default` remain protected;
-  never adopt, mutate, or delete either one outside reviewed lifecycle operations.
+- Next action: transfer the reviewed Apple Silicon binary and clean checkout, then run the one-command
+  M5.3 Mac gate. The existing foreign `tier1` and managed `ods-tier1-default` remain protected;
+  never adopt, mutate, or delete either one.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `07194aeb02eaa769fb174860ca8a1289742f1a81165aed138a5add5d7c53cdb5`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256
+  `21745a8a6d631cc0c9c5856bc16c7bf4cff1b795bfa33592d905b47157b3faf8`. The M5.3
+  `cargo zigbuild --release --target
+  aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning
+  because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -29,6 +33,16 @@
   reports destination collisions, and emits a zero-command canonical dry-run plan.
 - M5.2 adds `scripts/mac-migration-preflight-gate.sh`, the strict one-command Mac read-only
   acceptance gate. It does not run the older drift-inducing M4.5 `scripts/mac-gate.sh`.
+- M5.3 adds `ods t1 backup --instance <exact-foreign-instance-id>`. It creates and verifies a
+  quiesced host-side archive at the fixed root
+  `$HOME/.local/state/ods/backups/tier1`, uses `/sandbox` as the only allowlisted guest source root,
+  records file and archive checksums, records but never archives source symlinks, and fails closed
+  on special files, credential-shaped content, archive symlinks, quiescence drift, corrupt archives,
+  and incomplete published state.
+- M5.3 also adds `scripts/mac-quiesced-backup-gate.sh`. It requires explicit `ODS`, `CHECKOUT`, and
+  exact `SOURCE_INSTANCE_ID` inputs, verifies the reviewed binary/profile, requires identical
+  before/after migration-preflight hashes, verifies the archive without extraction, and proves both
+  sandboxes and their policies unchanged. It does not run `scripts/mac-gate.sh`.
 - The Mac M5.2 migration-preflight gate returned `PASS` with OpenShell `0.1.11`. It verified the
   reviewed binary and profile, emitted a zero-command dry-run plan, and proved all gateway,
   sandbox, provider, policy, and ODS-state snapshots unchanged.
@@ -56,6 +70,8 @@
   about two dozen.
 - The ninth Mac M5.2 attempt returned `PASS` with the streamed checksum binary and unchanged
   before/after snapshots.
+- The Mac M5.3 gate has not yet run. Run it only with the reviewed exact foreign ID; never select
+  the source by its physical name.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -939,6 +955,92 @@ Validation record:
 - Mac M5.2 ninth attempt: `PASS` (2026-12-15) with the streamed checksum binary; the gate reported
   dry-run mode, zero commands, and unchanged before/after snapshots.
 
+### M5.3 — Quiesced backup
+
+Deliverables:
+
+- `ods t1 backup --instance <exact-foreign-instance-id>` creates and verifies a host-side quiesced
+  backup of the foreign source for the protected managed default.
+- The destination root is fixed to `$HOME/.local/state/ods/backups/tier1`; no destination argument
+  exists. Each verified backup is atomically published under
+  `<source-instance-id>/<archive-sha256>/` as `backup.tar` plus closed `backup.json`.
+- The only allowlisted guest source root is `/sandbox`. Tier1-managed and credential-shaped files are
+  excluded from checksumming and archive membership.
+- The command performs three full metadata-and-checksum passes: two identical passes before the
+  streamed tar and one identical pass afterward. It rejects source drift, identity drift, unsafe
+  paths, incomplete records, unreadable files, special files, and oversized inventories.
+- The stream is a single read-only `find | tar` guest command. OpenShell `0.1.11` is invoked with the
+  physical name derived only from the exact gateway ID, using `--no-tty --no-login-shell`, and ODS
+  rechecks exact identity and `Ready` phase after the stream.
+- The archive records and verifies each file's SHA-256, size, and mode; archive SHA-256 and size; the
+  source and target IDs/names; manifest and creation-plan hashes; all source symlink paths, sizes,
+  modes, and exact targets; exclusions; and the three-pass count in a canonical backup hash.
+- Source symlinks are recorded for completeness but are never followed and never placed in the
+  archive. The archive verifier rejects any symlink or special archive entry. This permits the
+  known package-manager links in the foreign source without making restoration claims about them.
+- Verification parses the tar without extraction and rejects duplicate, missing, unexpected,
+  symlinked, special, mode-mismatched, size-mismatched, or checksum-mismatched entries.
+- Failure deletes the staging directory and publishes no archive/manifest pair. Success sets the
+  destination directory to `0700` and both files to `0600`.
+- `scripts/mac-quiesced-backup-gate.sh` requires explicit `ODS`, `CHECKOUT`, and exact
+  `SOURCE_INSTANCE_ID` inputs, checks the reviewed binary/profile and OpenShell `0.1.11`, runs
+  M5.2 preflight before and after backup, requires an identical plan hash, verifies the archive
+  without extraction, and compares gateway, sandbox, provider, base-policy, and effective-policy
+  snapshots. It does not compare the ODS state tree because the backup is the intended host state
+  change. It never runs the older `scripts/mac-gate.sh`.
+
+Safety boundary:
+
+- The foreign source is selected only by the exact gateway instance ID; `tier1` is never a selector.
+- The source remains foreign and is only read.
+- The managed default is resolved only from complete ODS state and exact occupancy checks.
+- Neither sandbox is adopted, copied into, uploaded to, reconciled, mutated, stopped, or deleted.
+- `default` remains protected and non-deletable.
+- No restore, migration execution, adoption, deletion, or Tier2 path is implemented.
+
+Tests:
+
+- `tests/migration_preflight.rs` proves successful atomic creation and independent verification,
+  fixed-root placement, `0700`/`0600` modes, credential/managed exclusions, idempotence, exact-ID
+  selection, physical-name rejection, managed-default rejection, recorded source symlinks,
+  archive-symlink rejection, quiescence-drift rejection, corrupt-stream rejection, and no published
+  artifact after failure.
+- `tests/mac_quiesced_backup_gate.rs` proves the Mac gate contract, exact reviewed source ID,
+  explicit inputs, fixed destination root, read-only tar listing, three-pass output, preservation
+  assertions, and absence of create/reconcile/delete/adopt/extract/physical-name paths.
+
+Review record:
+
+- **Security — PASS:** exact-ID selection and rechecks, fixed source/destination roots, symlink and
+  special-file rejection, credential/managed exclusions, no source mutation, no automatic
+  extraction, and no adoption/deletion path.
+- **UX — PASS:** one command, explicit inputs, concise verified result, fixed destination, clear
+  checksum/quiescence/verification failures, and one final `PASS`/`FAIL` plus preserved log on Mac.
+- **Reliability — PASS:** three-pass quiescence, exact archive verification, canonical manifest
+  hashing, atomic staging, no incomplete publication, and identical-backup idempotence.
+- **Mac integration — PASS:** the gate uses only standard macOS tools plus `git`, `ssh`/`scp`
+  delivery artifacts, `shasum`, and OpenShell; it requires no development toolchain.
+- No blocker or should-fix finding remains open.
+
+Validation record:
+
+- `cargo fmt --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --all-targets`
+- `git diff --check`
+- `cargo zigbuild --release --target aarch64-apple-darwin`
+- Apple Silicon binary SHA-256:
+  `21745a8a6d631cc0c9c5856bc16c7bf4cff1b795bfa33592d905b47157b3faf8`
+- Mac M5.3 acceptance: pending
+
+Mac action:
+
+```zsh
+ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
+  SOURCE_INSTANCE_ID=4071fa3f-2a21-4108-8d50-d122eafac2c8 \
+  "$CHECKOUT/scripts/mac-quiesced-backup-gate.sh"
+```
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -965,6 +1067,7 @@ Validation record:
 | M4.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Choose the next coherent vertical slice; preserve the existing foreign `tier1` |
 | M5.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the existing foreign `tier1`; do not start Tier2 |
 | M5.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.2 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the existing foreign `tier1`; do not start Tier2 |
+| M5.3 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the exact-ID Mac M5.3 gate; preserve both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
 
 ## 5. Session Reset Protocol
 

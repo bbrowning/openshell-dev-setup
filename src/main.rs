@@ -118,6 +118,12 @@ enum Tier1Command {
         #[arg(long)]
         instance: String,
     },
+    /// Create and verify a quiesced foreign-to-managed default backup
+    Backup {
+        /// Exact foreign gateway sandbox instance ID
+        #[arg(long)]
+        instance: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -177,6 +183,9 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Tier1Command::MigrationPreflight { instance } => {
                 run_migration_preflight(&selection, &instance).map(|output| print!("{output}"))
+            }
+            Tier1Command::Backup { instance } => {
+                run_backup(&selection, &instance).map(|output| print!("{output}"))
             }
         },
     }
@@ -407,6 +416,26 @@ fn run_migration_preflight(
     Ok(preflight.human_readable())
 }
 
+fn run_backup(selection: &ProfileSelection, instance_id: &str) -> Result<String, String> {
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let backup = migration::quiesced_backup(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        instance_id,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(backup.manifest.human_readable(&backup.archive_path))
+}
+
 fn ensure_test_role(role: Role) -> Result<(), String> {
     if role == Role::Test {
         Ok(())
@@ -570,6 +599,20 @@ mod tests {
         };
 
         assert_eq!(instance, "4071fa3f-2a21-4108-8d50-d122eafac2c8");
+    }
+
+    #[test]
+    fn backup_accepts_exact_instance_id() {
+        let cli = Cli::try_parse_from(["ods", "t1", "backup", "--instance", "foreign-instance"])
+            .expect("backup command should parse");
+        let Command::T1 {
+            command: Tier1Command::Backup { instance },
+        } = cli.command
+        else {
+            panic!("expected tier1 backup command");
+        };
+
+        assert_eq!(instance, "foreign-instance");
     }
 
     #[test]
