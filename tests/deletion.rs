@@ -265,9 +265,61 @@ fn mismatched_requested_id_fails_closed_without_gateway_or_state_changes() {
     .expect_err("mismatched ID must not delete");
 
     assert!(
+        error.to_string().contains("tier1 delete is invalid"),
+        "{error}"
+    );
+    assert!(
         error
             .to_string()
-            .contains("requested instance ID does not match host state"),
+            .contains("requested instance ID 'wrong-instance' does not match host state"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("pass the exact managed/test instance ID"),
+        "{error}"
+    );
+    assert!(adapter.executed_plan_commands().is_empty());
+    assert_lifecycle_files_present(home.path());
+
+    drop(repository);
+}
+
+#[test]
+fn physical_name_as_instance_id_gets_an_explicit_delete_error() {
+    let (repository, repository_root, manifest, host_config, home) = completed_environment();
+    let adapter = healthy_adapter(&repository_root, &manifest, &host_config);
+
+    let error = lifecycle::delete(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        deletion_target(Role::Test, "ods-tier1-test"),
+        &adapter,
+        &adapter,
+    )
+    .expect_err("physical name must not delete");
+
+    assert!(
+        error.to_string().contains("tier1 delete is invalid"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("'ods-tier1-test' is the physical sandbox name, not an instance ID"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("run 'ods status' and pass the exact managed/test instance ID"),
+        "{error}"
+    );
+    assert!(
+        !error.to_string().contains("tier1 create/resume is invalid"),
         "{error}"
     );
     assert!(adapter.executed_plan_commands().is_empty());
