@@ -17,7 +17,7 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `0373ae28f50e9d2f1c0c8c10bc50628eee831515b8befb008144b3a990804951`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `07194aeb02eaa769fb174860ca8a1289742f1a81165aed138a5add5d7c53cdb5`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -48,6 +48,10 @@
 - The seventh Mac M5.2 attempt found a bind-mounted regular `.bash_history` file. Only differing
   directory device IDs are nested mounts; bind-mounted regular files and symlinks remain fully
   inventoryable.
+- The eighth Mac M5.2 attempt was interrupted after roughly 20 minutes because checksum batches of
+  64 paths produced thousands of OpenShell guest executions. Checksumming now uses one streamed
+  `find | xargs sha256sum` guest execution per inventory pass, keeping total OpenShell calls to
+  about two dozen.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -761,9 +765,11 @@ Implementation record:
   physical source name is displayed for context but is never used as a selector. Gateway identity is
   checked again after inventory passes.
 - The real adapter uses only fixed read-only guest commands:
-  `/usr/bin/find /sandbox -xdev -printf ...` and `/usr/bin/sha256sum --zero`, each logically scoped
-  to the exact instance ID. The find record includes the symlink target. OpenShell `0.1.11` requires
-  a physical name for `sandbox exec`, so ODS
+  `/usr/bin/find /sandbox -xdev -printf ...` and a single streamed
+  `/bin/sh -c` command that applies exclusions and pipes eligible paths to
+  `/usr/bin/xargs -0 -r /usr/bin/sha256sum --zero`. Each command is logically scoped to the exact
+  instance ID. The metadata find record includes the symlink target. OpenShell `0.1.11` requires a
+  physical name for `sandbox exec`, so ODS
   resolves that name from the exact ID, requires it to be unique, executes, and rechecks the exact
   ID, name, and phase. Both commands use `--no-tty --no-login-shell`. Metadata is parsed from
   NUL-delimited records; checksum paths are compared with the exact requested set.
@@ -775,6 +781,9 @@ Implementation record:
   explicit capacity failure.
 - Two complete passes are run for both source and target. The pass comparison includes metadata,
   eligible path set, and checksums. Any mismatch fails closed before plan construction.
+- Checksums use one streamed guest execution per inventory pass. A 5,000-path adapter regression
+  proves one `/bin/sh -c` invocation, and an executable stream test proves credential-shaped and
+  Tier1-managed paths are excluded before checksumming.
 - Credential-shaped paths and Tier1-managed upload destinations are excluded before checksum
   requests. Excluded paths are recorded with a reason but no size, mode, or digest.
 - Eligible entries are sorted canonically and classified as user content, dotfile, tool cache, or
@@ -901,7 +910,7 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `0373ae28f50e9d2f1c0c8c10bc50628eee831515b8befb008144b3a990804951`
+  `07194aeb02eaa769fb174860ca8a1289742f1a81165aed138a5add5d7c53cdb5`
 - Mac M5.2 first attempt: `FAIL` (2026-12-15) because OpenShell `0.1.11` reported
   `sandbox not found` when passed the exact gateway ID as the `sandbox exec -n` selector.
 - Mac M5.2 second attempt: `FAIL` (2026-12-15) with `guest inventory metadata has an invalid record
@@ -920,6 +929,9 @@ Validation record:
 - Mac M5.2 seventh attempt: `FAIL` (2026-12-15) because the foreign sandbox contained a
   bind-mounted regular `.bash_history` file on another device; the corrected binary inventorys
   mounted files and still rejects nested directory mounts.
+- Mac M5.2 eighth attempt: interrupted after roughly 20 minutes because 64-path checksum batches
+  generated thousands of OpenShell calls; the corrected binary streams each pass through one guest
+  execution and bounds total OpenShell calls to about two dozen.
 - Re-run the Mac M5.2 gate with the latest corrected binary; the result is pending.
 
 ## 4. Progress Ledger

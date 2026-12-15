@@ -37,6 +37,53 @@ pub enum StatusError {
     Validation { message: String },
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_checksum_stream_excludes_sensitive_and_managed_paths() {
+        let root = tempfile::tempdir().expect("temporary guest root");
+        let root_path = root.path().join("sandbox");
+        fs::create_dir_all(root_path.join(".ssh")).expect("ssh directory");
+        fs::write(root_path.join("normal.txt"), "normal").expect("normal file");
+        fs::write(root_path.join("Tokenized.txt"), "not exact token").expect("non-token file");
+        fs::write(root_path.join(".ssh/id_rsa"), "secret").expect("ssh key");
+        fs::write(root_path.join(".env"), "secret").expect("environment file");
+        fs::write(root_path.join("foo-token.txt"), "secret").expect("token file");
+        fs::write(root_path.join("certificate.pem"), "secret").expect("certificate");
+        fs::write(root_path.join("UPPERCASE.PEM"), "secret").expect("uppercase certificate");
+        fs::write(root_path.join(".ENV.PRODUCTION"), "secret").expect("environment variant");
+        let managed_path = root_path.join("managed.txt");
+        fs::write(&managed_path, "managed").expect("managed file");
+
+        let script = guest_checksum_script(
+            &root_path.display().to_string(),
+            &[managed_path.display().to_string()],
+        );
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("checksum stream");
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).expect("checksum output");
+        let checksums = parse_guest_checksums(&stdout).expect("parsed checksums");
+        let paths = checksums
+            .iter()
+            .map(|checksum| checksum.path.clone())
+            .collect::<BTreeSet<_>>();
+
+        assert_eq!(
+            paths,
+            BTreeSet::from([
+                root_path.join("Tokenized.txt").display().to_string(),
+                root_path.join("normal.txt").display().to_string(),
+            ])
+        );
+    }
+}
+
 fn invalid<T>(message: impl Into<String>) -> Result<T, StatusError> {
     Err(StatusError::Validation {
         message: message.into(),
@@ -121,6 +168,7 @@ pub trait OpenShellAdapter {
         &self,
         instance_id: &str,
         paths: &[GuestPath],
+        managed_exclusions: &[GuestPath],
     ) -> Result<Vec<GuestChecksum>, StatusError>;
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError>;
 }
@@ -796,7 +844,9 @@ impl OpenShellAdapter for MockOpenShell {
         &self,
         instance_id: &str,
         paths: &[GuestPath],
+        managed_exclusions: &[GuestPath],
     ) -> Result<Vec<GuestChecksum>, StatusError> {
+        let _ = managed_exclusions;
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -1637,6 +1687,7 @@ impl OpenShellAdapter for RealOpenShell {
         &self,
         instance_id: &str,
         paths: &[GuestPath],
+        managed_exclusions: &[GuestPath],
     ) -> Result<Vec<GuestChecksum>, StatusError> {
         if !is_safe_sandbox_id(instance_id) {
             return invalid("cannot checksum an unsafe sandbox instance ID");
@@ -1645,12 +1696,17 @@ impl OpenShellAdapter for RealOpenShell {
             return Ok(Vec::new());
         }
 
-        let mut output = String::new();
-        for chunk in paths.chunks(64) {
-            let mut args = vec!["/usr/bin/sha256sum".to_string(), "--zero".to_string()];
-            args.extend(chunk.iter().map(|path| path.as_ref().to_string()));
-            output.push_str(&self.run_guest_command_for_exact_id(instance_id, args)?);
-        }
+        let script = guest_checksum_script(
+            "/sandbox",
+            &managed_exclusions
+                .iter()
+                .map(|path| path.as_ref().to_string())
+                .collect::<Vec<_>>(),
+        );
+        let output = self.run_guest_command_for_exact_id(
+            instance_id,
+            vec!["/bin/sh".to_string(), "-c".to_string(), script],
+        )?;
 
         parse_guest_checksums(&output)
     }
@@ -1749,6 +1805,62 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
     }
 
     Ok(metadata)
+}
+
+fn guest_checksum_script(root: &str, managed_exclusions: &[String]) -> String {
+    let quoted_root = shell_single_quote(root);
+    let mut exclusions = vec![
+        "-ipath '*/.ssh'".to_string(),
+        "-ipath '*/.ssh/*'".to_string(),
+        "-ipath '*/.gnupg'".to_string(),
+        "-ipath '*/.gnupg/*'".to_string(),
+        "-ipath '*/.aws'".to_string(),
+        "-ipath '*/.aws/*'".to_string(),
+        "-ipath '*/.azure'".to_string(),
+        "-ipath '*/.azure/*'".to_string(),
+        "-ipath '*/.gcloud'".to_string(),
+        "-ipath '*/.gcloud/*'".to_string(),
+        "-ipath '*/.docker'".to_string(),
+        "-ipath '*/.docker/*'".to_string(),
+        "-ipath '*/.kube'".to_string(),
+        "-ipath '*/.kube/*'".to_string(),
+        "-iname '.env'".to_string(),
+        "-iname '.git-credentials'".to_string(),
+        "-iname '.llm.env'".to_string(),
+        "-iname '.netrc'".to_string(),
+        "-iname '.npmrc'".to_string(),
+        "-iname '.pypirc'".to_string(),
+        "-iname 'auth.json'".to_string(),
+        "-iname 'credentials'".to_string(),
+        "-iname 'credentials.json'".to_string(),
+        "-iname 'id_ecdsa'".to_string(),
+        "-iname 'id_ed25519'".to_string(),
+        "-iname 'id_rsa'".to_string(),
+        "-iname 'token.json'".to_string(),
+        "-iname 'token.txt'".to_string(),
+        "-iname '*.pem'".to_string(),
+        "-iname '*.key'".to_string(),
+        "-iname '*.p12'".to_string(),
+        "-iname '*.pfx'".to_string(),
+        "-iname '*.der'".to_string(),
+        "-iname '*.crt'".to_string(),
+        "-iname '*.cer'".to_string(),
+        "-iname '.env.*'".to_string(),
+        "-iregex '(^|.*[-_. /])(token|tokens|secret|secrets|credential|credentials|password|apikey|api_key)([-_. /].*|$)'"
+            .to_string(),
+    ];
+    for path in managed_exclusions {
+        exclusions.push(format!("-path {}", shell_single_quote(path)));
+    }
+
+    format!(
+        "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
+        exclusions.join(" -o ")
+    )
+}
+
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 fn parse_guest_checksums(output: &str) -> Result<Vec<GuestChecksum>, StatusError> {

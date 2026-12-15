@@ -192,6 +192,9 @@ case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
     printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
+  *"/bin/sh -c"*)
+    printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/user.txt
+    ;;
   *"find"*)
     printf '%s\0%s\0%s\0%s\0%s\0%s\0\0' d 4096 755 2 64768 /sandbox
     ;;
@@ -216,7 +219,7 @@ esac
         .expect("inventory metadata");
     let path = GuestPath::try_from("/sandbox/user.txt".to_string()).expect("guest path");
     let checksums = adapter
-        .read_guest_file_checksums("4071fa3f-2a21-4108-8d50-d122eafac2c8", &[path])
+        .read_guest_file_checksums("4071fa3f-2a21-4108-8d50-d122eafac2c8", &[path], &[])
         .expect("guest checksums");
 
     assert_eq!(metadata.len(), 1);
@@ -253,6 +256,64 @@ esac
         !command_lines
             .windows(3)
             .any(|window| window == ["sandbox", "provider", "list"]),
+        "{commands}"
+    );
+    assert_eq!(
+        command_lines
+            .iter()
+            .filter(|line| **line == "/bin/sh")
+            .count(),
+        1,
+        "{commands}"
+    );
+}
+
+#[test]
+fn real_adapter_uses_one_guest_stream_for_large_checksum_sets() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let command_path = directory.path().join("commands");
+    let paths = (0..5_000)
+        .map(|index| GuestPath::try_from(format!("/sandbox/file-{index}")).expect("guest path"))
+        .collect::<Vec<_>>();
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" >> {}
+case "$*" in
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    ;;
+  *"sha256sum"*)
+    printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/file-0
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+            command_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let checksums = adapter
+        .read_guest_file_checksums("4071fa3f-2a21-4108-8d50-d122eafac2c8", &paths, &[])
+        .expect("guest checksums");
+
+    assert_eq!(checksums.len(), 1);
+    let commands = fs::read_to_string(command_path).expect("recorded commands");
+    let command_lines = commands.lines().collect::<Vec<_>>();
+    assert_eq!(
+        command_lines
+            .iter()
+            .filter(|line| **line == "/bin/sh")
+            .count(),
+        1,
         "{commands}"
     );
 }

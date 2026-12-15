@@ -7,7 +7,7 @@ single acceptance gate.
 ## Artifacts
 
 - Binary: `target/aarch64-apple-darwin/release/ods`
-- SHA-256: `0373ae28f50e9d2f1c0c8c10bc50628eee831515b8befb008144b3a990804951`
+- SHA-256: `07194aeb02eaa769fb174860ca8a1289742f1a81165aed138a5add5d7c53cdb5`
 - Branch: `m2.3-tier1-verification`
 - Profile manifest digest:
   `1dcd0a3f8f5f00f177a9b59c515969d59a8135e0623e5a2df57f7d046495e545`

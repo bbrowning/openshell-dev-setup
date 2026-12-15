@@ -476,8 +476,10 @@ instance ID:
 
 1. `/usr/bin/find /sandbox -xdev -printf ...` records NUL-delimited path, type, size, mode,
    hard-link count, device ID, and symlink target.
-2. `/usr/bin/sha256sum --zero` records SHA-256 values only for files that remain eligible after
-   exclusions.
+2. A single `/bin/sh -c` stream runs `/usr/bin/find /sandbox -xdev ... -print0`, applies the same
+   credential and Tier1-managed exclusions, and pipes eligible paths to
+   `/usr/bin/xargs -0 -r /usr/bin/sha256sum --zero`. This is one OpenShell guest execution per
+   inventory pass; `xargs` may batch internally without creating additional OpenShell calls.
 
 OpenShell `0.1.11` accepts a physical sandbox name for `sandbox exec`, not a gateway instance ID.
 ODS therefore reads an ID/name/phase summary, requires the exact ID and a unique physical name,
@@ -501,6 +503,11 @@ size, canonical octal mode, SHA-256, and classification, while symlink entries r
 mode, target, and classification. Excluded entries record their path and reason.
 The reviewed inventory limit is 250,000 records and 64 MiB of command output per pass; larger
 inventories fail closed without truncation.
+
+Each inventory pass uses one metadata OpenShell execution and one streamed checksum OpenShell
+execution. ODS still performs its exact-ID gateway recheck around each guest execution. The total
+preflight OpenShell call count is therefore about two dozen calls, independent of
+the inventory size.
 
 The result is a canonical typed dry-run plan with a plan hash and zero commands. It reports path
 collisions against the managed-default destination but does not resolve them. M5.1 does not copy,

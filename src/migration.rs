@@ -418,6 +418,17 @@ fn read_inventory_pass(
 ) -> Result<InventoryPass, MigrationError> {
     let metadata = adapter.read_guest_inventory_metadata(instance_id)?;
     let metadata = validate_metadata(metadata)?;
+    let managed_exclusions = metadata
+        .values()
+        .filter(|entry| entry.file_type == 'f')
+        .filter(|entry| {
+            matches!(
+                exclusion_reason(&entry.path, rendered_plan),
+                Some(ExclusionReason::ManifestManaged)
+            )
+        })
+        .map(|entry| GuestPath::try_from(entry.path.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
     let eligible_paths = metadata
         .values()
         .filter(|entry| entry.file_type == 'f')
@@ -425,7 +436,8 @@ fn read_inventory_pass(
         .map(|entry| GuestPath::try_from(entry.path.clone()))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let checksums = adapter.read_guest_file_checksums(instance_id, &eligible_paths)?;
+    let checksums =
+        adapter.read_guest_file_checksums(instance_id, &eligible_paths, &managed_exclusions)?;
     validate_checksums(&checksums, &eligible_paths)?;
 
     Ok(InventoryPass {
