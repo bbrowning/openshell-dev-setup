@@ -258,6 +258,49 @@ esac
 }
 
 #[test]
+fn real_adapter_accepts_the_observed_mac_inventory_size() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let inventory_path = directory.path().join("inventory");
+    let mut inventory = String::with_capacity(22 * 1024 * 1024);
+    for index in 0..166_956 {
+        inventory.push_str(&format!("d\04096\0755\02\064768\0/sandbox/{index}\0"));
+    }
+    fs::write(&inventory_path, inventory).expect("inventory fixture");
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    ;;
+  *"find"*)
+    cat {}
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+            inventory_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let metadata = adapter
+        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .expect("real-sized inventory");
+
+    assert_eq!(metadata.len(), 166_956);
+    assert_eq!(metadata[0].path, "/sandbox/0");
+    assert_eq!(metadata.last().unwrap().path, "/sandbox/166955");
+}
+
+#[test]
 fn real_adapter_reports_inventory_record_count_for_malformed_output() {
     let directory = tempfile::tempdir().expect("temporary executable directory");
     let executable = directory.path().join("openshell");

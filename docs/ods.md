@@ -494,6 +494,8 @@ Tier1 plan are excluded before checksumming. Eligible files are classified as us
 dotfiles, tool caches, or
 generated state, and the plan records each path, file type, size, canonical octal mode, SHA-256,
 classification, and exclusion reason where applicable.
+The reviewed inventory limit is 250,000 records and 64 MiB of command output per pass; larger
+inventories fail closed without truncation.
 
 The result is a canonical typed dry-run plan with a plan hash and zero commands. It reports path
 collisions against the managed-default destination but does not resolve them. M5.1 does not copy,

@@ -1,7 +1,7 @@
 # `ods` Implementation Tracker
 
 > **Status: M5.2 implementation and local validation complete; Mac acceptance pending after the
-> OpenShell selector compatibility fix.**
+> OpenShell selector and inventory-capacity fixes.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -17,7 +17,7 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `d58097303f0dc00fc789f3106c7d8061f5ee2e0d7dffbce2e951c3729d9bb00d`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `41a86e6235da965c52591beb7edaea30b05b042498f665051aeebf954ae6d926`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -36,6 +36,9 @@
 - The second Mac M5.2 attempt reached the guest but failed while parsing inventory. OpenShell's
   automation guidance requires `--no-login-shell`; the inventory commands now also pass `--no-tty`
   so startup files and PTY behavior cannot alter the NUL-delimited output.
+- The third Mac M5.2 attempt parsed a well-formed 166,956-record inventory but exceeded the original
+  arbitrary 100,000-record cap. The reviewed cap is now 250,000 records, and size failures are
+  distinct from malformed-record failures.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -755,6 +758,9 @@ Implementation record:
   NUL-delimited records; checksum paths are compared with the exact requested set.
 - The inventory records each entry's device ID and rejects a nested mount point rather than silently
   omitting its contents because `find -xdev` does not cross filesystem boundaries.
+- The parser accepts up to 250,000 records and 64 MiB per pass. A record whose field count is not a
+  multiple of six is malformed; an otherwise valid inventory above 250,000 records reports an
+  explicit capacity failure.
 - Two complete passes are run for both source and target. The pass comparison includes metadata,
   eligible path set, and checksums. Any mismatch fails closed before plan construction.
 - Credential-shaped paths and Tier1-managed upload destinations are excluded before checksum
@@ -843,6 +849,8 @@ Implementation record:
   physical name is derived internally and rechecked after every guest command.
 - Inventory parse failures report the field count, six-field remainder, and output length so a
   framing or startup-output regression is diagnosable from the preserved gate log.
+- A real-sized test parses 166,956 records, matching the observed foreign sandbox inventory, and
+  remains below the 250,000-record cap.
 - `tests/mac_migration_preflight_gate.rs` exercises a mock Mac host, proves the exact preflight
   argv, proves all snapshot comparisons, rejects any `ods` reconcile/verify/create/delete call, and
   fails closed if the preflight reports a command.
@@ -870,11 +878,13 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `d58097303f0dc00fc789f3106c7d8061f5ee2e0d7dffbce2e951c3729d9bb00d`
+  `41a86e6235da965c52591beb7edaea30b05b042498f665051aeebf954ae6d926`
 - Mac M5.2 first attempt: `FAIL` (2026-12-15) because OpenShell `0.1.11` reported
   `sandbox not found` when passed the exact gateway ID as the `sandbox exec -n` selector.
 - Mac M5.2 second attempt: `FAIL` (2026-12-15) with `guest inventory metadata has an invalid record
   count`; the corrected binary now disables login-shell and PTY startup behavior.
+- Mac M5.2 third attempt: `FAIL` (2026-12-15) with a well-formed 166,956-record inventory above the
+  original 100,000-record cap; the corrected binary raises the reviewed cap to 250,000 records.
 - Re-run the Mac M5.2 gate with the latest corrected binary; the result is pending.
 
 ## 4. Progress Ledger
@@ -902,7 +912,7 @@ Validation record:
 | M4.4 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Preserve the existing foreign `tier1` |
 | M4.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Choose the next coherent vertical slice; preserve the existing foreign `tier1` |
 | M5.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the existing foreign `tier1`; do not start Tier2 |
-| M5.2 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac first and second attempts `FAIL` | Re-run the Mac M5.2 read-only acceptance gate with the latest binary checksum; preserve the existing foreign `tier1`; do not start Tier2 |
+| M5.2 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac first through third attempts `FAIL` | Re-run the Mac M5.2 read-only acceptance gate with the latest binary checksum; preserve the existing foreign `tier1`; do not start Tier2 |
 
 ## 5. Session Reset Protocol
 

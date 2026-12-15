@@ -21,7 +21,7 @@ use crate::{
 
 const MAX_VM_IDENTITY_FILE_BYTES: u64 = 4096;
 const MAX_INVENTORY_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_INVENTORY_ENTRIES: usize = 100_000;
+const MAX_INVENTORY_ENTRIES: usize = 250_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StatusError {
@@ -1684,10 +1684,17 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
         return invalid("guest inventory metadata output is malformed");
     }
     let field_count = fields.len();
-    if field_count % 6 != 0 || field_count / 6 > MAX_INVENTORY_ENTRIES {
+    if field_count % 6 != 0 {
         return invalid(format!(
             "guest inventory metadata has an invalid record count: {field_count} fields (remainder {}), output length {} bytes",
             field_count % 6,
+            output.len()
+        ));
+    }
+    let record_count = field_count / 6;
+    if record_count > MAX_INVENTORY_ENTRIES {
+        return invalid(format!(
+            "guest inventory metadata exceeds {MAX_INVENTORY_ENTRIES} entries: {record_count} entries, output length {} bytes",
             output.len()
         ));
     }
