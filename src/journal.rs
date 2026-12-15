@@ -381,7 +381,8 @@ pub fn command_phase(command: &PlanCommand) -> TransactionPhase {
         | PlanCommand::SetGuestFileMode { .. } => TransactionPhase::Uploading,
         PlanCommand::InstallPinnedTools { .. } => TransactionPhase::Installing,
         PlanCommand::AttachProvider { .. } => TransactionPhase::AttachingProviders,
-        PlanCommand::SandboxSync { .. }
+        PlanCommand::SetSandboxPolicy { .. }
+        | PlanCommand::SandboxSync { .. }
         | PlanCommand::SandboxStop { .. }
         | PlanCommand::SandboxDelete { .. } => TransactionPhase::Complete,
     }

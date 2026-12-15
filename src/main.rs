@@ -97,6 +97,12 @@ enum Tier1Command {
         #[arg(long, value_enum, default_value_t = Role::Default)]
         role: Role,
     },
+    /// Explicitly reconcile tier1 policy and pinned guest files
+    Reconcile {
+        /// Logical sandbox role
+        #[arg(long, value_enum, default_value_t = Role::Default)]
+        role: Role,
+    },
     /// Delete an exact managed tier1 test sandbox
     Delete {
         /// Logical sandbox role
@@ -152,6 +158,9 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             Tier1Command::Verify { role } => {
                 run_verify(&selection, role).map(|output| print!("{output}"))
+            }
+            Tier1Command::Reconcile { role } => {
+                run_reconcile(&selection, role).map(|output| print!("{output}"))
             }
             Tier1Command::Delete { role, instance } => {
                 run_delete(&selection, role, &instance).map(|output| print!("{output}"))
@@ -294,6 +303,37 @@ fn run_verify(selection: &ProfileSelection, role: Role) -> Result<String, String
     }
 
     Ok(output)
+}
+
+fn run_reconcile(selection: &ProfileSelection, role: Role) -> Result<String, String> {
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let outcome = lifecycle::reconcile(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        lifecycle_role(role),
+        &adapter,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+    let summary = outcome.summary;
+
+    Ok(format!(
+        "Tier1 {} reconcile complete.\nInstance ID: {}\nPhysical name: {}\nCreation plan hash: {}\nReconciliation plan hash: {}\nCommands: {}\n\n{}",
+        role_name(role),
+        summary.instance_id,
+        summary.physical_name,
+        summary.creation_plan_hash,
+        summary.reconciliation_plan_hash,
+        summary.command_count,
+        outcome.report.human_readable()
+    ))
 }
 
 fn run_delete(
@@ -479,7 +519,7 @@ mod tests {
 
     #[test]
     fn create_resume_and_verify_default_to_the_default_role() {
-        for command in ["create", "resume", "verify"] {
+        for command in ["create", "resume", "verify", "reconcile"] {
             let cli = Cli::try_parse_from(["ods", "t1", command])
                 .unwrap_or_else(|error| panic!("{command} should parse: {error}"));
             let Command::T1 {
@@ -492,7 +532,8 @@ mod tests {
             let role = match parsed_command {
                 Tier1Command::Create { role }
                 | Tier1Command::Resume { role }
-                | Tier1Command::Verify { role } => role,
+                | Tier1Command::Verify { role }
+                | Tier1Command::Reconcile { role } => role,
                 _ => panic!("expected {command} command"),
             };
             assert_eq!(role, Role::Default);
@@ -525,7 +566,8 @@ mod tests {
             let role = match parsed_command {
                 Tier1Command::Create { role }
                 | Tier1Command::Resume { role }
-                | Tier1Command::Verify { role } => role,
+                | Tier1Command::Verify { role }
+                | Tier1Command::Reconcile { role } => role,
                 _ => panic!("expected create command"),
             };
             assert_eq!(role, expected_role);

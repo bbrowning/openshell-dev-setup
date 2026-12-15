@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: implementation in progress — M0.1–M4.3 complete; explicit reconciliation is next.**
+> **Status: implementation in progress — M0.1–M4.4 implemented; M4.4 Mac gate pending.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -37,6 +37,7 @@ The reviews changed the design as follows:
 - `ods t1 create [--role default|test]`
 - `ods t1 resume [--role default|test]`
 - `ods t1 verify [--role default|test]`
+- `ods t1 reconcile [--role default|test]`
 - `ods t1 delete --role test --instance <exact-instance-id>`
 
 `--role` defaults to `default`. The initial implementation manages exactly two fixed roles:
@@ -45,8 +46,9 @@ The reviews changed the design as follows:
 - `test`: one disposable tier1 used to test `ods` itself.
 
 The current implementation has proven `test` create, resume, verify, and exact-ID delete, and has
-proven `default` create, resume, and verify on the Mac host. Deletion is never available for
-`default`, adopted, or foreign sandboxes.
+proven `default` create, resume, and verify on the Mac host. Explicit reconciliation is implemented
+and locally tested; its Mac positive gate is pending. Deletion is never available for `default`,
+adopted, or foreign sandboxes.
 
 ### Future phases
 
@@ -436,6 +438,24 @@ It must:
 2. Revalidate the sandbox instance ID.
 3. Re-run only missing phases.
 4. Fail if state is foreign, ambiguous, or absent.
+
+### `ods t1 reconcile`
+
+Explicitly reconcile only repairable drift for a complete, ODS-created, exact managed sandbox.
+
+It must:
+
+1. Verify the manifest digest, creation plan hash, provider identities, complete journal, and exact
+   gateway occupancy.
+2. Require a `Ready` sandbox with a verified VM image identity and verified provider identities.
+3. Render a canonical reconciliation plan bound to the exact instance ID, physical name, named
+   policy variant, and creation plan hash.
+4. Apply the named base policy only when its semantic hash differs.
+5. Upload or chmod only the manifest-pinned adapter and guest files whose hash or mode differs.
+6. Re-run verification and fail unless the sandbox is healthy.
+
+Reconciliation is unavailable for foreign, ambiguous, incomplete, or unauditable state. It never
+repairs immutable image, provider identity, effective-policy provider layers, or tool drift.
 
 ### `ods t1 verify`
 

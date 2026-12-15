@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M4.3 complete; explicit reconciliation is next.**
+> **Status: implementation started — M0.1–M4.4 implemented; M4.4 Mac gate pending.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,14 +8,15 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: await explicit authorization for M4.4 explicit reconciliation. The existing foreign
-  `tier1` and the new managed `ods-tier1-default` must both remain untouched.
+- Next action: run the M4.4 Mac positive gate with the locally committed implementation. The
+  existing foreign `tier1` and the managed `ods-tier1-default` must remain untouched except for the
+  explicit, reviewed reconciliation mutation.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `582f5caabd11b740a72b5ee7cae0c3bdef00dba1c3544adb8dfbfd0190418ffb`. The M4.3 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `beef413f3eec96612177cf15bbf9085d9a98c3ca7f39c549a3e298eeb6339777`. The M4.4 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -576,6 +577,22 @@ Acceptance:
 - Reconciliation is unavailable for foreign or unauditable sandboxes.
 - Required validation follows the standard M4 suite plus a Mac positive gate.
 
+Implementation record:
+
+- `ods t1 reconcile --role default|test` renders a canonical plan bound to the selected manifest
+  digest, creation plan hash, exact instance ID, physical name, named policy variant, policy
+  semantic hash, and typed commands.
+- Preflight requires complete ODS-created host state, a complete creation journal, exact occupancy,
+  a `Ready` sandbox, verified VM image identity, and verified provider identities.
+- The command repairs only named base-policy semantic drift and manifest-pinned guest adapter and
+  guest-file hash/mode drift. It re-runs verification and fails unless the result is healthy.
+- Foreign, ambiguous, incomplete, unauditable, image-drifted, and provider-drifted state fails
+  closed without executing reconciliation commands.
+- Local validation passed: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`;
+  `cargo test --all-targets`; `git diff --check`; and
+  `cargo zigbuild --release --target aarch64-apple-darwin` (known missing-SDK linker warning).
+- The M4.4 Mac positive gate is pending; do not mark the milestone complete until it passes.
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -598,7 +615,7 @@ Acceptance:
 | M4.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Start M4.2 profile resolution and release packaging; do not adopt the existing foreign `tier1` or implement tier2 |
 | M4.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for M4.3; do not adopt the existing foreign `tier1` |
 | M4.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.3 positive gate `PASS` | Await explicit authorization for M4.4; do not adopt the existing foreign `tier1` |
-| M4.4 | Not started | — | — | Await explicit authorization; add explicit reconciliation |
+| M4.4 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the Mac positive gate; do not adopt the existing foreign `tier1` |
 
 ## 5. Session Reset Protocol
 

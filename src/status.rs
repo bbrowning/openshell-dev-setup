@@ -483,9 +483,9 @@ pub struct MockOpenShell {
     created_instance_id: String,
     created_sandbox: Rc<RefCell<Option<GatewaySandbox>>>,
     execution_log: Rc<RefCell<Vec<PlanCommand>>>,
-    base_policy: Option<String>,
-    effective_policy: Option<String>,
-    guest_files: BTreeMap<String, MockGuestFile>,
+    base_policy: Rc<RefCell<Option<String>>>,
+    effective_policy: Rc<RefCell<Option<String>>>,
+    guest_files: Rc<RefCell<BTreeMap<String, MockGuestFile>>>,
     tool_versions: Option<String>,
 }
 
@@ -539,9 +539,9 @@ impl MockOpenShell {
             created_instance_id: "test-instance".to_string(),
             created_sandbox: Rc::new(RefCell::new(None)),
             execution_log: Rc::new(RefCell::new(Vec::new())),
-            base_policy: None,
-            effective_policy: None,
-            guest_files: BTreeMap::new(),
+            base_policy: Rc::new(RefCell::new(None)),
+            effective_policy: Rc::new(RefCell::new(None)),
+            guest_files: Rc::new(RefCell::new(BTreeMap::new())),
             tool_versions: None,
         })
     }
@@ -595,23 +595,23 @@ impl MockOpenShell {
         self.execution_log.borrow().clone()
     }
 
-    pub fn with_base_policy(mut self, policy: impl Into<String>) -> Self {
-        self.base_policy = Some(policy.into());
+    pub fn with_base_policy(self, policy: impl Into<String>) -> Self {
+        *self.base_policy.borrow_mut() = Some(policy.into());
         self
     }
 
-    pub fn with_effective_policy(mut self, policy: impl Into<String>) -> Self {
-        self.effective_policy = Some(policy.into());
+    pub fn with_effective_policy(self, policy: impl Into<String>) -> Self {
+        *self.effective_policy.borrow_mut() = Some(policy.into());
         self
     }
 
     pub fn with_guest_file(
-        mut self,
+        self,
         path: impl Into<String>,
         hash: impl Into<String>,
         mode: impl Into<String>,
     ) -> Self {
-        self.guest_files.insert(
+        self.guest_files.borrow_mut().insert(
             path.into(),
             MockGuestFile {
                 hash: hash.into(),
@@ -671,6 +671,7 @@ impl OpenShellAdapter for MockOpenShell {
 
     fn read_base_policy(&self, sandbox_name: &str) -> Result<String, StatusError> {
         self.base_policy
+            .borrow()
             .clone()
             .ok_or_else(|| StatusError::Validation {
                 message: format!("mock OpenShell has no base policy for '{sandbox_name}'"),
@@ -679,6 +680,7 @@ impl OpenShellAdapter for MockOpenShell {
 
     fn read_effective_policy(&self, sandbox_name: &str) -> Result<String, StatusError> {
         self.effective_policy
+            .borrow()
             .clone()
             .ok_or_else(|| StatusError::Validation {
                 message: format!("mock OpenShell has no effective policy for '{sandbox_name}'"),
@@ -691,6 +693,7 @@ impl OpenShellAdapter for MockOpenShell {
         path: &GuestPath,
     ) -> Result<String, StatusError> {
         self.guest_files
+            .borrow()
             .get(path.as_ref())
             .map(|file| format!("{}  {}\n", file.hash, path.as_ref()))
             .ok_or_else(|| StatusError::Validation {
@@ -704,6 +707,7 @@ impl OpenShellAdapter for MockOpenShell {
         path: &GuestPath,
     ) -> Result<String, StatusError> {
         self.guest_files
+            .borrow()
             .get(path.as_ref())
             .map(|file| format!("{}\n", file.mode))
             .ok_or_else(|| StatusError::Validation {
@@ -750,6 +754,56 @@ impl PlanExecutor for MockOpenShell {
                         created.attached_providers.push(name.clone());
                     }
                 }
+                Ok(ExecutionOutcome::Completed)
+            }
+            PlanCommand::SetSandboxPolicy { policy, .. } => {
+                let policy_text = std::fs::read_to_string(context.repository_root.join(policy))?;
+                *self.base_policy.borrow_mut() = Some(policy_text);
+                Ok(ExecutionOutcome::Completed)
+            }
+            PlanCommand::UploadGuestFile {
+                source,
+                destination,
+                ..
+            } => {
+                let source_path = source.as_ref().trim_start_matches("repo://");
+                let contents = std::fs::read(context.repository_root.join(source_path))?;
+                let hash = format!("sha256:{:x}", Sha256::digest(&contents));
+                let mut guest_files = self.guest_files.borrow_mut();
+                let guest_file = guest_files
+                    .entry(destination.as_ref().to_string())
+                    .or_insert(MockGuestFile {
+                        hash: hash.clone(),
+                        mode: "0000".to_string(),
+                    });
+                guest_file.hash = hash;
+                Ok(ExecutionOutcome::Completed)
+            }
+            PlanCommand::UploadRenderedFile {
+                source,
+                destination,
+                ..
+            } => {
+                let contents = std::fs::read(context.repository_root.join(source))?;
+                let hash = format!("sha256:{:x}", Sha256::digest(&contents));
+                let mut guest_files = self.guest_files.borrow_mut();
+                let guest_file = guest_files
+                    .entry(destination.as_ref().to_string())
+                    .or_insert(MockGuestFile {
+                        hash: hash.clone(),
+                        mode: "0000".to_string(),
+                    });
+                guest_file.hash = hash;
+                Ok(ExecutionOutcome::Completed)
+            }
+            PlanCommand::SetGuestFileMode { path, mode, .. } => {
+                let mut guest_files = self.guest_files.borrow_mut();
+                let guest_file = guest_files.get_mut(path.as_ref()).ok_or_else(|| {
+                    crate::execution::ExecutionError::Validation {
+                        message: format!("mock guest file '{}' is absent", path.as_ref()),
+                    }
+                })?;
+                guest_file.mode = mode.as_ref().to_string();
                 Ok(ExecutionOutcome::Completed)
             }
             PlanCommand::SandboxSync {

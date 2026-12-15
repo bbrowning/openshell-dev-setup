@@ -738,7 +738,7 @@ fn parse_mise_output(output: &str) -> Result<BTreeMap<String, MiseTool>, Verific
     Ok(tools)
 }
 
-fn parse_sha256_output(
+pub(crate) fn parse_sha256_output(
     output: &str,
     path: &GuestPath,
 ) -> Result<String, crate::status::StatusError> {
@@ -763,7 +763,7 @@ fn parse_sha256_output(
     Ok(format!("sha256:{hash}"))
 }
 
-fn parse_mode_output(output: &str) -> Result<u32, crate::status::StatusError> {
+pub(crate) fn parse_mode_output(output: &str) -> Result<u32, crate::status::StatusError> {
     let output = output.trim_end();
     if output.is_empty() || !output.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(crate::status::StatusError::Validation {

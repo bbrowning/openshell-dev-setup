@@ -1,5 +1,4 @@
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::{collections::BTreeSet, fs, path::Path};
 
 use serde::Serialize;
 
@@ -9,12 +8,20 @@ use crate::{
     journal::{CreationJournal, JournalStore, JournalTransaction, ResumePoint},
     manifest::{Manifest, Role},
     occupancy::{self, Occupancy},
-    plan::{self, HostConfig, Plan, PlanCommand},
-    status::{self, OpenShellAdapter, ProviderIdentityStatus, StatusReport},
+    plan::{self, GuestFileReconciliation, HostConfig, Plan, PlanCommand},
+    status::{
+        self, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus, SandboxClassification,
+        StatusReport,
+    },
+    verify::{self, VerificationStatus},
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum LifecycleError {
+    #[error(transparent)]
+    Manifest(#[from] crate::manifest::ManifestError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error(transparent)]
     Plan(#[from] plan::PlanError),
     #[error(transparent)]
@@ -27,6 +34,8 @@ pub enum LifecycleError {
     HostState(#[from] HostStateError),
     #[error(transparent)]
     Execution(#[from] crate::execution::ExecutionError),
+    #[error(transparent)]
+    Verification(#[from] crate::verify::VerificationError),
     #[error("tier1 create/resume is invalid: {message}")]
     Validation { message: String },
     #[error("tier1 delete is invalid: {message}")]
@@ -78,6 +87,21 @@ pub struct DeletionSummary {
     pub physical_name: String,
     pub creation_plan_hash: String,
     pub deletion_plan_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconciliationSummary {
+    pub instance_id: String,
+    pub physical_name: String,
+    pub creation_plan_hash: String,
+    pub reconciliation_plan_hash: String,
+    pub command_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconciliationOutcome {
+    pub summary: ReconciliationSummary,
+    pub report: verify::VerificationReport,
 }
 
 pub struct DeletionTarget {
@@ -240,6 +264,86 @@ pub fn delete(
     })
 }
 
+pub fn reconcile(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &HostConfig,
+    home: &Path,
+    role: Role,
+    adapter: &dyn OpenShellAdapter,
+    executor: &dyn PlanExecutor,
+) -> Result<ReconciliationOutcome, LifecycleError> {
+    let rendered_plan = plan::render(repository_root, manifest, role, host_config)?;
+    let store = JournalStore::for_home_and_role(home, role);
+    let transaction = store.begin_transaction()?;
+    let host_state = transaction
+        .read_host_state()?
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "host state is absent".to_string(),
+        })?;
+    let journal = transaction
+        .read_journal()?
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "creation journal is absent".to_string(),
+        })?;
+    let role_state = validate_reconciliation_state(
+        repository_root,
+        &host_state,
+        host_config,
+        &journal,
+        &rendered_plan,
+        manifest,
+    )?;
+    let physical_name = physical_name(&rendered_plan)?;
+    validate_reconciliation_occupancy(&host_state, role_state, physical_name, adapter)?;
+    run_reconciliation_status_preflight(
+        repository_root,
+        manifest,
+        host_config,
+        home,
+        role,
+        adapter,
+    )?;
+
+    let policy_needs_reconciliation =
+        base_policy_needs_reconciliation(adapter, physical_name, repository_root, manifest, role)?;
+    let guest_files = guest_file_reconciliations(adapter, physical_name, manifest)?;
+    let reconciliation_plan = plan::render_reconciliation(
+        &rendered_plan,
+        &role_state.instance_id,
+        policy_needs_reconciliation,
+        guest_files,
+    )?;
+    let context = ExecutionContext {
+        repository_root,
+        manifest,
+        host_config,
+    };
+    for command in &reconciliation_plan.commands {
+        executor.execute(command, context)?;
+    }
+    drop(transaction);
+
+    let report = verify::run(repository_root, manifest, host_config, home, role, adapter)?;
+    if report.status != VerificationStatus::Healthy {
+        return invalid(format!(
+            "reconciliation did not restore a healthy sandbox:\n{}",
+            report.human_readable()
+        ));
+    }
+
+    Ok(ReconciliationOutcome {
+        summary: ReconciliationSummary {
+            instance_id: role_state.instance_id.clone(),
+            physical_name: physical_name.to_string(),
+            creation_plan_hash: rendered_plan.plan_hash.to_string(),
+            reconciliation_plan_hash: reconciliation_plan.plan_hash.to_string(),
+            command_count: reconciliation_plan.commands.len(),
+        },
+        report,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_remaining(
     transaction: &JournalTransaction<'_>,
@@ -369,6 +473,212 @@ fn run_status_preflight(
     }
 
     Ok(verified_provider_ids(manifest, role, &report))
+}
+
+fn run_reconciliation_status_preflight(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &HostConfig,
+    home: &Path,
+    role: Role,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<(), LifecycleError> {
+    let report = status::run_with_manifest(repository_root, manifest, host_config, home, adapter)?;
+    require_check(&report, "openshell-cli-version")?;
+    require_check(&report, "gateway-reachable")?;
+    if !report.ok {
+        return invalid(format!(
+            "status preflight failed; image or provider identity drift is not reconcilable:\n{}",
+            report.human_readable()
+        ));
+    }
+
+    let sandbox = report
+        .sandboxes
+        .iter()
+        .find(|sandbox| {
+            sandbox.classification
+                == match role {
+                    Role::Default => SandboxClassification::Default,
+                    Role::Test => SandboxClassification::Test,
+                }
+        })
+        .ok_or_else(|| LifecycleError::Validation {
+            message: format!(
+                "gateway is missing the exact managed/{} sandbox",
+                role_name(role)
+            ),
+        })?;
+    if sandbox.image_identity != ImageIdentityStatus::Verified {
+        return invalid("managed sandbox image identity is not verified");
+    }
+    for provider in &report.providers {
+        if !provider.present || provider.identity != ProviderIdentityStatus::Verified {
+            return invalid(format!(
+                "provider '{}' identity is not verified: {}",
+                provider.id, provider.detail
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_reconciliation_occupancy(
+    host_state: &HostState,
+    role_state: &RoleState,
+    physical_name: &str,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<(), LifecycleError> {
+    let sandboxes = adapter.list_sandboxes()?;
+    let preflight = occupancy::check(role_state.role, physical_name, Some(host_state), &sandboxes)?;
+    if preflight.classification != Occupancy::managed(role_state.role)
+        || preflight.selected_instance_id.as_deref() != Some(role_state.instance_id.as_str())
+    {
+        return invalid(format!(
+            "instance '{}' is not the exact managed/{} sandbox; found {}",
+            role_state.instance_id,
+            role_name(role_state.role),
+            preflight.classification
+        ));
+    }
+
+    let sandbox = sandboxes
+        .iter()
+        .find(|sandbox| sandbox.id == role_state.instance_id)
+        .ok_or_else(|| LifecycleError::Validation {
+            message: format!(
+                "gateway is missing exact instance '{}'",
+                role_state.instance_id
+            ),
+        })?;
+    if sandbox.name != physical_name {
+        return invalid(format!(
+            "gateway instance '{}' has unexpected physical name '{}'",
+            role_state.instance_id, sandbox.name
+        ));
+    }
+    if sandbox.phase != "Ready" {
+        return invalid(format!(
+            "gateway instance '{}' has unsupported phase '{}'",
+            role_state.instance_id, sandbox.phase
+        ));
+    }
+
+    Ok(())
+}
+
+fn validate_reconciliation_state<'a>(
+    repository_root: &Path,
+    host_state: &'a HostState,
+    host_config: &HostConfig,
+    journal: &CreationJournal,
+    rendered_plan: &Plan,
+    manifest: &Manifest,
+) -> Result<&'a RoleState, LifecycleError> {
+    host_state.validate()?;
+    let role_state = host_state
+        .roles
+        .iter()
+        .find(|role_state| role_state.role == rendered_plan.role)
+        .ok_or_else(|| LifecycleError::Validation {
+            message: format!(
+                "host state is missing the {} role",
+                role_name(rendered_plan.role)
+            ),
+        })?;
+
+    if role_state.provenance != Provenance::OdsCreated {
+        return invalid("role is not ods-created; foreign sandboxes cannot be reconciled");
+    }
+    if role_state.transaction_phase != TransactionPhase::Complete {
+        return invalid(format!(
+            "role is not a complete verified transaction; run 'ods t1 verify --role {}'",
+            role_name(rendered_plan.role)
+        ));
+    }
+    if role_state.manifest_digest != rendered_plan.manifest_digest {
+        return invalid("host state does not match the reviewed manifest");
+    }
+    if role_state.plan_hash.as_ref() != Some(&rendered_plan.plan_hash) {
+        return invalid("host state does not match the reviewed creation plan");
+    }
+    if role_state.resolved_image_digest != manifest.image.index_digest {
+        return invalid("host state does not match the manifest image digest");
+    }
+
+    let provider_identities =
+        expected_provider_identities(repository_root, manifest, host_config, rendered_plan)?;
+    if role_state.provider_identities != provider_identities {
+        return invalid("host state does not match the reviewed provider identities");
+    }
+
+    journal.validate_against_plan(rendered_plan)?;
+    if role_state.created_at < journal.created_at || role_state.created_at > journal.updated_at {
+        return invalid("host state creation metadata does not match the creation journal");
+    }
+    if journal.instance_id.as_deref() != Some(role_state.instance_id.as_str()) {
+        return invalid("host state and journal record different instance IDs");
+    }
+    if journal.resume_point(rendered_plan)? != ResumePoint::Verify {
+        return invalid("creation journal is incomplete");
+    }
+
+    Ok(role_state)
+}
+
+fn base_policy_needs_reconciliation(
+    adapter: &dyn OpenShellAdapter,
+    physical_name: &str,
+    repository_root: &Path,
+    manifest: &Manifest,
+    role: Role,
+) -> Result<bool, LifecycleError> {
+    let expected_policy = manifest.role_policy(role)?;
+    let expected_path = expected_policy
+        .source
+        .as_ref()
+        .trim_start_matches("repo://");
+    let expected_text = fs::read_to_string(repository_root.join(expected_path))?;
+    let expected_hash = crate::manifest::policy_semantic_hash_text(&expected_text)?;
+    let actual_text = adapter.read_base_policy(physical_name)?;
+    let actual_hash = crate::manifest::policy_semantic_hash_text(&actual_text)?;
+
+    Ok(actual_hash != expected_hash)
+}
+
+fn guest_file_reconciliations(
+    adapter: &dyn OpenShellAdapter,
+    physical_name: &str,
+    manifest: &Manifest,
+) -> Result<Vec<GuestFileReconciliation>, LifecycleError> {
+    let mut all_files = vec![manifest.guest_adapter.clone()];
+    all_files.extend(manifest.guest_files.iter().cloned());
+    let mut reconciliations = Vec::new();
+
+    for file in all_files {
+        let actual_hash = adapter
+            .read_guest_file_hash(physical_name, &file.destination)
+            .and_then(|output| verify::parse_sha256_output(&output, &file.destination))?;
+        let actual_mode = adapter
+            .read_guest_file_mode(physical_name, &file.destination)
+            .and_then(|output| verify::parse_mode_output(&output))?;
+        let expected_mode =
+            u32::from_str_radix(file.mode.as_ref(), 8).expect("manifest mode is valid octal");
+        let needs_upload = actual_hash != file.hash.to_string();
+        let needs_mode = actual_mode != expected_mode;
+        if needs_upload || needs_mode {
+            reconciliations.push(GuestFileReconciliation {
+                source: file.source,
+                destination: file.destination,
+                mode: file.mode,
+                needs_upload,
+                needs_mode,
+            });
+        }
+    }
+
+    Ok(reconciliations)
 }
 
 fn run_deletion_status_preflight(

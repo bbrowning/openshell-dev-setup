@@ -164,6 +164,29 @@ pub struct Plan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReconciliationPlan {
+    pub schema_version: u32,
+    pub role: Role,
+    pub manifest_digest: Digest,
+    pub creation_plan_hash: Digest,
+    pub instance_id: String,
+    pub physical_name: String,
+    pub policy_variant: String,
+    pub policy: PolicyArtifact,
+    pub commands: Vec<PlanCommand>,
+    pub plan_hash: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuestFileReconciliation {
+    pub source: RepoArtifact,
+    pub destination: GuestPath,
+    pub mode: FileMode,
+    pub needs_upload: bool,
+    pub needs_mode: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum PlanCommand {
     RenderProviderProfile {
@@ -194,6 +217,11 @@ pub enum PlanCommand {
         policy: String,
         policy_hash: Digest,
         image_reference: String,
+    },
+    SetSandboxPolicy {
+        sandbox: String,
+        policy: String,
+        policy_hash: Digest,
     },
     MakeDirectories {
         sandbox: String,
@@ -297,6 +325,17 @@ impl PlanCommand {
                 policy.clone(),
                 "--from".to_string(),
                 image_reference.clone(),
+            ]),
+            Self::SetSandboxPolicy {
+                sandbox, policy, ..
+            } => Some(vec![
+                "openshell".to_string(),
+                "policy".to_string(),
+                "set".to_string(),
+                sandbox.clone(),
+                "--policy".to_string(),
+                policy.clone(),
+                "--wait".to_string(),
             ]),
             Self::MakeDirectories {
                 sandbox,
@@ -557,6 +596,69 @@ pub fn render(
     })
 }
 
+pub fn render_reconciliation(
+    creation_plan: &Plan,
+    instance_id: &str,
+    policy_needs_reconciliation: bool,
+    guest_files: Vec<GuestFileReconciliation>,
+) -> Result<ReconciliationPlan, PlanError> {
+    let policy_variant =
+        creation_plan
+            .policy_variant
+            .as_deref()
+            .ok_or_else(|| PlanError::Validation {
+                message: "reconciliation requires a named policy variant".to_string(),
+            })?;
+    let physical_name = physical_name(creation_plan)?;
+    let mut commands = Vec::new();
+
+    if policy_needs_reconciliation {
+        commands.push(PlanCommand::SetSandboxPolicy {
+            sandbox: physical_name.to_string(),
+            policy: creation_plan
+                .policy
+                .source
+                .as_ref()
+                .trim_start_matches("repo://")
+                .to_string(),
+            policy_hash: creation_plan.policy.semantic_hash.clone(),
+        });
+    }
+
+    for guest_file in guest_files {
+        if guest_file.needs_upload {
+            commands.push(PlanCommand::UploadGuestFile {
+                sandbox: physical_name.to_string(),
+                source: guest_file.source,
+                destination: guest_file.destination.clone(),
+            });
+        }
+        if guest_file.needs_upload || guest_file.needs_mode {
+            commands.push(PlanCommand::SetGuestFileMode {
+                sandbox: physical_name.to_string(),
+                path: guest_file.destination,
+                mode: guest_file.mode,
+            });
+        }
+    }
+
+    let plan_hash =
+        canonical_reconciliation_plan_hash(creation_plan, instance_id, physical_name, &commands)?;
+
+    Ok(ReconciliationPlan {
+        schema_version: 1,
+        role: creation_plan.role,
+        manifest_digest: creation_plan.manifest_digest.clone(),
+        creation_plan_hash: creation_plan.plan_hash.clone(),
+        instance_id: instance_id.to_string(),
+        physical_name: physical_name.to_string(),
+        policy_variant: policy_variant.to_string(),
+        policy: creation_plan.policy.clone(),
+        commands,
+        plan_hash,
+    })
+}
+
 pub(crate) fn rendered_provider_profile_text(
     repository_root: &Path,
     manifest: &Manifest,
@@ -745,6 +847,97 @@ impl Plan {
             Role::Test => "test",
         }
     }
+}
+
+impl ReconciliationPlan {
+    pub fn human_readable(&self) -> String {
+        let mut output = String::from("ods tier1 reconcile plan\n");
+        output.push_str(&format!("Role: {}\n", self.role_name()));
+        output.push_str(&format!("Instance ID: {}\n", self.instance_id));
+        output.push_str(&format!("Physical name: {}\n", self.physical_name));
+        output.push_str(&format!("Policy variant: {}\n", self.policy_variant));
+        output.push_str(&format!(
+            "Policy: {} ({})\n",
+            self.policy.source, self.policy.semantic_hash
+        ));
+        output.push_str(&format!("Manifest digest: {}\n", self.manifest_digest));
+        output.push_str(&format!(
+            "Creation plan hash: {}\n",
+            self.creation_plan_hash
+        ));
+        output.push_str(&format!("Reconciliation plan hash: {}\n", self.plan_hash));
+        output.push_str("Commands:\n");
+        for (index, command) in self.commands.iter().enumerate() {
+            let argv = command
+                .argv()
+                .map(|argv| serde_json::to_string(&argv).expect("argv is serializable"));
+            if let Some(argv) = argv {
+                output.push_str(&format!("{}. argv: {}\n", index + 1, argv));
+            }
+        }
+
+        output
+    }
+
+    fn role_name(&self) -> &'static str {
+        match self.role {
+            Role::Default => "default",
+            Role::Test => "test",
+        }
+    }
+}
+
+fn physical_name(plan: &Plan) -> Result<&str, PlanError> {
+    plan.commands
+        .iter()
+        .find_map(|command| match command {
+            PlanCommand::SandboxCreate { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .ok_or_else(|| PlanError::Validation {
+            message: "creation plan has no sandbox-create command".to_string(),
+        })
+}
+
+#[derive(Serialize)]
+struct ReconciliationPlanHashInput<'a> {
+    schema_version: u32,
+    role: Role,
+    manifest_digest: &'a Digest,
+    creation_plan_hash: &'a Digest,
+    instance_id: &'a str,
+    physical_name: &'a str,
+    policy_variant: &'a str,
+    policy: &'a PolicyArtifact,
+    commands: &'a [PlanCommand],
+}
+
+fn canonical_reconciliation_plan_hash(
+    creation_plan: &Plan,
+    instance_id: &str,
+    physical_name: &str,
+    commands: &[PlanCommand],
+) -> Result<Digest, PlanError> {
+    let policy_variant =
+        creation_plan
+            .policy_variant
+            .as_deref()
+            .ok_or_else(|| PlanError::Validation {
+                message: "reconciliation requires a named policy variant".to_string(),
+            })?;
+    let input = ReconciliationPlanHashInput {
+        schema_version: 1,
+        role: creation_plan.role,
+        manifest_digest: &creation_plan.manifest_digest,
+        creation_plan_hash: &creation_plan.plan_hash,
+        instance_id,
+        physical_name,
+        policy_variant,
+        policy: &creation_plan.policy,
+        commands,
+    };
+    let canonical = serde_json::to_vec(&input)?;
+    Ok(Digest::from_sha256_bytes(&canonical))
 }
 
 #[derive(Serialize)]
