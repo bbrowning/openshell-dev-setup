@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde::Serialize;
+
 use crate::{
     execution::{ExecutionContext, ExecutionOutcome, PlanExecutor},
     host_state::{HostState, HostStateError, Provenance, RoleState, Timestamp, TransactionPhase},
@@ -40,6 +42,32 @@ pub struct LifecycleSummary {
     pub instance_id: String,
     pub phase: TransactionPhase,
     pub plan_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeletionPlan {
+    pub schema_version: u32,
+    pub role: Role,
+    pub instance_id: String,
+    pub physical_name: String,
+    pub manifest_digest: crate::manifest::Digest,
+    pub creation_plan_hash: crate::manifest::Digest,
+    pub providers: Vec<String>,
+    pub commands: Vec<PlanCommand>,
+    pub plan_hash: crate::manifest::Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletionSummary {
+    pub instance_id: String,
+    pub physical_name: String,
+    pub creation_plan_hash: String,
+    pub deletion_plan_hash: String,
+}
+
+pub struct DeletionTarget {
+    pub role: Role,
+    pub instance_id: String,
 }
 
 pub fn create(
@@ -116,6 +144,79 @@ pub fn resume(
         host_state,
         &verified_provider_ids,
     )
+}
+
+pub fn delete(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &HostConfig,
+    home: &Path,
+    target: DeletionTarget,
+    adapter: &dyn OpenShellAdapter,
+    executor: &dyn PlanExecutor,
+) -> Result<DeletionSummary, LifecycleError> {
+    if target.role != Role::Test {
+        return invalid("tier1 deletion supports only --role test");
+    }
+    validate_instance_id(&target.instance_id)?;
+    let instance_id = target.instance_id.as_str();
+
+    let rendered_plan = plan::render(repository_root, manifest, Role::Test, host_config)?;
+    let store = JournalStore::for_home(home);
+    let transaction = store.begin_transaction()?;
+    let host_state = transaction
+        .read_host_state()?
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "host state is absent".to_string(),
+        })?;
+    let journal = transaction
+        .read_journal()?
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "creation journal is absent".to_string(),
+        })?;
+
+    run_deletion_status_preflight(repository_root, manifest, host_config, home, adapter)?;
+    let role_state = validate_deletion_state(
+        repository_root,
+        &host_state,
+        host_config,
+        &journal,
+        &rendered_plan,
+        instance_id,
+        manifest,
+    )?;
+    let physical_name = physical_name(&rendered_plan)?;
+    let providers = deletion_provider_names(manifest)?;
+    validate_deletion_gateway(adapter, &host_state, instance_id, physical_name, &providers)?;
+
+    let deletion_plan = render_deletion_plan(
+        role_state,
+        &rendered_plan,
+        instance_id,
+        physical_name,
+        providers,
+    );
+    let context = ExecutionContext {
+        repository_root,
+        manifest,
+        host_config,
+    };
+    for command in &deletion_plan.commands {
+        executor.execute(command, context)?;
+    }
+
+    let sandboxes = adapter.list_sandboxes()?;
+    if sandboxes.iter().any(|sandbox| sandbox.id == instance_id) {
+        return invalid("gateway still reports the exact sandbox after deletion");
+    }
+    transaction.remove_lifecycle_files()?;
+
+    Ok(DeletionSummary {
+        instance_id: target.instance_id.clone(),
+        physical_name: physical_name.to_string(),
+        creation_plan_hash: rendered_plan.plan_hash.to_string(),
+        deletion_plan_hash: deletion_plan.plan_hash.to_string(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -244,6 +345,37 @@ fn run_status_preflight(
     Ok(verified_test_provider_ids(manifest, &report))
 }
 
+fn run_deletion_status_preflight(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &HostConfig,
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<(), LifecycleError> {
+    let report = status::run_with_manifest(repository_root, manifest, host_config, home, adapter)?;
+    require_check(&report, "openshell-cli-version")?;
+    require_check(&report, "gateway-reachable")?;
+
+    let expected_provider_ids = deletion_provider_ids(manifest)?;
+    for provider_id in expected_provider_ids {
+        let Some(provider) = report
+            .providers
+            .iter()
+            .find(|provider| provider.id == provider_id)
+        else {
+            return invalid(format!("provider '{provider_id}' is missing from status"));
+        };
+        if !provider.present || provider.identity != ProviderIdentityStatus::Verified {
+            return invalid(format!(
+                "provider '{provider_id}' is not verified: {}",
+                provider.detail
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 fn verified_test_provider_ids(manifest: &Manifest, report: &StatusReport) -> BTreeSet<String> {
     let Some(role_config) = manifest
         .roles
@@ -303,6 +435,261 @@ fn provider_setup_already_present(
         }),
         _ => false,
     }
+}
+
+fn deletion_provider_ids(manifest: &Manifest) -> Result<BTreeSet<String>, LifecycleError> {
+    let role_config = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == Role::Test)
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "manifest is missing the test role".to_string(),
+        })?;
+
+    Ok(role_config
+        .providers
+        .iter()
+        .map(|provider| provider.id.clone())
+        .collect())
+}
+
+fn deletion_provider_names(manifest: &Manifest) -> Result<Vec<String>, LifecycleError> {
+    let role_config = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == Role::Test)
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "manifest is missing the test role".to_string(),
+        })?;
+
+    Ok(role_config
+        .providers
+        .iter()
+        .map(|provider| provider.provider_name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+fn validate_deletion_state<'a>(
+    repository_root: &Path,
+    host_state: &'a HostState,
+    host_config: &HostConfig,
+    journal: &CreationJournal,
+    rendered_plan: &Plan,
+    instance_id: &str,
+    manifest: &Manifest,
+) -> Result<&'a RoleState, LifecycleError> {
+    host_state.validate()?;
+    let role_state = host_state
+        .roles
+        .iter()
+        .find(|role_state| role_state.role == Role::Test)
+        .ok_or_else(|| LifecycleError::Validation {
+            message: "host state is missing the test role".to_string(),
+        })?;
+
+    if role_state.instance_id != instance_id {
+        return invalid("requested instance ID does not match host state");
+    }
+    if role_state.provenance != Provenance::OdsCreated {
+        return invalid("test role is not ods-created; adopted sandboxes cannot be deleted");
+    }
+    if role_state.transaction_phase != TransactionPhase::Complete {
+        return invalid("test role is not a complete verified transaction");
+    }
+    if role_state.manifest_digest != rendered_plan.manifest_digest {
+        return invalid("host state does not match the reviewed manifest");
+    }
+    if role_state.plan_hash.as_ref() != Some(&rendered_plan.plan_hash) {
+        return invalid("host state does not match the reviewed creation plan");
+    }
+    if role_state.resolved_image_digest != manifest.image.index_digest {
+        return invalid("host state does not match the manifest image digest");
+    }
+
+    let provider_identities =
+        expected_provider_identities(repository_root, manifest, host_config, rendered_plan)?;
+    if role_state.provider_identities != provider_identities {
+        return invalid("host state does not match the reviewed provider identities");
+    }
+
+    journal.validate_against_plan(rendered_plan)?;
+    if role_state.created_at < journal.created_at || role_state.created_at > journal.updated_at {
+        return invalid("host state creation metadata does not match the creation journal");
+    }
+    if journal.instance_id.as_deref() != Some(instance_id) {
+        return invalid("host state and journal record different instance IDs");
+    }
+    if journal.resume_point(rendered_plan)? != ResumePoint::Verify {
+        return invalid("creation journal is incomplete");
+    }
+
+    Ok(role_state)
+}
+
+fn validate_deletion_gateway(
+    adapter: &dyn OpenShellAdapter,
+    host_state: &HostState,
+    instance_id: &str,
+    physical_name: &str,
+    providers: &[String],
+) -> Result<(), LifecycleError> {
+    let sandboxes = adapter.list_sandboxes()?;
+    let exact_id_matches = sandboxes
+        .iter()
+        .filter(|sandbox| sandbox.id == instance_id)
+        .count();
+    let physical_name_matches = sandboxes
+        .iter()
+        .filter(|sandbox| sandbox.name == physical_name)
+        .count();
+    if exact_id_matches > 1 || physical_name_matches > 1 {
+        return invalid("gateway sandbox identity is ambiguous");
+    }
+    if exact_id_matches == 0 {
+        if physical_name_matches > 0 {
+            return invalid("the planned physical name belongs to a foreign sandbox");
+        }
+        return invalid(format!("gateway is missing exact instance '{instance_id}'"));
+    }
+
+    let preflight = occupancy::check(Role::Test, physical_name, Some(host_state), &sandboxes)?;
+    if preflight.classification != Occupancy::ManagedTest
+        || preflight.selected_instance_id.as_deref() != Some(instance_id)
+    {
+        return invalid(format!(
+            "instance '{instance_id}' is not the exact managed/test sandbox; found {}",
+            preflight.classification
+        ));
+    }
+
+    let sandbox = sandboxes
+        .iter()
+        .find(|sandbox| sandbox.id == instance_id)
+        .ok_or_else(|| LifecycleError::Validation {
+            message: format!("gateway is missing exact instance '{instance_id}'"),
+        })?;
+    if sandbox.name != physical_name {
+        return invalid(format!(
+            "gateway instance '{instance_id}' has unexpected physical name '{}",
+            sandbox.name
+        ));
+    }
+    if sandbox.phase != "Ready" {
+        return invalid(format!(
+            "gateway instance '{instance_id}' has unsupported phase '{}'",
+            sandbox.phase
+        ));
+    }
+
+    let actual_providers = sandbox
+        .attached_providers
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let expected_providers = providers
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if actual_providers != expected_providers {
+        return invalid("gateway attached-provider set does not match the test role");
+    }
+
+    Ok(())
+}
+
+fn render_deletion_plan(
+    role_state: &RoleState,
+    rendered_plan: &Plan,
+    instance_id: &str,
+    physical_name: &str,
+    providers: Vec<String>,
+) -> DeletionPlan {
+    let commands = vec![
+        PlanCommand::SandboxSync {
+            instance_id: instance_id.to_string(),
+            name: physical_name.to_string(),
+            providers: providers.clone(),
+        },
+        PlanCommand::SandboxStop {
+            instance_id: instance_id.to_string(),
+            name: physical_name.to_string(),
+            providers: providers.clone(),
+        },
+        PlanCommand::SandboxDelete {
+            instance_id: instance_id.to_string(),
+            name: physical_name.to_string(),
+            providers: providers.clone(),
+        },
+    ];
+    let plan_hash = canonical_deletion_plan_hash(
+        &role_state.manifest_digest,
+        &rendered_plan.plan_hash,
+        instance_id,
+        physical_name,
+        &providers,
+        &commands,
+    );
+
+    DeletionPlan {
+        schema_version: 1,
+        role: Role::Test,
+        instance_id: instance_id.to_string(),
+        physical_name: physical_name.to_string(),
+        manifest_digest: role_state.manifest_digest.clone(),
+        creation_plan_hash: rendered_plan.plan_hash.clone(),
+        providers,
+        commands,
+        plan_hash,
+    }
+}
+
+fn canonical_deletion_plan_hash(
+    manifest_digest: &crate::manifest::Digest,
+    creation_plan_hash: &crate::manifest::Digest,
+    instance_id: &str,
+    physical_name: &str,
+    providers: &[String],
+    commands: &[PlanCommand],
+) -> crate::manifest::Digest {
+    #[derive(Serialize)]
+    struct DeletePlanHashInput<'a> {
+        schema_version: u32,
+        role: Role,
+        manifest_digest: &'a crate::manifest::Digest,
+        creation_plan_hash: &'a crate::manifest::Digest,
+        instance_id: &'a str,
+        physical_name: &'a str,
+        providers: &'a [String],
+        commands: &'a [PlanCommand],
+    }
+
+    let input = DeletePlanHashInput {
+        schema_version: 1,
+        role: Role::Test,
+        manifest_digest,
+        creation_plan_hash,
+        instance_id,
+        physical_name,
+        providers,
+        commands,
+    };
+    let canonical = serde_json::to_vec(&input).expect("deletion plan hash input is serializable");
+    crate::manifest::Digest::from_sha256_bytes(&canonical)
+}
+
+fn validate_instance_id(value: &str) -> Result<(), LifecycleError> {
+    if value.is_empty()
+        || value.len() > 256
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return invalid("instance ID must be an exact safe gateway identifier");
+    }
+
+    Ok(())
 }
 
 fn require_check(report: &StatusReport, name: &str) -> Result<(), LifecycleError> {

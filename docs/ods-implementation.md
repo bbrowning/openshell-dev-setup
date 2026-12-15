@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M2.3 complete; the Mac M2 positive gate passed.**
+> **Status: implementation started — M0.1–M3.1 complete; M3.1 is mock-validated.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -13,9 +13,9 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `59f81720a8b27437548df6afca8ecd3377a80859e302a0fb1e65741d72c42475`.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `e8b8db7feb43d714a98e54e18ce8a2655a5a1e5b77f7b75d8ce840e8be92bfac`. The M3.1 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
 - The final Mac snapshot confirms that the existing foreign `tier1` remains present and that `ods-tier1-test` is the sole managed test sandbox. Host state records the exact instance, `ods-created` provenance, and `Complete` phase. The Mac M2 positive gate is closed.
-- Do not delete or adopt either sandbox. Deletion, adoption, and tier2 remain outside the currently authorized scope.
+- M3.1 deletion is implemented and mock-tested only. Do not run a host deletion or adopt either sandbox without explicit authorization. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
 
@@ -417,6 +417,13 @@ Acceptance:
 - `default`, adopted, foreign, missing, ambiguous, and mismatched-ID fixtures all fail closed.
 - No prefix, wildcard, or `--all` selector exists.
 
+Implementation notes:
+
+- Deletion is restricted to a complete, verified `ods-created` test role. It cross-checks the typed requested ID against host state, the creation journal, and gateway metadata, including creation time, manifest digest, creation plan hash, provider identities, exact ID/name/phase, and attached-provider set.
+- The fixed deletion plan contains only sync, stop, and delete operations. The executor revalidates exact ID, physical name, provider set, and phase immediately before and after each operation; upstream name-based commands are never used without those exact-ID checks.
+- Mock tests cover successful deletion, the required default, adopted, foreign, missing, ambiguous, and mismatched-ID failures, plus manifest, plan, provider, creation-time, attachment, and wildcard failures. Every negative case asserts that no deletion command runs.
+- ODS journal and host-state files are removed only after the gateway confirms the exact ID is absent.
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -435,7 +442,7 @@ Acceptance:
 | M2.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check` | Start M2.3 verify |
 | M2.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M2 positive gate `PASS` | Await explicit authorization for M3.1 deletion |
 | M2.4 | Optional and deferred | — | — | Not required for a managed test tier1; do not adopt the drifted foreign `tier1` |
-| M3 | Ready but outside authorized scope | — | — | Do not implement deletion until explicitly requested |
+| M3.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for the M3.1 host gate; never target the existing foreign `tier1` |
 
 ## 5. Session Reset Protocol
 

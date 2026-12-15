@@ -387,6 +387,27 @@ impl HostStateStore {
         Ok(Some(serde_yaml::from_str(&text)?))
     }
 
+    pub(crate) fn remove_yaml_file(&self, file_name: &str) -> Result<(), HostStateError> {
+        let path = self.state_directory.join(file_name);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() {
+            return invalid(format!("{file_name} must be a regular file, not a symlink"));
+        }
+        if !metadata.is_file() {
+            return invalid(format!("{file_name} must be a regular file"));
+        }
+        if permission_mode(&path)? != 0o600 {
+            return invalid(format!("{file_name} must use mode 0600"));
+        }
+
+        fs::remove_file(&path)?;
+        Ok(())
+    }
+
     pub(crate) fn write_yaml_file<T: Serialize>(
         &self,
         file_name: &str,

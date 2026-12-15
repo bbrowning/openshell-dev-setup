@@ -476,7 +476,7 @@ impl<'de> Deserialize<'de> for BinaryProfileDescription {
 pub struct MockOpenShell {
     cli_version: String,
     gateway_reachable: bool,
-    sandboxes: Vec<GatewaySandbox>,
+    sandboxes: Rc<RefCell<Vec<GatewaySandbox>>>,
     providers: Vec<GatewayProvider>,
     provider_profiles: BTreeMap<String, ProviderProfileDescription>,
     vm_image_identities: BTreeMap<String, VmImageIdentity>,
@@ -527,12 +527,12 @@ impl MockOpenShell {
         Ok(Self {
             cli_version: manifest.openshell_cli.version.clone(),
             gateway_reachable: true,
-            sandboxes: vec![GatewaySandbox {
+            sandboxes: Rc::new(RefCell::new(vec![GatewaySandbox {
                 id: "pre-ods-tier1".to_string(),
                 name: "tier1".to_string(),
                 phase: "Ready".to_string(),
                 attached_providers: Vec::new(),
-            }],
+            }])),
             providers,
             provider_profiles,
             vm_image_identities: BTreeMap::new(),
@@ -556,8 +556,8 @@ impl MockOpenShell {
         self
     }
 
-    pub fn with_sandboxes(mut self, sandboxes: Vec<GatewaySandbox>) -> Self {
-        self.sandboxes = sandboxes;
+    pub fn with_sandboxes(self, sandboxes: Vec<GatewaySandbox>) -> Self {
+        *self.sandboxes.borrow_mut() = sandboxes;
         self
     }
 
@@ -637,7 +637,7 @@ impl OpenShellAdapter for MockOpenShell {
     }
 
     fn list_sandboxes(&self) -> Result<Vec<GatewaySandbox>, StatusError> {
-        let mut sandboxes = self.sandboxes.clone();
+        let mut sandboxes = self.sandboxes.borrow().clone();
         if let Some(created) = self.created_sandbox.borrow().as_ref() {
             if !sandboxes.iter().any(|sandbox| sandbox.id == created.id) {
                 sandboxes.push(created.clone());
@@ -752,8 +752,99 @@ impl PlanExecutor for MockOpenShell {
                 }
                 Ok(ExecutionOutcome::Completed)
             }
+            PlanCommand::SandboxSync {
+                instance_id,
+                name,
+                providers,
+            } => {
+                let mut sandboxes = self.sandboxes.borrow_mut();
+                let sandbox =
+                    mock_exact_sandbox_mut(&mut sandboxes, instance_id, name, providers, "Ready")?;
+                sandbox.phase = "Ready".to_string();
+                Ok(ExecutionOutcome::Completed)
+            }
+            PlanCommand::SandboxStop {
+                instance_id,
+                name,
+                providers,
+            } => {
+                let mut sandboxes = self.sandboxes.borrow_mut();
+                let sandbox =
+                    mock_exact_sandbox_mut(&mut sandboxes, instance_id, name, providers, "Ready")?;
+                sandbox.phase = "Stopped".to_string();
+                Ok(ExecutionOutcome::Completed)
+            }
+            PlanCommand::SandboxDelete {
+                instance_id,
+                name,
+                providers,
+            } => {
+                let mut sandboxes = self.sandboxes.borrow_mut();
+                let index = sandboxes
+                    .iter()
+                    .position(|sandbox| sandbox.id == instance_id.as_str())
+                    .ok_or_else(|| mock_exact_sandbox_error(instance_id, "missing after stop"))?;
+                let sandbox = &sandboxes[index];
+                validate_mock_sandbox(sandbox, instance_id, name, providers, "Stopped")?;
+                sandboxes.remove(index);
+                Ok(ExecutionOutcome::Completed)
+            }
             _ => Ok(ExecutionOutcome::Completed),
         }
+    }
+}
+
+fn mock_exact_sandbox_mut<'a>(
+    sandboxes: &'a mut [GatewaySandbox],
+    instance_id: &str,
+    name: &str,
+    providers: &[String],
+    phase: &str,
+) -> Result<&'a mut GatewaySandbox, crate::execution::ExecutionError> {
+    let Some(index) = sandboxes
+        .iter()
+        .position(|sandbox| sandbox.id == instance_id)
+    else {
+        return Err(mock_exact_sandbox_error(instance_id, "missing"));
+    };
+    let sandbox = &mut sandboxes[index];
+    validate_mock_sandbox(sandbox, instance_id, name, providers, phase)?;
+
+    Ok(sandbox)
+}
+
+fn validate_mock_sandbox(
+    sandbox: &GatewaySandbox,
+    instance_id: &str,
+    name: &str,
+    providers: &[String],
+    phase: &str,
+) -> Result<(), crate::execution::ExecutionError> {
+    if sandbox.id != instance_id
+        || sandbox.name != name
+        || sandbox.phase != phase
+        || sandbox
+            .attached_providers
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>()
+            != providers
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>()
+    {
+        return Err(mock_exact_sandbox_error(
+            instance_id,
+            "gateway metadata changed",
+        ));
+    }
+
+    Ok(())
+}
+
+fn mock_exact_sandbox_error(instance_id: &str, detail: &str) -> crate::execution::ExecutionError {
+    crate::execution::ExecutionError::Validation {
+        message: format!("exact sandbox '{instance_id}' is {detail}"),
     }
 }
 
@@ -809,6 +900,92 @@ impl RealOpenShell {
             return invalid("planned external command must begin with 'openshell'");
         }
         self.run(&argv[1..])
+    }
+
+    fn require_exact_sandbox(
+        &self,
+        instance_id: &str,
+        name: &str,
+        providers: &[String],
+        phase: &str,
+    ) -> Result<GatewaySandbox, StatusError> {
+        let sandboxes = self.list_sandboxes()?;
+        let matches = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+
+        let sandbox = matches[0];
+        let actual_providers = sandbox
+            .attached_providers
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let expected_providers = providers
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        if sandbox.name != name || sandbox.phase != phase || actual_providers != expected_providers
+        {
+            return invalid(format!(
+                "sandbox '{instance_id}' changed name, phase, or provider set before the planned command"
+            ));
+        }
+
+        Ok(sandbox.clone())
+    }
+
+    fn execute_exact_id_command(
+        &self,
+        command: &PlanCommand,
+        instance_id: &str,
+        name: &str,
+        providers: &[String],
+        expected_phase_before: &str,
+        expected_phase_after: Option<&str>,
+    ) -> Result<ExecutionOutcome, crate::execution::ExecutionError> {
+        self.require_exact_sandbox(instance_id, name, providers, expected_phase_before)
+            .map_err(|error| crate::execution::ExecutionError::Validation {
+                message: error.to_string(),
+            })?;
+        let argv = command
+            .argv()
+            .ok_or_else(|| crate::execution::ExecutionError::Validation {
+                message: "deletion command has no argv".to_string(),
+            })?;
+        self.run_planned_command(&argv).map_err(|error| {
+            crate::execution::ExecutionError::Validation {
+                message: error.to_string(),
+            }
+        })?;
+
+        match expected_phase_after {
+            Some(phase) => {
+                self.require_exact_sandbox(instance_id, name, providers, phase)
+                    .map_err(|error| crate::execution::ExecutionError::Validation {
+                        message: error.to_string(),
+                    })?;
+            }
+            None => {
+                let sandboxes = self.list_sandboxes().map_err(|error| {
+                    crate::execution::ExecutionError::Validation {
+                        message: error.to_string(),
+                    }
+                })?;
+                if sandboxes.iter().any(|sandbox| sandbox.id == instance_id) {
+                    return Err(crate::execution::ExecutionError::Validation {
+                        message: format!("sandbox '{instance_id}' still exists after deletion"),
+                    });
+                }
+            }
+        }
+
+        Ok(ExecutionOutcome::Completed)
     }
 
     fn read_policy_payload(&self, args: Vec<String>, label: &str) -> Result<String, StatusError> {
@@ -1234,6 +1411,42 @@ impl PlanExecutor for RealOpenShell {
                     instance_id: parsed.id,
                 })
             }
+            PlanCommand::SandboxSync {
+                instance_id,
+                name,
+                providers,
+            } => self.execute_exact_id_command(
+                command,
+                instance_id,
+                name,
+                providers,
+                "Ready",
+                Some("Ready"),
+            ),
+            PlanCommand::SandboxStop {
+                instance_id,
+                name,
+                providers,
+            } => self.execute_exact_id_command(
+                command,
+                instance_id,
+                name,
+                providers,
+                "Ready",
+                Some("Stopped"),
+            ),
+            PlanCommand::SandboxDelete {
+                instance_id,
+                name,
+                providers,
+            } => self.execute_exact_id_command(
+                command,
+                instance_id,
+                name,
+                providers,
+                "Stopped",
+                None,
+            ),
             command => {
                 let argv =
                     command

@@ -54,6 +54,15 @@ enum Tier1Command {
         #[arg(long, value_enum)]
         role: Role,
     },
+    /// Delete an exact managed tier1 test sandbox
+    Delete {
+        /// Logical sandbox role
+        #[arg(long, value_enum)]
+        role: Role,
+        /// Exact gateway sandbox instance ID
+        #[arg(long)]
+        instance: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -79,6 +88,9 @@ fn run(command: Command) -> Result<(), String> {
             Tier1Command::Create { role } => run_create(role).map(|output| print!("{output}")),
             Tier1Command::Resume { role } => run_resume(role).map(|output| print!("{output}")),
             Tier1Command::Verify { role } => run_verify(role).map(|output| print!("{output}")),
+            Tier1Command::Delete { role, instance } => {
+                run_delete(role, &instance).map(|output| print!("{output}"))
+            }
         },
     }
 }
@@ -136,6 +148,38 @@ fn run_verify(role: Role) -> Result<String, String> {
     }
 
     Ok(output)
+}
+
+fn run_delete(role: Role, instance_id: &str) -> Result<String, String> {
+    ensure_test_role(role)?;
+    let (repository_root, manifest, home, host_config) = mutation_context()?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let lifecycle_role = match role {
+        Role::Default => ManifestRole::Default,
+        Role::Test => ManifestRole::Test,
+    };
+    let target = lifecycle::DeletionTarget {
+        role: lifecycle_role,
+        instance_id: instance_id.to_string(),
+    };
+    let summary = lifecycle::delete(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        target,
+        &adapter,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(format!(
+        "Tier1 test deletion complete.\nInstance ID: {}\nPhysical name: {}\nCreation plan hash: {}\nDeletion plan hash: {}\n",
+        summary.instance_id,
+        summary.physical_name,
+        summary.creation_plan_hash,
+        summary.deletion_plan_hash
+    ))
 }
 
 fn ensure_test_role(role: Role) -> Result<(), String> {
@@ -262,6 +306,8 @@ mod tests {
             Cli::try_parse_from(["ods", "t1", "create"]).expect_err("create role is required");
         let resume_error =
             Cli::try_parse_from(["ods", "t1", "resume"]).expect_err("resume role is required");
+        let delete_error =
+            Cli::try_parse_from(["ods", "t1", "delete"]).expect_err("delete role is required");
 
         assert_eq!(
             create_error.kind(),
@@ -269,6 +315,10 @@ mod tests {
         );
         assert_eq!(
             resume_error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert_eq!(
+            delete_error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
 
@@ -299,6 +349,37 @@ mod tests {
     }
 
     #[test]
+    fn delete_parses_the_exact_instance_id() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "delete",
+            "--role",
+            "test",
+            "--instance",
+            "exact-instance-id",
+        ])
+        .expect("delete command should parse");
+        let Command::T1 {
+            command: Tier1Command::Delete { role, instance },
+        } = cli.command
+        else {
+            panic!("expected tier1 delete command");
+        };
+
+        assert_eq!(role, Role::Test);
+        assert_eq!(instance, "exact-instance-id");
+    }
+
+    #[test]
+    fn delete_has_no_all_selector() {
+        let error = Cli::try_parse_from(["ods", "t1", "delete", "--role", "test", "--all"])
+            .expect_err("--all must not exist");
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
     fn commands_fail_closed_without_required_host_input() {
         assert!(run(Command::Status).is_err());
         assert!(run(Command::T1 {
@@ -310,6 +391,13 @@ mod tests {
         assert!(run(Command::T1 {
             command: Tier1Command::Verify {
                 role: Role::Default
+            }
+        })
+        .is_err());
+        assert!(run(Command::T1 {
+            command: Tier1Command::Delete {
+                role: Role::Default,
+                instance: "exact-instance-id".to_string(),
             }
         })
         .is_err());

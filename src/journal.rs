@@ -380,6 +380,9 @@ pub fn command_phase(command: &PlanCommand) -> TransactionPhase {
         | PlanCommand::SetGuestFileMode { .. } => TransactionPhase::Uploading,
         PlanCommand::InstallPinnedTools { .. } => TransactionPhase::Installing,
         PlanCommand::AttachProvider { .. } => TransactionPhase::AttachingProviders,
+        PlanCommand::SandboxSync { .. }
+        | PlanCommand::SandboxStop { .. }
+        | PlanCommand::SandboxDelete { .. } => TransactionPhase::Complete,
     }
 }
 
@@ -611,6 +614,13 @@ impl<'a> JournalTransaction<'a> {
             crate::host_state::MAX_STATE_BYTES,
             |_| Ok(()),
         )?)
+    }
+
+    pub(crate) fn remove_lifecycle_files(&self) -> Result<(), JournalError> {
+        self.store.host_store.remove_yaml_file(JOURNAL_FILE_NAME)?;
+        self.store.host_store.remove_yaml_file("state.yaml")?;
+
+        Ok(())
     }
 
     fn required_journal(&self) -> Result<CreationJournal, JournalError> {
