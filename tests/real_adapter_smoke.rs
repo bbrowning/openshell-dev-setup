@@ -179,7 +179,7 @@ esac
 }
 
 #[test]
-fn real_adapter_inventories_only_the_exact_instance_id() {
+fn real_adapter_translates_the_exact_id_to_the_unique_physical_name() {
     let directory = tempfile::tempdir().expect("temporary executable directory");
     let executable = directory.path().join("openshell");
     let command_path = directory.path().join("commands");
@@ -189,6 +189,9 @@ fn real_adapter_inventories_only_the_exact_instance_id() {
             r#"#!/bin/sh
 printf '%s\n' "$@" >> {}
 case "$*" in
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    ;;
   *"find"*)
     printf '%s\0%s\0%s\0%s\0%s\0%s\0' d 4096 755 2 64768 /sandbox
     ;;
@@ -231,10 +234,90 @@ esac
     );
     let commands = fs::read_to_string(command_path).expect("recorded commands");
     let command_lines = commands.lines().collect::<Vec<_>>();
-    for index in [3, 13] {
-        assert_eq!(command_lines[index], "4071fa3f-2a21-4108-8d50-d122eafac2c8");
-        assert_ne!(command_lines[index], "tier1");
+    assert!(!command_lines.contains(&"4071fa3f-2a21-4108-8d50-d122eafac2c8"));
+    for (index, line) in command_lines.iter().enumerate() {
+        if *line == "tier1" {
+            assert_eq!(command_lines[index - 1], "-n");
+            assert_eq!(command_lines[index + 1], "--");
+        }
     }
+    assert!(
+        command_lines
+            .windows(2)
+            .any(|window| window == ["sandbox", "list"]),
+        "{commands}"
+    );
+    assert!(
+        !command_lines
+            .windows(3)
+            .any(|window| window == ["sandbox", "provider", "list"]),
+        "{commands}"
+    );
+}
+
+#[test]
+fn real_adapter_fails_closed_when_the_exact_id_has_an_ambiguous_name() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let command_path = directory.path().join("commands");
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" >> {}
+case "$*" in
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}},{{"id":"other-instance","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+            command_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let error = adapter
+        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .expect_err("duplicate physical names must fail closed");
+
+    assert!(
+        error.to_string().contains("duplicate sandbox name"),
+        "{error}"
+    );
+    let commands = fs::read_to_string(command_path).expect("recorded commands");
+    assert!(!commands.contains("sandbox exec"), "{commands}");
+}
+
+#[test]
+fn real_adapter_preserves_openshell_stderr_when_a_command_fails() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    fs::write(
+        &executable,
+        "#!/bin/sh\nprintf '%s\\n' 'sandbox not found' >&2\nexit 7\n",
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+    let path = GuestPath::try_from("/sandbox/file".to_string()).expect("guest path");
+
+    let error = adapter
+        .read_guest_file_hash("tier1", &path)
+        .expect_err("failed command");
+
+    assert!(
+        error
+            .to_string()
+            .contains("failed with status 7: sandbox not found"),
+        "{error}"
+    );
 }
 
 #[test]

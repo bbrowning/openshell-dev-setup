@@ -471,12 +471,19 @@ complete managed `default` role in ODS state, cross-checks exact gateway occupan
 manifest/creation plan, and requires both sandboxes to be `Ready`. A physical source name is never
 accepted as a selector, and the foreign source is never inspected through VM-driver state.
 
-For each sandbox, the preflight uses fixed read-only guest commands scoped by the exact instance ID:
+For each sandbox, the preflight uses fixed read-only guest commands logically scoped to the exact
+instance ID:
 
 1. `/usr/bin/find /sandbox -xdev -printf ...` records NUL-delimited path, type, size, mode, and
    hard-link count.
 2. `/usr/bin/sha256sum --zero` records SHA-256 values only for files that remain eligible after
    exclusions.
+
+OpenShell `0.1.11` accepts a physical sandbox name for `sandbox exec`, not a gateway instance ID.
+ODS therefore reads an ID/name/phase summary, requires the exact ID and a unique physical name,
+invokes the upstream command with that derived name, and rechecks the exact ID, name, and phase
+afterward. The physical name is never accepted as the migration selector, and the preflight does not
+query per-sandbox providers or VM-driver state for the foreign source.
 
 The preflight performs two complete inventory passes for both source and target and fails closed if
 metadata, paths, or checksums differ. It rejects symlinks, hard-linked files, special files,
@@ -509,8 +516,10 @@ then runs only `ods t1 migration-preflight --instance
 4071fa3f-2a21-4108-8d50-d122eafac2c8`, requires a dry-run plan with zero commands, captures the
 snapshots again, and proves the exact foreign instance and `ods-tier1-default` remain unchanged.
 The gate never selects the foreign sandbox by name, copies, uploads, backs up, restores, adopts,
-mutates, deletes either sandbox, makes the default deletable, or starts Tier2. It emits one
-concise `PASS` or `FAIL` result and preserves the complete log.
+mutates, deletes either sandbox, makes the default deletable, or starts Tier2. Where OpenShell
+`0.1.11` requires a physical name for guest execution, ODS derives it only from the exact gateway
+instance ID and rechecks the exact identity after every read-only command. It emits one concise
+`PASS` or `FAIL` result and preserves the complete log.
 
 ### `ods t1 verify`
 

@@ -90,6 +90,7 @@ pub trait OpenShellAdapter {
     fn cli_version(&self) -> Result<String, StatusError>;
     fn gateway_reachable(&self) -> Result<bool, StatusError>;
     fn list_sandboxes(&self) -> Result<Vec<GatewaySandbox>, StatusError>;
+    fn list_sandbox_summaries(&self) -> Result<Vec<GatewaySandbox>, StatusError>;
     fn list_providers(&self) -> Result<Vec<GatewayProvider>, StatusError>;
     fn describe_provider_profile(
         &self,
@@ -695,6 +696,14 @@ impl OpenShellAdapter for MockOpenShell {
         Ok(sandboxes)
     }
 
+    fn list_sandbox_summaries(&self) -> Result<Vec<GatewaySandbox>, StatusError> {
+        let mut sandboxes = self.list_sandboxes()?;
+        for sandbox in &mut sandboxes {
+            sandbox.attached_providers.clear();
+        }
+        Ok(sandboxes)
+    }
+
     fn list_providers(&self) -> Result<Vec<GatewayProvider>, StatusError> {
         Ok(self.providers.clone())
     }
@@ -1047,8 +1056,19 @@ impl RealOpenShell {
             })?;
 
         if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             return Err(StatusError::OpenShell {
-                message: format!("'{} {}' failed", self.executable, args.join(" ")),
+                message: format!(
+                    "'{} {}' failed with status {}: {}",
+                    self.executable,
+                    args.join(" "),
+                    output.status.code().unwrap_or(-1),
+                    if stderr.is_empty() {
+                        "no stderr".to_string()
+                    } else {
+                        stderr
+                    }
+                ),
             });
         }
 
@@ -1229,6 +1249,98 @@ impl RealOpenShell {
 
         invalid("OpenShell pagination exceeded 100 pages")
     }
+
+    fn read_sandbox_summaries(&self) -> Result<Vec<GatewaySandbox>, StatusError> {
+        let parsed_sandboxes = self.read_pages::<SandboxJson, SandboxPage, _>(
+            &["sandbox", "list", "-o", "json", "--page-size", "100"],
+            |page: SandboxPage| {
+                let next_page_token = page.next_page_token;
+                (page.sandboxes, next_page_token)
+            },
+        )?;
+        let mut sandboxes = Vec::new();
+        let mut sandbox_ids = BTreeSet::new();
+        let mut sandbox_names = BTreeSet::new();
+
+        for sandbox in parsed_sandboxes {
+            if sandbox.workspace != "default" {
+                return invalid("OpenShell returned a sandbox outside workspace 'default'");
+            }
+            if !sandbox_ids.insert(sandbox.id.clone()) {
+                return invalid("OpenShell returned a duplicate sandbox ID");
+            }
+            if !sandbox_names.insert(sandbox.name.clone()) {
+                return invalid("OpenShell returned a duplicate sandbox name");
+            }
+
+            sandboxes.push(GatewaySandbox {
+                id: sandbox.id,
+                name: sandbox.name,
+                phase: sandbox.phase,
+                attached_providers: Vec::new(),
+            });
+        }
+
+        Ok(sandboxes)
+    }
+
+    fn run_guest_command_for_exact_id(
+        &self,
+        instance_id: &str,
+        guest_args: Vec<String>,
+    ) -> Result<String, StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot inventory an unsafe sandbox instance ID");
+        }
+
+        let before = self.read_sandbox_summaries()?;
+        let matching_before = before
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching_before.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        let sandbox = matching_before[0];
+        if sandbox.phase != "Ready" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                sandbox.phase
+            ));
+        }
+
+        let name = sandbox.name.clone();
+        let mut args = vec![
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            name.clone(),
+            "--".to_string(),
+        ];
+        args.extend(guest_args);
+        let output = self.run(&args)?;
+
+        let after = self.read_sandbox_summaries()?;
+        let matching_after = after
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching_after.len() != 1 {
+            return invalid(format!(
+                "gateway identity for '{instance_id}' changed during the guest command"
+            ));
+        }
+        let after_sandbox = matching_after[0];
+        if after_sandbox.name != name || after_sandbox.phase != sandbox.phase {
+            return invalid(format!(
+                "sandbox '{instance_id}' changed name or phase during the guest command"
+            ));
+        }
+
+        Ok(output)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1301,28 +1413,10 @@ impl OpenShellAdapter for RealOpenShell {
     }
 
     fn list_sandboxes(&self) -> Result<Vec<GatewaySandbox>, StatusError> {
-        let parsed_sandboxes = self.read_pages::<SandboxJson, SandboxPage, _>(
-            &["sandbox", "list", "-o", "json", "--page-size", "100"],
-            |page: SandboxPage| {
-                let next_page_token = page.next_page_token;
-                (page.sandboxes, next_page_token)
-            },
-        )?;
+        let parsed_sandboxes = self.read_sandbox_summaries()?;
         let mut sandboxes = Vec::new();
-        let mut sandbox_ids = BTreeSet::new();
-        let mut sandbox_names = BTreeSet::new();
 
         for sandbox in parsed_sandboxes {
-            if sandbox.workspace != "default" {
-                return invalid("OpenShell returned a sandbox outside workspace 'default'");
-            }
-            if !sandbox_ids.insert(sandbox.id.clone()) {
-                return invalid("OpenShell returned a duplicate sandbox ID");
-            }
-            if !sandbox_names.insert(sandbox.name.clone()) {
-                return invalid("OpenShell returned a duplicate sandbox name");
-            }
-
             let attached_providers = {
                 let name = sandbox.name.as_str();
                 let base_args = [
@@ -1355,6 +1449,10 @@ impl OpenShellAdapter for RealOpenShell {
         }
 
         Ok(sandboxes)
+    }
+
+    fn list_sandbox_summaries(&self) -> Result<Vec<GatewaySandbox>, StatusError> {
+        self.read_sandbox_summaries()
     }
 
     fn list_providers(&self) -> Result<Vec<GatewayProvider>, StatusError> {
@@ -1518,18 +1616,16 @@ impl OpenShellAdapter for RealOpenShell {
             return invalid("cannot inventory an unsafe sandbox instance ID");
         }
 
-        let output = self.run(&[
-            "sandbox".to_string(),
-            "exec".to_string(),
-            "-n".to_string(),
-            instance_id.to_string(),
-            "--".to_string(),
-            "/usr/bin/find".to_string(),
-            "/sandbox".to_string(),
-            "-xdev".to_string(),
-            "-printf".to_string(),
-            "%y\\0%s\\0%m\\0%n\\0%D\\0%p\\0".to_string(),
-        ])?;
+        let output = self.run_guest_command_for_exact_id(
+            instance_id,
+            vec![
+                "/usr/bin/find".to_string(),
+                "/sandbox".to_string(),
+                "-xdev".to_string(),
+                "-printf".to_string(),
+                "%y\\0%s\\0%m\\0%n\\0%D\\0%p\\0".to_string(),
+            ],
+        )?;
 
         parse_inventory_metadata(&output)
     }
@@ -1548,17 +1644,9 @@ impl OpenShellAdapter for RealOpenShell {
 
         let mut output = String::new();
         for chunk in paths.chunks(64) {
-            let mut args = vec![
-                "sandbox".to_string(),
-                "exec".to_string(),
-                "-n".to_string(),
-                instance_id.to_string(),
-                "--".to_string(),
-                "/usr/bin/sha256sum".to_string(),
-                "--zero".to_string(),
-            ];
+            let mut args = vec!["/usr/bin/sha256sum".to_string(), "--zero".to_string()];
             args.extend(chunk.iter().map(|path| path.as_ref().to_string()));
-            output.push_str(&self.run(&args)?);
+            output.push_str(&self.run_guest_command_for_exact_id(instance_id, args)?);
         }
 
         parse_guest_checksums(&output)

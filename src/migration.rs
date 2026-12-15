@@ -121,7 +121,7 @@ pub fn preflight(
     let target_state = validate_target_state(&host_state, manifest, &rendered_plan)?;
     let target_instance_id = target_state.instance_id.clone();
 
-    let initial_sandboxes = adapter.list_sandboxes()?;
+    let initial_sandboxes = adapter.list_sandbox_summaries()?;
     let source = require_exact_sandbox(&initial_sandboxes, source_instance_id)?;
     let target = require_exact_sandbox(&initial_sandboxes, &target_instance_id)?;
     ensure_target_occupancy(
@@ -145,7 +145,7 @@ pub fn preflight(
         return invalid("managed target inventory changed between the two required passes");
     }
 
-    let final_sandboxes = adapter.list_sandboxes()?;
+    let final_sandboxes = adapter.list_sandbox_summaries()?;
     let final_source = require_exact_sandbox(&final_sandboxes, source_instance_id)?;
     let final_target = require_exact_sandbox(&final_sandboxes, &target_instance_id)?;
     if final_source != source || final_target != target {
