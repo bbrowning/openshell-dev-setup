@@ -662,6 +662,9 @@ Review record:
   - The first policy-swap implementation retained a placeholder instead of emitting both swapped
     entries; the transform now buffers the first entry and emits the first two entries in reverse
     order, and a local smoke test proves the resulting order is `/usr`, `/bin`.
+  - The first gate version required exported environment variables even when the operator ran it
+    from the delivered checkout; it now defaults `ODS` to `/tmp/ods` and `CHECKOUT` to the
+    repository containing the script while retaining explicit overrides.
 - No blocker or should-fix finding remains open. The real-Mac positive gate is still pending.
 
 Validation record:

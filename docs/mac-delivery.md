@@ -32,12 +32,21 @@ the gate verifies the checksum first and then makes the already-validated file e
 ## One-Command Acceptance
 
 ```zsh
-ODS="$ODS" CHECKOUT="$CHECKOUT" sh "$CHECKOUT/scripts/mac-gate.sh"
+./scripts/mac-gate.sh
 ```
 
-The command emits one concise `PASS` or `FAIL` line and the path to its complete log. On failure
-after inducing drift, it attempts one explicit reconciliation to restore the managed default before
-removing its temporary work directory.
+The command emits one concise `PASS` or `FAIL` line and the path to its complete log. For the
+documented delivery layout, it defaults `ODS` to `/tmp/ods` and `CHECKOUT` to the repository
+containing `scripts/mac-gate.sh`; explicit inputs remain supported:
+
+```zsh
+ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" sh "$CHECKOUT/scripts/mac-gate.sh"
+```
+
+Plain shell variables are not visible to the script unless they are exported or supplied inline.
+The defaults avoid that extra step for the normal operator flow. On failure after inducing drift,
+the gate attempts one explicit reconciliation to restore the managed default before removing its
+temporary work directory.
 
 The gate validates the binary checksum, profile manifest digest, clean Git checkout, and exact
 OpenShell version. It snapshots status, verification, sandbox, provider, policy, and ODS state;

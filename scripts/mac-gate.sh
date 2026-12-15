@@ -7,8 +7,6 @@ EXPECTED_MANIFEST_DIGEST=1dcd0a3f8f5f00f177a9b59c515969d59a8135e0623e5a2df57f7d0
 EXPECTED_OPENSHELL_VERSION=0.1.11
 FOREIGN_INSTANCE_ID=4071fa3f-2a21-4108-8d50-d122eafac2c8
 MANAGED_NAME=ods-tier1-default
-ODS=${ODS:-}
-CHECKOUT=${CHECKOUT:-}
 
 LOG=$(mktemp "${TMPDIR:-/tmp}/ods-mac-gate.log.XXXXXX") || exit 2
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ods-mac-gate-work.XXXXXX") || exit 2
@@ -16,6 +14,11 @@ chmod 0600 "$LOG"
 
 exec 3>&1
 exec >>"$LOG" 2>&1
+
+SCRIPT_DIRECTORY=$(CDPATH= cd "$(dirname "$0")" && pwd -P) || fail 'the gate script path is invalid'
+DEFAULT_CHECKOUT=$(CDPATH= cd "$SCRIPT_DIRECTORY/.." && pwd -P) || fail 'the profile checkout could not be derived'
+ODS=${ODS:-/tmp/ods}
+CHECKOUT=${CHECKOUT:-$DEFAULT_CHECKOUT}
 
 finished=0
 restore_needed=0
