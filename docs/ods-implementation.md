@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M4.5 implemented; M4.4/M4.5 Mac gate pending.**
+> **Status: implementation complete through M4.5 — the daily-driver finish line is reached.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,10 +8,10 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: implement M4.5 Mac acceptance automation and daily-driver UX. The M4.4 real-Mac
-  positive gate remains pending and must be executed by the one-command M4.5 gate. The existing
-  foreign `tier1` and the managed `ods-tier1-default` must remain untouched except for the explicit,
-  reviewed reconciliation mutation.
+- Next action: choose the next coherent vertical slice from `docs/ods.md`. The M4.4/M4.5 real-Mac
+  positive gate passed with the one-command M4.5 gate. The existing foreign `tier1` and managed
+  `ods-tier1-default` remain protected; never adopt, mutate, or delete either one outside reviewed
+  lifecycle operations.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
@@ -21,6 +21,9 @@
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
+- The Mac M4.5 gate returned `PASS` with OpenShell `0.1.11`. It proved baseline health, fail-closed
+  drift detection, explicit reconciliation repair, zero-command idempotence, stable-state
+  restoration, and preservation of the foreign `tier1`.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -592,7 +595,16 @@ Implementation record:
 - Local validation passed: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`;
   `cargo test --all-targets`; `git diff --check`; and
   `cargo zigbuild --release --target aarch64-apple-darwin` (known missing-SDK linker warning).
-- The M4.4 Mac positive gate is pending; do not mark the milestone complete until it passes.
+Host verification record (2026-12-15, positive gate):
+
+- The one-command M4.5 gate returned `PASS` on the Mac host with OpenShell `0.1.11`.
+- The managed default was healthy before the gate. The gate induced only the reviewed policy and
+  `/sandbox/.tmux.conf` drift; verification reported drifted policy and guest-file state and failed
+  closed. Explicit reconciliation restored health, and a second reconciliation executed zero
+  commands.
+- Stable before/after status, sandbox, provider, policy, and ODS-state snapshots matched. The
+  foreign instance `4071fa3f-2a21-4108-8d50-d122eafac2c8` remained foreign, named `tier1`, and
+  untouched. No deletion command was run.
 
 ### M4.5 — Mac acceptance automation and daily-driver UX
 
@@ -672,7 +684,7 @@ Review record:
     drift even though reconciliation intentionally increments them. The gate now compares stable
     sandbox identity/name/phase/policy-hash fields, stable provider identity fields, semantic policy
     hashes, exact ODS status, and checksummed ODS state; complete raw JSON remains in the log.
-- No blocker or should-fix finding remains open. The real-Mac positive gate is still pending.
+- No blocker or should-fix finding remains open.
 
 Validation record:
 
@@ -685,7 +697,7 @@ Validation record:
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
   `e4aa71e26d4a8203233fb5d7cd21b1fc127953d92c69b89e8122c1aa49991ff7`
-- Mac M4.5 gate: pending.
+- Mac M4.5 gate: `PASS` (2026-12-15).
 
 ## 4. Progress Ledger
 
@@ -709,8 +721,8 @@ Validation record:
 | M4.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Start M4.2 profile resolution and release packaging; do not adopt the existing foreign `tier1` or implement tier2 |
 | M4.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for M4.3; do not adopt the existing foreign `tier1` |
 | M4.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.3 positive gate `PASS` | Await explicit authorization for M4.4; do not adopt the existing foreign `tier1` |
-| M4.4 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the Mac positive gate; do not adopt the existing foreign `tier1` |
-| M4.5 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the one-command Mac positive gate; preserve the foreign `tier1` |
+| M4.4 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Preserve the existing foreign `tier1` |
+| M4.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Choose the next coherent vertical slice; preserve the existing foreign `tier1` |
 
 ## 5. Session Reset Protocol
 

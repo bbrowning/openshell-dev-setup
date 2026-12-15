@@ -1,6 +1,10 @@
-# Next Session Kickoff Prompt
+# Historical M4.5 Kickoff Prompt
 
-Use the prompt below to start the next work session.
+> **Completed:** M4.5 is implemented, all local validation passed, and the real-Mac one-command
+> gate returned `PASS` on 2026-12-15. Do not restart this slice. Resume from
+> `docs/ods-implementation.md` and `docs/ods.md`.
+
+The prompt below is retained as historical context; do not use it as the current kickoff.
 
 ```text
 Work in /sandbox/.codex/worktrees/9857/openshell-dev-setup on branch
