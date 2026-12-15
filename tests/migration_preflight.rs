@@ -214,7 +214,7 @@ fn managed_default_instance_id_is_rejected_as_a_foreign_source() {
 }
 
 #[test]
-fn preflight_accepts_hard_linked_files_and_internal_symlinks() {
+fn preflight_accepts_hard_linked_files_and_symlinks() {
     let mut source = source_pass();
     source
         .metadata
@@ -231,6 +231,14 @@ fn preflight_accepts_hard_linked_files_and_internal_symlinks() {
     source.metadata.push(symlink(
         "/sandbox/.codex/packages/standalone/current",
         "1.2.3",
+    ));
+    source.metadata.push(symlink(
+        "/sandbox/.local/share/mise/shims/idle3.13",
+        "/usr/local/bin/python3.13",
+    ));
+    source.metadata.push(symlink(
+        "/sandbox/project/escaping-link",
+        "../../outside/tool",
     ));
     let environment = environment(
         vec![source.clone(), source],
@@ -274,6 +282,14 @@ fn preflight_accepts_hard_linked_files_and_internal_symlinks() {
         by_path["/sandbox/.codex/packages/standalone/current"].sha256,
         None
     );
+    assert_eq!(
+        by_path["/sandbox/.local/share/mise/shims/idle3.13"].link_target,
+        Some("/usr/local/bin/python3.13".to_string())
+    );
+    assert_eq!(
+        by_path["/sandbox/project/escaping-link"].link_target,
+        Some("../../outside/tool".to_string())
+    );
     assert_eq!(plan.commands, Vec::<PlanCommand>::new());
     assert!(plan
         .human_readable()
@@ -284,17 +300,6 @@ fn preflight_accepts_hard_linked_files_and_internal_symlinks() {
 #[test]
 fn unsafe_inventory_entries_fail_closed() {
     let cases = [
-        (
-            "external symlink",
-            GuestInventory {
-                metadata: vec![
-                    directory("/sandbox"),
-                    symlink("/sandbox/link", "/etc/passwd"),
-                ],
-                checksums: Vec::new(),
-            },
-            "guest inventory symlink target is outside /sandbox: /sandbox/link",
-        ),
         (
             "empty symlink target",
             GuestInventory {

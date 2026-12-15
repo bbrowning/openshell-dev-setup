@@ -531,48 +531,7 @@ fn validate_symlink_target(entry: &GuestInventoryMetadata) -> Result<(), Migrati
             entry.path
         ));
     }
-    resolve_symlink_target(&entry.path, target)?;
     Ok(())
-}
-
-fn resolve_symlink_target(link_path: &str, target: &str) -> Result<String, MigrationError> {
-    let mut components = if target.starts_with('/') {
-        Vec::new()
-    } else {
-        let parent = link_path
-            .rsplit_once('/')
-            .map(|(parent, _)| parent)
-            .unwrap_or("/");
-        parent
-            .split('/')
-            .filter(|component| !component.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    for component in target.trim_start_matches('/').split('/') {
-        match component {
-            "" => {
-                return invalid(format!(
-                    "guest inventory symlink target is not normalized: {link_path}"
-                ));
-            }
-            "." => {}
-            ".." => {
-                if components.pop().is_none() {
-                    return invalid(format!(
-                        "guest inventory symlink target escapes /sandbox: {link_path}"
-                    ));
-                }
-            }
-            component => components.push(component.to_string()),
-        }
-    }
-    if components.first().map(String::as_str) != Some("sandbox") {
-        return invalid(format!(
-            "guest inventory symlink target is outside /sandbox: {link_path}"
-        ));
-    }
-    Ok(format!("/{}", components.join("/")))
 }
 
 fn validate_inventory_path(value: &str) -> Result<(), MigrationError> {

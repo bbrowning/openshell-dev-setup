@@ -7,7 +7,7 @@ use std::{
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const EXPECTED_ODS_SHA256: &str =
-    "35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069";
+    "07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e";
 const FOREIGN_INSTANCE_ID: &str = "4071fa3f-2a21-4108-8d50-d122eafac2c8";
 
 #[test]
@@ -80,7 +80,7 @@ fn migration_gate_accepts_only_the_read_only_preflight_and_preserves_state() {
         &bin.join("shasum"),
         concat!(
             "#!/bin/sh\nprintf '",
-            "35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069",
+            "07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e",
             "  %s\\n' \"$3\"\n",
         ),
     );
@@ -260,7 +260,7 @@ fn migration_gate_fails_closed_when_preflight_reports_a_command() {
         &bin.join("shasum"),
         concat!(
             "#!/bin/sh\nprintf '",
-            "35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069",
+            "07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e",
             "  %s\\n' \"$3\"\n",
         ),
     );

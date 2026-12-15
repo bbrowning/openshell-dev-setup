@@ -17,7 +17,7 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -42,9 +42,9 @@
 - The fourth Mac M5.2 attempt found a normal Cargo hard-linked build artifact. Hard-linked regular
   files are now valid inventory entries and are checksummed as distinct logical paths; zero
   hard-link counts and unsafe file types still fail closed.
-- The fifth Mac M5.2 attempt found a normal package-manager symlink. The inventory now records each
-  symlink target, accepts links that resolve inside `/sandbox`, and rejects empty, unnormalized, or
-  escaping targets.
+- The fifth and sixth Mac M5.2 attempts found normal package-manager symlinks. The inventory now
+  records each symlink target exactly, accepts internal, external, and escaping targets, and
+  rejects empty or unsafe targets without following any link.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -741,8 +741,9 @@ Acceptance:
 - Any difference between inventory passes fails before a plan is emitted.
 - Credential-shaped and manifest-managed files are not checksummed or included in the migration
   inventory.
-- Empty, unnormalized, escaping, or external symlink targets, zero hard-link counts, special files,
-  unreadable eligible files, duplicate paths, and unsafe paths fail closed.
+- Empty or unsafe symlink targets, zero hard-link counts, special files, unreadable eligible files,
+  duplicate paths, and unsafe paths fail closed. Valid symlinks are preserved verbatim, including
+  external or escaping targets.
 - Collisions are reported without resolving, copying, uploading, backing up, restoring, adopting,
   mutating, or deleting anything.
 - Tier2 remains unimplemented.
@@ -863,9 +864,9 @@ Implementation record:
   record-count arithmetic independently of the real-sized fixture.
 - A migration-preflight test accepts two hard-linked regular-file paths, requires one checksum for
   each distinct path, and emits no mutation commands.
-- The same migration-preflight test accepts a package-style relative symlink, records its exact
-  target, emits no checksum request for it, and emits no mutation commands. Separate cases reject
-  external and empty symlink targets.
+- The same migration-preflight test accepts package-style internal, external, and escaping symlinks,
+  records their exact targets, emits no checksum requests for them, and emits no mutation commands.
+  A separate case rejects an empty symlink target.
 - `tests/mac_migration_preflight_gate.rs` exercises a mock Mac host, proves the exact preflight
   argv, proves all snapshot comparisons, rejects any `ods` reconcile/verify/create/delete call, and
   fails closed if the preflight reports a command.
@@ -894,7 +895,7 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069`
+  `07879ba4556fd7d21a3351566abcabef0029e3147bca609252567b99b9dbea9e`
 - Mac M5.2 first attempt: `FAIL` (2026-12-15) because OpenShell `0.1.11` reported
   `sandbox not found` when passed the exact gateway ID as the `sandbox exec -n` selector.
 - Mac M5.2 second attempt: `FAIL` (2026-12-15) with `guest inventory metadata has an invalid record
@@ -907,6 +908,9 @@ Validation record:
 - Mac M5.2 fifth attempt: `FAIL` (2026-12-15) because the foreign sandbox contained the package
   symlink `/sandbox/.codex/packages/standalone/current`; the corrected binary records and validates
   symlink targets while preserving read-only behavior.
+- Mac M5.2 sixth attempt: `FAIL` (2026-12-15) because the foreign sandbox contained a mise shim
+  whose target resolved outside `/sandbox`; the corrected binary records external and escaping
+  targets verbatim without following them.
 - Re-run the Mac M5.2 gate with the latest corrected binary; the result is pending.
 
 ## 4. Progress Ledger

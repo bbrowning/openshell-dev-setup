@@ -489,11 +489,12 @@ source, and login-shell startup output cannot pollute the machine-readable inven
 The preflight performs two complete inventory passes for both source and target and fails closed if
 metadata, paths, targets, or checksums differ. It rejects special files, unreadable eligible files,
 zero hard-link counts, duplicate or unnormalized paths, nested mount points, non-UTF-8 output,
-paths outside the normalized `/sandbox` tree, and symlink targets that are empty, unnormalized, or
-resolve outside `/sandbox`. Hard-linked regular files are valid and are checksummed as distinct
-logical paths; the dry-run plan does not reconstruct their link topology. Valid symlinks are
-inventory entries with their exact targets and are never checksummed. Credential-shaped paths and
-paths managed by the Tier1 plan are excluded before checksumming. Eligible files and symlinks are
+paths outside the normalized `/sandbox` tree, and empty or unsafe symlink targets. Hard-linked
+regular files are valid and are checksummed as distinct logical paths; the dry-run plan does not
+reconstruct their link topology. Valid symlinks are inventory entries with their exact targets,
+including external or escaping targets, and are never followed or checksummed. Credential-shaped
+paths and paths managed by the Tier1 plan are excluded before checksumming. Eligible files and
+symlinks are
 classified as user content, dotfiles, tool caches, or generated state; file entries record path,
 size, canonical octal mode, SHA-256, and classification, while symlink entries record path, size,
 mode, target, and classification. Excluded entries record their path and reason.
