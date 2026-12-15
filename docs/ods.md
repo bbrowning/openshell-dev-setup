@@ -474,8 +474,8 @@ accepted as a selector, and the foreign source is never inspected through VM-dri
 For each sandbox, the preflight uses fixed read-only guest commands logically scoped to the exact
 instance ID:
 
-1. `/usr/bin/find /sandbox -xdev -printf ...` records NUL-delimited path, type, size, mode, and
-   hard-link count.
+1. `/usr/bin/find /sandbox -xdev -printf ...` records NUL-delimited path, type, size, mode,
+   hard-link count, device ID, and symlink target.
 2. `/usr/bin/sha256sum --zero` records SHA-256 values only for files that remain eligible after
    exclusions.
 
@@ -487,14 +487,16 @@ selector, the preflight does not query per-sandbox providers or VM-driver state 
 source, and login-shell startup output cannot pollute the machine-readable inventory.
 
 The preflight performs two complete inventory passes for both source and target and fails closed if
-metadata, paths, or checksums differ. It rejects symlinks, special files, unreadable eligible
-files, zero hard-link counts, duplicate or unnormalized paths, nested mount points, non-UTF-8
-output, and paths outside the normalized `/sandbox` tree. Hard-linked regular files are valid and
-are checksummed as distinct logical paths; the dry-run plan does not reconstruct their link
-topology. Credential-shaped paths and paths managed by the Tier1 plan are excluded before
-checksumming. Eligible files are classified as user content, dotfiles, tool caches, or generated
-state, and the plan records each path, file type, size, canonical octal mode, SHA-256,
-classification, and exclusion reason where applicable.
+metadata, paths, targets, or checksums differ. It rejects special files, unreadable eligible files,
+zero hard-link counts, duplicate or unnormalized paths, nested mount points, non-UTF-8 output,
+paths outside the normalized `/sandbox` tree, and symlink targets that are empty, unnormalized, or
+resolve outside `/sandbox`. Hard-linked regular files are valid and are checksummed as distinct
+logical paths; the dry-run plan does not reconstruct their link topology. Valid symlinks are
+inventory entries with their exact targets and are never checksummed. Credential-shaped paths and
+paths managed by the Tier1 plan are excluded before checksumming. Eligible files and symlinks are
+classified as user content, dotfiles, tool caches, or generated state; file entries record path,
+size, canonical octal mode, SHA-256, and classification, while symlink entries record path, size,
+mode, target, and classification. Excluded entries record their path and reason.
 The reviewed inventory limit is 250,000 records and 64 MiB of command output per pass; larger
 inventories fail closed without truncation.
 

@@ -70,7 +70,7 @@ fn preflight_inventories_excludes_classifies_and_reports_collisions_without_muta
     assert_eq!(user.kind, migration::InventoryKind::File);
     assert_eq!(user.size, 6);
     assert_eq!(user.mode, "0644");
-    assert_eq!(user.sha256, digest("user content"));
+    assert_eq!(user.sha256, Some(digest("user content")));
     assert_eq!(
         user.classification,
         migration::ContentClassification::UserContent
@@ -108,7 +108,7 @@ fn preflight_inventories_excludes_classifies_and_reports_collisions_without_muta
     assert_eq!(plan.collisions[0].source.sha256, user.sha256);
     assert_eq!(
         plan.collisions[0].destination.sha256,
-        digest("destination content")
+        Some(digest("destination content"))
     );
 
     let state_after =
@@ -214,7 +214,7 @@ fn managed_default_instance_id_is_rejected_as_a_foreign_source() {
 }
 
 #[test]
-fn preflight_accepts_hard_linked_regular_files_as_distinct_paths() {
+fn preflight_accepts_hard_linked_files_and_internal_symlinks() {
     let mut source = source_pass();
     source
         .metadata
@@ -228,6 +228,10 @@ fn preflight_accepts_hard_linked_regular_files_as_distinct_paths() {
     source
         .checksums
         .push(checksum("/sandbox/project/hard-linked-b", "hard linked"));
+    source.metadata.push(symlink(
+        "/sandbox/.codex/packages/standalone/current",
+        "1.2.3",
+    ));
     let environment = environment(
         vec![source.clone(), source],
         vec![target_pass(), target_pass()],
@@ -252,13 +256,28 @@ fn preflight_accepts_hard_linked_regular_files_as_distinct_paths() {
     let hard_linked_digest = digest("hard linked");
     assert_eq!(
         by_path["/sandbox/project/hard-linked-a"].sha256,
-        hard_linked_digest
+        Some(hard_linked_digest.clone())
     );
     assert_eq!(
         by_path["/sandbox/project/hard-linked-b"].sha256,
-        hard_linked_digest
+        Some(hard_linked_digest)
+    );
+    assert_eq!(
+        by_path["/sandbox/.codex/packages/standalone/current"].kind,
+        migration::InventoryKind::Symlink
+    );
+    assert_eq!(
+        by_path["/sandbox/.codex/packages/standalone/current"].link_target,
+        Some("1.2.3".to_string())
+    );
+    assert_eq!(
+        by_path["/sandbox/.codex/packages/standalone/current"].sha256,
+        None
     );
     assert_eq!(plan.commands, Vec::<PlanCommand>::new());
+    assert!(plan
+        .human_readable()
+        .contains("type=\"symlink\", size=5, mode=0777, class=\"tool_cache\", target=1.2.3",));
     assert!(adapter.executed_plan_commands().is_empty());
 }
 
@@ -266,12 +285,23 @@ fn preflight_accepts_hard_linked_regular_files_as_distinct_paths() {
 fn unsafe_inventory_entries_fail_closed() {
     let cases = [
         (
-            "symlink",
+            "external symlink",
             GuestInventory {
-                metadata: vec![directory("/sandbox"), symlink("/sandbox/link")],
+                metadata: vec![
+                    directory("/sandbox"),
+                    symlink("/sandbox/link", "/etc/passwd"),
+                ],
                 checksums: Vec::new(),
             },
-            "guest inventory rejects a symlink: /sandbox/link",
+            "guest inventory symlink target is outside /sandbox: /sandbox/link",
+        ),
+        (
+            "empty symlink target",
+            GuestInventory {
+                metadata: vec![directory("/sandbox"), symlink("/sandbox/link", "")],
+                checksums: Vec::new(),
+            },
+            "guest inventory symlink has an empty target: /sandbox/link",
         ),
         (
             "zero hard-link count",
@@ -494,6 +524,7 @@ fn directory_on_device(path: &str, device_id: u64) -> GuestInventoryMetadata {
         mode: 0o755,
         hard_link_count: 2,
         device_id,
+        link_target: String::new(),
     }
 }
 
@@ -505,17 +536,19 @@ fn file(path: &str, size: u64, mode: u32, hard_link_count: u32) -> GuestInventor
         mode,
         hard_link_count,
         device_id: 64768,
+        link_target: String::new(),
     }
 }
 
-fn symlink(path: &str) -> GuestInventoryMetadata {
+fn symlink(path: &str, target: &str) -> GuestInventoryMetadata {
     GuestInventoryMetadata {
         path: path.to_string(),
         file_type: 'l',
-        size: 1,
+        size: target.len() as u64,
         mode: 0o777,
         hard_link_count: 1,
         device_id: 64768,
+        link_target: target.to_string(),
     }
 }
 
@@ -527,6 +560,7 @@ fn special(path: &str) -> GuestInventoryMetadata {
         mode: 0o644,
         hard_link_count: 1,
         device_id: 64768,
+        link_target: String::new(),
     }
 }
 

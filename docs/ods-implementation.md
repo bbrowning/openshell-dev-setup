@@ -1,7 +1,7 @@
 # `ods` Implementation Tracker
 
 > **Status: M5.2 implementation and local validation complete; Mac acceptance pending after the
-> OpenShell selector, inventory-capacity, and hard-linked-file fixes.**
+> OpenShell selector, inventory-capacity, hard-linked-file, and symlink fixes.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -17,7 +17,7 @@
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `8a021ec2470525a7f7fee0667b0457ef3c053386bb62df67391384b639ad7ab7`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069`. The M5.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
   status was healthy and the existing foreign `tier1` remained unchanged.
@@ -42,6 +42,9 @@
 - The fourth Mac M5.2 attempt found a normal Cargo hard-linked build artifact. Hard-linked regular
   files are now valid inventory entries and are checksummed as distinct logical paths; zero
   hard-link counts and unsafe file types still fail closed.
+- The fifth Mac M5.2 attempt found a normal package-manager symlink. The inventory now records each
+  symlink target, accepts links that resolve inside `/sandbox`, and rejects empty, unnormalized, or
+  escaping targets.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -738,8 +741,8 @@ Acceptance:
 - Any difference between inventory passes fails before a plan is emitted.
 - Credential-shaped and manifest-managed files are not checksummed or included in the migration
   inventory.
-- Symlinks, hard links, special files, unreadable eligible files, duplicate paths, and unsafe paths
-  fail closed.
+- Empty, unnormalized, escaping, or external symlink targets, zero hard-link counts, special files,
+  unreadable eligible files, duplicate paths, and unsafe paths fail closed.
 - Collisions are reported without resolving, copying, uploading, backing up, restoring, adopting,
   mutating, or deleting anything.
 - Tier2 remains unimplemented.
@@ -755,22 +758,23 @@ Implementation record:
   checked again after inventory passes.
 - The real adapter uses only fixed read-only guest commands:
   `/usr/bin/find /sandbox -xdev -printf ...` and `/usr/bin/sha256sum --zero`, each logically scoped
-  to the exact instance ID. OpenShell `0.1.11` requires a physical name for `sandbox exec`, so ODS
+  to the exact instance ID. The find record includes the symlink target. OpenShell `0.1.11` requires
+  a physical name for `sandbox exec`, so ODS
   resolves that name from the exact ID, requires it to be unique, executes, and rechecks the exact
   ID, name, and phase. Both commands use `--no-tty --no-login-shell`. Metadata is parsed from
   NUL-delimited records; checksum paths are compared with the exact requested set.
 - The inventory records each entry's device ID and rejects a nested mount point rather than silently
   omitting its contents because `find -xdev` does not cross filesystem boundaries.
 - The parser accepts up to 250,000 records and 64 MiB per pass. A record whose field count is not a
-  multiple of six is malformed; an otherwise valid inventory above 250,000 records reports an
+  multiple of seven is malformed; an otherwise valid inventory above 250,000 records reports an
   explicit capacity failure.
 - Two complete passes are run for both source and target. The pass comparison includes metadata,
   eligible path set, and checksums. Any mismatch fails closed before plan construction.
 - Credential-shaped paths and Tier1-managed upload destinations are excluded before checksum
   requests. Excluded paths are recorded with a reason but no size, mode, or digest.
 - Eligible entries are sorted canonically and classified as user content, dotfile, tool cache, or
-  generated state. Each records path, `file`, size, four-digit octal mode, SHA-256, and
-  classification.
+  generated state. Files record path, size, four-digit octal mode, SHA-256, and classification;
+  symlinks record path, size, mode, target, and classification.
 - The managed-default destination inventory is compared by exact path. Each collision records both
   typed source and destination entries. Collisions do not make the command execute a command or
   mutate either sandbox.
@@ -855,8 +859,13 @@ Implementation record:
   framing or startup-output regression is diagnosable from the preserved gate log.
 - A real-sized test parses 166,956 records, matching the observed foreign sandbox inventory, and
   remains below the 250,000-record cap.
+- A compact seven-field capacity test fails closed at exactly 250,001 records and verifies the
+  record-count arithmetic independently of the real-sized fixture.
 - A migration-preflight test accepts two hard-linked regular-file paths, requires one checksum for
   each distinct path, and emits no mutation commands.
+- The same migration-preflight test accepts a package-style relative symlink, records its exact
+  target, emits no checksum request for it, and emits no mutation commands. Separate cases reject
+  external and empty symlink targets.
 - `tests/mac_migration_preflight_gate.rs` exercises a mock Mac host, proves the exact preflight
   argv, proves all snapshot comparisons, rejects any `ods` reconcile/verify/create/delete call, and
   fails closed if the preflight reports a command.
@@ -876,8 +885,8 @@ Review record:
 
 Validation record:
 
-- All local validation passed after the selector, automation-output, inventory-capacity, and
-  hard-linked-file fixes. The Apple Silicon cross-build emitted the known non-fatal
+- All local validation passed after the selector, automation-output, inventory-capacity,
+  hard-linked-file, and symlink fixes. The Apple Silicon cross-build emitted the known non-fatal
   missing-macOS-SDK linker warning on this Linux builder.
 - `cargo fmt --check`
 - `cargo clippy --all-targets -- -D warnings`
@@ -885,7 +894,7 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `8a021ec2470525a7f7fee0667b0457ef3c053386bb62df67391384b639ad7ab7`
+  `35c4876fafa0a1b91ff85e033467e80cc0be01d13092a75683b17d53dea8c069`
 - Mac M5.2 first attempt: `FAIL` (2026-12-15) because OpenShell `0.1.11` reported
   `sandbox not found` when passed the exact gateway ID as the `sandbox exec -n` selector.
 - Mac M5.2 second attempt: `FAIL` (2026-12-15) with `guest inventory metadata has an invalid record
@@ -895,6 +904,9 @@ Validation record:
 - Mac M5.2 fourth attempt: `FAIL` (2026-12-15) because the foreign sandbox contained a Cargo
   hard-linked build artifact; the corrected binary accepts valid hard-linked regular files while
   still rejecting zero hard-link counts and unsafe file types.
+- Mac M5.2 fifth attempt: `FAIL` (2026-12-15) because the foreign sandbox contained the package
+  symlink `/sandbox/.codex/packages/standalone/current`; the corrected binary records and validates
+  symlink targets while preserving read-only behavior.
 - Re-run the Mac M5.2 gate with the latest corrected binary; the result is pending.
 
 ## 4. Progress Ledger

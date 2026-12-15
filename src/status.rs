@@ -72,6 +72,7 @@ pub struct GuestInventoryMetadata {
     pub mode: u32,
     pub hard_link_count: u32,
     pub device_id: u64,
+    pub link_target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1625,7 +1626,7 @@ impl OpenShellAdapter for RealOpenShell {
                 "/sandbox".to_string(),
                 "-xdev".to_string(),
                 "-printf".to_string(),
-                "%y\\0%s\\0%m\\0%n\\0%D\\0%p\\0".to_string(),
+                "%y\\0%s\\0%m\\0%n\\0%D\\0%p\\0%l\\0".to_string(),
             ],
         )?;
 
@@ -1684,14 +1685,14 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
         return invalid("guest inventory metadata output is malformed");
     }
     let field_count = fields.len();
-    if field_count % 6 != 0 {
+    if field_count % 7 != 0 {
         return invalid(format!(
             "guest inventory metadata has an invalid record count: {field_count} fields (remainder {}), output length {} bytes",
-            field_count % 6,
+            field_count % 7,
             output.len()
         ));
     }
-    let record_count = field_count / 6;
+    let record_count = field_count / 7;
     if record_count > MAX_INVENTORY_ENTRIES {
         return invalid(format!(
             "guest inventory metadata exceeds {MAX_INVENTORY_ENTRIES} entries: {record_count} entries, output length {} bytes",
@@ -1700,8 +1701,8 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
     }
 
     let mut metadata = Vec::new();
-    for record in fields.chunks(6) {
-        let [file_type, size, mode, hard_link_count, device_id, path] = record else {
+    for record in fields.chunks(7) {
+        let [file_type, size, mode, hard_link_count, device_id, path, link_target] = record else {
             return invalid("guest inventory metadata record is incomplete");
         };
         let mut file_type_characters = file_type.chars();
@@ -1743,6 +1744,7 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
             mode,
             hard_link_count,
             device_id,
+            link_target: link_target.to_string(),
         });
     }
 

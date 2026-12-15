@@ -56,7 +56,8 @@ pub struct InventoryEntry {
     pub kind: InventoryKind,
     pub size: u64,
     pub mode: String,
-    pub sha256: Digest,
+    pub link_target: Option<String>,
+    pub sha256: Option<Digest>,
     pub classification: ContentClassification,
 }
 
@@ -64,6 +65,7 @@ pub struct InventoryEntry {
 #[serde(rename_all = "snake_case")]
 pub enum InventoryKind {
     File,
+    Symlink,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -233,14 +235,30 @@ impl MigrationPreflightPlan {
         output.push_str(&format!("Preflight plan hash: {}\n", self.plan_hash));
         output.push_str("Inventory:\n");
         for entry in &self.inventory {
+            let content = match entry.kind {
+                InventoryKind::File => format!(
+                    "sha256={}",
+                    entry
+                        .sha256
+                        .as_ref()
+                        .map(Digest::to_string)
+                        .expect("file inventory entries have a digest")
+                ),
+                InventoryKind::Symlink => format!(
+                    "target={}",
+                    entry
+                        .link_target
+                        .as_deref()
+                        .expect("symlink inventory entries have a target")
+                ),
+            };
             output.push_str(&format!(
-                "  {}: type={}, size={}, mode={}, class={}, sha256={}\n",
+                "  {}: type={}, size={}, mode={}, class={}, {content}\n",
                 entry.path.as_ref(),
                 serde_json::to_value(entry.kind).expect("kind is serializable"),
                 entry.size,
                 entry.mode,
                 serde_json::to_value(entry.classification).expect("classification is serializable"),
-                entry.sha256
             ));
         }
         output.push_str("Collisions:\n");
@@ -429,20 +447,18 @@ fn validate_metadata(
                 entry.path
             ));
         }
+        if entry.hard_link_count == 0 {
+            return invalid(format!(
+                "guest inventory has an invalid hard-link count: {}",
+                entry.path
+            ));
+        }
         match entry.file_type {
-            'f' => {
-                if entry.hard_link_count == 0 {
-                    return invalid(format!(
-                        "guest inventory has an invalid hard-link count: {}",
-                        entry.path
-                    ));
-                }
-            }
-            'd' => {}
-            'l' => {
-                return invalid(format!("guest inventory rejects a symlink: {}", entry.path));
-            }
+            'f' => validate_non_symlink_target(&entry)?,
+            'd' => validate_non_symlink_target(&entry)?,
+            'l' => validate_symlink_target(&entry)?,
             'p' | 's' | 'b' | 'c' => {
+                validate_non_symlink_target(&entry)?;
                 return invalid(format!(
                     "guest inventory rejects a special file: {}",
                     entry.path
@@ -482,6 +498,81 @@ fn validate_metadata(
     }
 
     Ok(by_path)
+}
+
+fn validate_non_symlink_target(entry: &GuestInventoryMetadata) -> Result<(), MigrationError> {
+    if entry.link_target.is_empty() {
+        Ok(())
+    } else {
+        invalid(format!(
+            "guest inventory has a target for a non-symlink: {}",
+            entry.path
+        ))
+    }
+}
+
+fn validate_symlink_target(entry: &GuestInventoryMetadata) -> Result<(), MigrationError> {
+    let target = entry.link_target.as_str();
+    if target.is_empty() {
+        return invalid(format!(
+            "guest inventory symlink has an empty target: {}",
+            entry.path
+        ));
+    }
+    if target.len() > 4096 || target.contains('\\') || target.chars().any(char::is_control) {
+        return invalid(format!(
+            "guest inventory symlink target is unsafe: {}",
+            entry.path
+        ));
+    }
+    if entry.size != target.len() as u64 {
+        return invalid(format!(
+            "guest inventory symlink size does not match its target: {}",
+            entry.path
+        ));
+    }
+    resolve_symlink_target(&entry.path, target)?;
+    Ok(())
+}
+
+fn resolve_symlink_target(link_path: &str, target: &str) -> Result<String, MigrationError> {
+    let mut components = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        let parent = link_path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .unwrap_or("/");
+        parent
+            .split('/')
+            .filter(|component| !component.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    for component in target.trim_start_matches('/').split('/') {
+        match component {
+            "" => {
+                return invalid(format!(
+                    "guest inventory symlink target is not normalized: {link_path}"
+                ));
+            }
+            "." => {}
+            ".." => {
+                if components.pop().is_none() {
+                    return invalid(format!(
+                        "guest inventory symlink target escapes /sandbox: {link_path}"
+                    ));
+                }
+            }
+            component => components.push(component.to_string()),
+        }
+    }
+    if components.first().map(String::as_str) != Some("sandbox") {
+        return invalid(format!(
+            "guest inventory symlink target is outside /sandbox: {link_path}"
+        ));
+    }
+    Ok(format!("/{}", components.join("/")))
 }
 
 fn validate_inventory_path(value: &str) -> Result<(), MigrationError> {
@@ -551,21 +642,39 @@ fn inventory_entries(
         .collect::<BTreeMap<_, _>>();
     let mut entries = Vec::new();
     for entry in &pass.metadata {
-        if entry.file_type != 'f' || exclusion_reason(&entry.path, rendered_plan).is_some() {
+        if exclusion_reason(&entry.path, rendered_plan).is_some() {
             continue;
         }
-        let path = GuestPath::try_from(entry.path.clone())?;
-        let Some(sha256) = checksums.get(entry.path.as_str()) else {
-            return invalid(format!("eligible file has no checksum: {}", entry.path));
-        };
-        entries.push(InventoryEntry {
-            path,
-            kind: InventoryKind::File,
-            size: entry.size,
-            mode: format!("{:04o}", entry.mode),
-            sha256: (*sha256).clone(),
-            classification: classify_path(entry.path.as_str()),
-        });
+        match entry.file_type {
+            'f' => {
+                let path = GuestPath::try_from(entry.path.clone())?;
+                let Some(sha256) = checksums.get(entry.path.as_str()) else {
+                    return invalid(format!("eligible file has no checksum: {}", entry.path));
+                };
+                entries.push(InventoryEntry {
+                    path,
+                    kind: InventoryKind::File,
+                    size: entry.size,
+                    mode: format!("{:04o}", entry.mode),
+                    link_target: None,
+                    sha256: Some((*sha256).clone()),
+                    classification: classify_path(entry.path.as_str()),
+                });
+            }
+            'l' => {
+                let path = GuestPath::try_from(entry.path.clone())?;
+                entries.push(InventoryEntry {
+                    path,
+                    kind: InventoryKind::Symlink,
+                    size: entry.size,
+                    mode: format!("{:04o}", entry.mode),
+                    link_target: Some(entry.link_target.clone()),
+                    sha256: None,
+                    classification: classify_path(entry.path.as_str()),
+                });
+            }
+            _ => {}
+        }
     }
 
     entries.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
@@ -578,7 +687,7 @@ fn excluded_entries(
 ) -> Result<Vec<ExcludedEntry>, MigrationError> {
     let mut excluded = Vec::new();
     for entry in &pass.metadata {
-        if entry.file_type != 'f' {
+        if entry.file_type != 'f' && entry.file_type != 'l' {
             continue;
         }
         if let Some(reason) = exclusion_reason(&entry.path, rendered_plan) {

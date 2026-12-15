@@ -193,7 +193,7 @@ case "$*" in
     printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"find"*)
-    printf '%s\0%s\0%s\0%s\0%s\0%s\0' d 4096 755 2 64768 /sandbox
+    printf '%s\0%s\0%s\0%s\0%s\0%s\0\0' d 4096 755 2 64768 /sandbox
     ;;
   *"sha256sum"*)
     printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/user.txt
@@ -264,7 +264,14 @@ fn real_adapter_accepts_the_observed_mac_inventory_size() {
     let inventory_path = directory.path().join("inventory");
     let mut inventory = String::with_capacity(22 * 1024 * 1024);
     for index in 0..166_956 {
-        inventory.push_str(&format!("d\04096\0755\02\064768\0/sandbox/{index}\0"));
+        inventory.push_str(&inventory_record([
+            "d",
+            "4096",
+            "755",
+            "2",
+            "64768",
+            &format!("/sandbox/{index}"),
+        ]));
     }
     fs::write(&inventory_path, inventory).expect("inventory fixture");
     fs::write(
@@ -312,7 +319,7 @@ case "$*" in
     printf '%s\n' '{"sandboxes":[{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}],"next_page_token":""}'
     ;;
   *"find"*)
-    printf '%s\0' malformed
+    printf '%s\0%s\0%s\0%s\0%s\0%s\0' d 4096 755 2 64768 /sandbox
     ;;
   *)
     exit 2
@@ -332,7 +339,53 @@ esac
     assert!(
         error
             .to_string()
-            .contains("guest inventory metadata has an invalid record count: 1 fields (remainder 1), output length 10 bytes"),
+            .contains("guest inventory metadata has an invalid record count: 6 fields (remainder 6), output length 28 bytes"),
+        "{error}"
+    );
+}
+
+#[test]
+fn real_adapter_reports_the_seven_field_inventory_capacity() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let inventory_path = directory.path().join("inventory");
+    let mut inventory = String::with_capacity(4 * 1024 * 1024);
+    for _ in 0..250_001 {
+        inventory.push_str(&inventory_record(["f", "0", "0", "1", "0", "/s"]));
+    }
+    fs::write(&inventory_path, inventory).expect("inventory fixture");
+    fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    ;;
+  *"find"*)
+    cat {}
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+            inventory_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let error = adapter
+        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .expect_err("inventory capacity should fail");
+
+    assert!(
+        error
+            .to_string()
+            .contains("guest inventory metadata exceeds 250000 entries: 250001 entries"),
         "{error}"
     );
 }
@@ -440,6 +493,16 @@ fn write_host_config(home: &Path) {
     let config_path = config_directory.join("config.yaml");
     fs::write(&config_path, host_config_text()).expect("config");
     fs::set_permissions(&config_path, PermissionsExt::from_mode(0o600)).expect("config mode");
+}
+
+fn inventory_record(fields: [&str; 6]) -> String {
+    let mut record = String::new();
+    for field in fields {
+        record.push_str(field);
+        record.push('\0');
+    }
+    record.push('\0');
+    record
 }
 
 fn host_config_text() -> String {
