@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: revised design proposal — M0.1–M1.5 complete; lifecycle behavior not implemented.**
+> **Status: implementation in progress — M0.1–M4.1 complete; profile installation and the protected default-role lifecycle are next.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -37,13 +37,16 @@ The reviews changed the design as follows:
 - `ods t1 create [--role default|test]`
 - `ods t1 resume [--role default|test]`
 - `ods t1 verify [--role default|test]`
+- `ods t1 delete --role test --instance <exact-instance-id>`
 
 `--role` defaults to `default`. The initial implementation manages exactly two fixed roles:
 
 - `default`: the protected daily-driver tier1.
 - `test`: one disposable tier1 used to test `ods` itself.
 
-The initial implementation has no delete command. A narrowly constrained `test`-role delete is a later phase, after `create`, `resume`, and `verify` are proven. It is never available for `default` or foreign sandboxes.
+The current implementation has proven `test` create, resume, verify, and exact-ID delete. `default`
+create, resume, and verify are the next daily-driver milestone. Deletion is never available for
+`default`, adopted, or foreign sandboxes.
 
 ### Future phases
 
@@ -64,9 +67,48 @@ Tier2 automation is deferred until the tier2 runbook has been tested end to end 
 
 ## 5. Artifacts and State
 
+### Profile directories and distribution
+
+An ODS profile is a complete reviewed desired-state directory containing `ods.lock.yaml` and every
+referenced policy, provider template, guest file, and adapter. A Git checkout is one valid profile
+root, but it is not the required long-term deployment model.
+
+The target host layout is:
+
+```text
+~/.local/bin/ods
+~/.local/share/ods/profiles/<manifest-digest>/
+~/.config/ods/config.yaml
+~/.config/ods/profiles.yaml
+~/.local/state/ods/
+```
+
+The immutable profile directory is content-addressed by its canonical manifest digest.
+`profiles.yaml` maps friendly aliases to exact source provenance and that digest. It never contains
+secrets or live endpoint values. `config.yaml` remains the only file containing private endpoint and
+VM-driver values.
+
+Profile selection is explicit through `--profile <alias>` or `ODS_PROFILE`; development may use
+`--profile-path <directory>`. ODS never auto-fetches, auto-updates, or silently selects a profile
+from the current directory. External OpenShell subprocesses run with the selected profile root as
+their working directory, so the user's shell location is irrelevant.
+
+`ods profile install` accepts an HTTPS Git source, a tag or branch that resolves to an exact commit,
+an optional profile path inside that repository, and a friendly alias. It fetches into a temporary
+directory, records the resolved immutable commit, validates the complete profile, computes the
+manifest digest, and atomically installs it under the content-addressed profile path. Updates
+install a new digest and require an explicit selection change; they never overwrite an installed
+profile in place.
+
+OpenShell's existing provider-profile feature is not the same mechanism. OpenShell profiles define
+credential-injection providers, and its gateway configuration has a mutable default image. ODS
+profiles combine the image digest, policy variant, provider identities, guest files, tools, roles,
+and deletion permissions into one reviewed sandbox desired state. ODS orchestrates OpenShell's
+primitives; it does not duplicate them.
+
 ### `ods.lock.yaml`
 
-The repository owns one reviewed desired-state manifest:
+The profile owns one reviewed desired-state manifest:
 
 - fixed `default` and `test` logical roles and their physical-name templates,
 - deletion permissions for those roles,
@@ -290,6 +332,19 @@ When needed, `ods t1 adopt --role default --instance <exact-instance-id>` record
 An adopted sandbox is protected from `ods` deletion in exactly the same way as an `ods`-created `default` sandbox.
 
 ## 6. Command Surface
+
+### `ods profile`
+
+Profile management commands install and inspect complete desired-state profiles:
+
+- `ods profile install <git-url> --ref <tag-or-branch> [--path <profile-dir>] --as <alias>`
+- `ods profile list`
+- `ods profile validate [<path>]`
+
+`profile install` changes only ODS-owned profile and selection files. It never creates, modifies,
+inspects, or deletes a sandbox, provider, gateway setting, or OpenShell policy. The initial release
+workflow publishes checksummed Apple Silicon binary and profile archives so a Mac needs neither a
+Rust toolchain nor a source checkout.
 
 ### `ods status`
 
@@ -605,6 +660,8 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 ### Phase 4 — Tier1 lifecycle
 
 - Add named policy variants.
+- Add explicit profile resolution, installation, and release packaging.
+- Make the protected `default` daily-driver role operational.
 - Add explicit reconciliation.
 
 ### Phase 5 — Backup and migration

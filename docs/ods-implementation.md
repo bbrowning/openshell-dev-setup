@@ -8,6 +8,8 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
+- Next action: M4.2 profile resolution, installation, and release packaging. Daily-driver usability
+  takes priority over automatic reconciliation; the existing foreign `tier1` must remain untouched.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
@@ -63,6 +65,11 @@ The initial source review used upstream OpenShell commit `d8707611f8b611f9af376b
 - `openshell sandbox provider list <sandbox>` accepts JSON output.
 - deletion is name-based in the upstream CLI, which is why `ods` must enforce host-state and exact-ID cross-checks itself.
 - CLI output is a presentation boundary, so `ods` must pin the installed OpenShell version and validate output shape before trusting it.
+- OpenShell 0.1.11 provider profiles are credential-injection definitions, not sandbox desired-state
+  templates. Its gateway configuration has a mutable default image, while `sandbox create` accepts
+  immediate arguments. No existing OpenShell mechanism combines an immutable image digest, policy
+  variant, provider identities, guest files, tools, role state, and deletion policy into an
+  installable profile; ODS therefore orchestrates OpenShell without duplicating it.
 
 The installed host CLI version, not the upstream review commit, is the implementation compatibility target. It must be pinned in `ods.lock.yaml`.
 
@@ -450,6 +457,67 @@ Implementation notes:
 - M4.1 does not add policy application, reconciliation, arbitrary role names, or tier2 behavior.
 - The existing foreign `tier1` was not inspected, adopted, or mutated.
 
+### M4.2 — Profile resolution, installation, and release packaging
+
+Deliver:
+
+- Explicit profile selection through `--profile`, `ODS_PROFILE`, and development `--profile-path`.
+- A strict `profiles.yaml` alias/provenance contract under the ODS config directory.
+- Immutable, content-addressed profile installation under the ODS data directory.
+- `ods profile install` from an HTTPS Git source whose ref resolves to an exact commit, with an
+  optional profile path.
+- `ods profile list` and `ods profile validate`.
+- Execution with the selected profile root as the subprocess working directory.
+- A checksummed GitHub Actions Apple Silicon binary/profile release workflow.
+
+Acceptance:
+
+- `ods` works from an arbitrary current directory without a source checkout.
+- Installation validates the complete profile and records source URL, exact commit, profile path,
+  manifest digest, and alias without overwriting an existing immutable profile.
+- Profile commands mutate no sandbox, provider, gateway, OpenShell policy, or ODS live state.
+- Required validation: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`;
+  `cargo test --all-targets`; `git diff --check`;
+  `cargo zigbuild --release --target aarch64-apple-darwin`.
+
+Implementation notes:
+
+- M4.2 supersedes immediate reconciliation work because usable daily-driver deployment requires the
+  binary/profile split before more lifecycle mutations are layered on the current repository-root
+  discovery model.
+- The initial profile source can be this repository; separate team profile repositories are a
+  compatible later deployment source.
+- No profile inheritance, runtime composition, automatic update, arbitrary command execution, or
+  tier2 behavior is included.
+
+### M4.3 — Protected default daily-driver lifecycle
+
+Deliver:
+
+- `ods t1 create --role default`, `resume --role default`, and `verify --role default`.
+- A daily-driver physical name that does not collide with the existing foreign `tier1`.
+- A real Mac host positive gate for a new managed default sandbox.
+
+Acceptance:
+
+- `default` remains ineligible for deletion.
+- Foreign, ambiguous, wrong-role, and physical-name collisions fail closed without mutation.
+- The existing foreign `tier1` is never selected, adopted, or mutated.
+- Required validation follows the standard M4 suite plus a Mac positive gate.
+
+### M4.4 — Explicit reconciliation
+
+Deliver:
+
+- Plan-bound, explicit reconciliation for named policy variants and pinned guest files.
+- No automatic repair and no reconciliation for immutable image or provider identity drift.
+
+Acceptance:
+
+- Every mutation remains bound to the selected profile digest and canonical plan hash.
+- Reconciliation is unavailable for foreign or unauditable sandboxes.
+- Required validation follows the standard M4 suite plus a Mac positive gate.
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -469,7 +537,10 @@ Implementation notes:
 | M2.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; Mac M2 positive gate `PASS` | Await explicit authorization for M3.1 deletion |
 | M2.4 | Optional and deferred | — | — | Not required for a managed test tier1; do not adopt the drifted foreign `tier1` |
 | M3.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M3.1 positive gate `PASS` | Await explicit authorization for the next milestone; do not adopt the existing foreign `tier1` or implement tier2 |
-| M4.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Start M4.2 explicit reconciliation; do not adopt the existing foreign `tier1` or implement tier2 |
+| M4.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Start M4.2 profile resolution and release packaging; do not adopt the existing foreign `tier1` or implement tier2 |
+| M4.2 | Not started | — | — | Implement profile resolution, installation, and release packaging only |
+| M4.3 | Not started | — | — | Blocked until M4.2; make the protected default daily-driver role operational |
+| M4.4 | Not started | — | — | Blocked until the M4.3 daily-driver gate; add explicit reconciliation |
 
 ## 5. Session Reset Protocol
 
