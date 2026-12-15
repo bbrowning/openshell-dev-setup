@@ -607,6 +607,8 @@ without extraction, and proves gateway, sandbox, provider, base-policy, and effe
 snapshots unchanged. It intentionally does not compare the entire ODS state directory because the
 backup is the expected host-side state change. It emits one concise `PASS` or `FAIL` result and
 preserves the complete log. It does not run the older drift-inducing `scripts/mac-gate.sh`.
+Do not run the gate while the foreign source is in active use. A source that changes between
+inventory passes must fail closed; quiescence is a prerequisite, not an optional retry behavior.
 
 ### `ods t1 verify`
 

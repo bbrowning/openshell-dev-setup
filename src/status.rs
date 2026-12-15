@@ -80,6 +80,18 @@ mod tests {
     }
 
     #[test]
+    fn parse_guest_checksums_canonicalizes_record_order() {
+        let first = format!("{:x}", Sha256::digest(b"first"));
+        let second = format!("{:x}", Sha256::digest(b"second"));
+        let output = format!("{first}  /sandbox/z\0{second}  /sandbox/a\0");
+
+        let checksums = parse_guest_checksums(&output).expect("parsed checksums");
+
+        assert_eq!(checksums[0].path, "/sandbox/a");
+        assert_eq!(checksums[1].path, "/sandbox/z");
+    }
+
+    #[test]
     fn guest_checksum_stream_excludes_sensitive_and_managed_paths() {
         let root = tempfile::tempdir().expect("temporary guest root");
         let root_path = root.path().join("sandbox");
@@ -2108,6 +2120,7 @@ fn parse_guest_checksums(output: &str) -> Result<Vec<GuestChecksum>, StatusError
             sha256,
         });
     }
+    checksums.sort_by(|left, right| left.path.cmp(&right.path));
 
     Ok(checksums)
 }

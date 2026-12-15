@@ -119,6 +119,7 @@ const BACKUP_SCHEMA_VERSION: u32 = 1;
 const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
+const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -209,13 +210,19 @@ pub fn preflight(
     let first_source_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
     let second_source_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
     if first_source_pass != second_source_pass {
-        return invalid("foreign source inventory changed between the two required passes");
+        return invalid(format!(
+            "foreign source inventory changed between the two required passes: {}",
+            inventory_drift_summary(&first_source_pass, &second_source_pass)
+        ));
     }
 
     let first_target_pass = read_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
     let second_target_pass = read_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
     if first_target_pass != second_target_pass {
-        return invalid("managed target inventory changed between the two required passes");
+        return invalid(format!(
+            "managed target inventory changed between the two required passes: {}",
+            inventory_drift_summary(&first_target_pass, &second_target_pass)
+        ));
     }
 
     let final_sandboxes = adapter.list_sandbox_summaries()?;
@@ -312,7 +319,10 @@ pub fn quiesced_backup(
     let first_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
     let second_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
     if first_pass != second_pass {
-        return invalid("foreign source inventory changed before the backup stream");
+        return invalid(format!(
+            "foreign source inventory changed before the backup stream: {}",
+            inventory_drift_summary(&first_pass, &second_pass)
+        ));
     }
     let symlinks = backup_symlink_records(&second_pass)?;
 
@@ -339,7 +349,10 @@ pub fn quiesced_backup(
 
     let third_pass = read_inventory_pass(adapter, source_instance_id, &rendered_plan)?;
     if second_pass != third_pass {
-        return invalid("foreign source inventory changed during the backup stream");
+        return invalid(format!(
+            "foreign source inventory changed during the backup stream: {}",
+            inventory_drift_summary(&second_pass, &third_pass)
+        ));
     }
 
     let final_sandboxes = adapter.list_sandbox_summaries()?;
@@ -1354,15 +1367,85 @@ fn read_inventory_pass(
         .map(|entry| GuestPath::try_from(entry.path.clone()))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let checksums =
+    let mut checksums =
         adapter.read_guest_file_checksums(instance_id, &eligible_paths, &managed_exclusions)?;
     validate_checksums(&checksums, &eligible_paths)?;
+    checksums.sort_by(|left, right| left.path.cmp(&right.path));
 
     Ok(InventoryPass {
         metadata: metadata.into_values().collect(),
         checksums,
         eligible_paths,
     })
+}
+
+fn inventory_drift_summary(before: &InventoryPass, after: &InventoryPass) -> String {
+    let before_metadata = before
+        .metadata
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect::<BTreeMap<_, _>>();
+    let after_metadata = after
+        .metadata
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect::<BTreeMap<_, _>>();
+    let before_checksums = before
+        .checksums
+        .iter()
+        .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
+        .collect::<BTreeMap<_, _>>();
+    let after_checksums = after
+        .checksums
+        .iter()
+        .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
+        .collect::<BTreeMap<_, _>>();
+
+    let mut changed_paths = BTreeSet::new();
+    for (path, before_entry) in &before_metadata {
+        if after_metadata
+            .get(path)
+            .is_none_or(|after_entry| before_entry != after_entry)
+        {
+            changed_paths.insert((*path).to_string());
+        }
+    }
+    for path in after_metadata.keys() {
+        if !before_metadata.contains_key(path) {
+            changed_paths.insert((*path).to_string());
+        }
+    }
+    for (path, before_checksum) in &before_checksums {
+        if after_checksums
+            .get(path)
+            .is_none_or(|after_checksum| before_checksum != after_checksum)
+        {
+            changed_paths.insert((*path).to_string());
+        }
+    }
+    for path in after_checksums.keys() {
+        if !before_checksums.contains_key(path) {
+            changed_paths.insert((*path).to_string());
+        }
+    }
+
+    if changed_paths.is_empty() {
+        return "no path-level difference was identified".to_string();
+    }
+
+    let total = changed_paths.len();
+    let shown = changed_paths
+        .iter()
+        .take(MAX_INVENTORY_DRIFT_PATHS)
+        .map(|path| format!("{path:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ellipsis = if total > MAX_INVENTORY_DRIFT_PATHS {
+        ", ..."
+    } else {
+        ""
+    };
+    format!("{total} changed path(s): [{shown}{ellipsis}]")
 }
 
 fn validate_metadata(

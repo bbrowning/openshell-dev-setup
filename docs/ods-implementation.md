@@ -17,7 +17,7 @@
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
 - The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256
-  `3305483729b221e3b43254aefb53cbc49593909a4408c3f4b9151ef6498968d2`. The M5.3
+  `f51a7a8bbed3b52658fbc32b66b5dfe2b08f6a434b22d577084b667c38e3fa6f`. The M5.3
   `cargo zigbuild --release --target
   aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning
   because this Linux builder has no macOS SDK.
@@ -1005,8 +1005,9 @@ Tests:
 - `tests/migration_preflight.rs` proves successful atomic creation and independent verification,
   fixed-root placement, `0700`/`0600` modes, credential/managed exclusions, idempotence, exact-ID
   selection, physical-name rejection, managed-default rejection, recorded source symlinks,
-  archive-symlink rejection, hard-linked regular-file archive members, quiescence-drift rejection,
-  corrupt-stream rejection, and no published artifact after failure.
+  archive-symlink rejection, hard-linked regular-file archive members, canonical checksum-record
+  order, quiescence-drift rejection with a bounded changed-path summary, corrupt-stream rejection,
+  and no published artifact after failure.
 - `tests/mac_quiesced_backup_gate.rs` proves the Mac gate contract, exact reviewed source ID,
   explicit inputs, fixed destination root, read-only tar listing, three-pass output, preservation
   assertions, and absence of create/reconcile/delete/adopt/extract/physical-name paths.
@@ -1032,13 +1033,17 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `3305483729b221e3b43254aefb53cbc49593909a4408c3f4b9151ef6498968d2`
+  `f51a7a8bbed3b52658fbc32b66b5dfe2b08f6a434b22d577084b667c38e3fa6f`
 - Mac M5.3 first attempt: `FAIL` (2026-12-15) because GNU tar represented the second path of a
   hard-linked regular `.rlib` as a hard-link archive member; the corrected stream uses
   `--hard-dereference` and archives each logical path as an independent regular file.
-- Mac M5.3 acceptance retry: pending
+- Mac M5.3 second attempt: `FAIL` (2026-12-15) because the exact foreign source was actively in
+  use by the development harness and changed between the two preflight inventory passes. This is
+  correct fail-closed behavior; quiescence is not relaxed.
+- Mac M5.3 acceptance retry: deferred until the operator explicitly stops the active source
+  session and confirms an idle source window.
 
-Mac action:
+Deferred Mac action, only after the operator confirms an idle foreign source:
 
 ```zsh
 ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
@@ -1072,7 +1077,7 @@ ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
 | M4.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Choose the next coherent vertical slice; preserve the existing foreign `tier1` |
 | M5.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the existing foreign `tier1`; do not start Tier2 |
 | M5.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.2 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the existing foreign `tier1`; do not start Tier2 |
-| M5.3 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the exact-ID Mac M5.3 gate; preserve both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
+| M5.3 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Defer the exact-ID Mac M5.3 gate until the foreign source is explicitly idle; preserve both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
 
 ## 5. Session Reset Protocol
 

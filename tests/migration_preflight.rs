@@ -157,6 +157,10 @@ fn checksum_drift_between_inventory_passes_fails_closed() {
             .contains("foreign source inventory changed between the two required passes"),
         "{error}"
     );
+    assert!(
+        error.to_string().contains("/sandbox/project/notes.txt"),
+        "{error}"
+    );
     assert!(adapter.executed_plan_commands().is_empty());
 }
 
