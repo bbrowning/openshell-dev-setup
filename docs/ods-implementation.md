@@ -668,6 +668,10 @@ Review record:
     the expected profile digest now includes the prefix exactly as `ods profile validate` reports it.
   - The foreign status line begins with `-`, so BSD `grep` initially treated the literal pattern as
     an option; both foreign assertions now use the explicit `--` end-of-options marker.
+  - The first after-state comparison treated OpenShell's resource and policy version counters as
+    drift even though reconciliation intentionally increments them. The gate now compares stable
+    sandbox identity/name/phase/policy-hash fields, stable provider identity fields, semantic policy
+    hashes, exact ODS status, and checksummed ODS state; complete raw JSON remains in the log.
 - No blocker or should-fix finding remains open. The real-Mac positive gate is still pending.
 
 Validation record:

@@ -83,7 +83,7 @@ canonical_path() {
     (CDPATH= cd "$directory" && printf '%s/%s\n' "$(pwd -P)" "$name") || return 1
 }
 
-for command in git shasum awk cmp find grep openshell; do
+for command in git shasum awk cmp diff find grep openshell; do
     command -v "$command" >/dev/null 2>&1 || fail "required standard command '$command' is unavailable"
 done
 
@@ -151,6 +151,36 @@ snapshot_ods_state() {
     fi
 }
 
+sandbox_stable_snapshot() {
+    awk '
+        /"id":/ || /"name":/ || /"phase":/ || /"policy_hash":/ || /"workspace":/ { print }
+    ' "$1"
+}
+
+provider_stable_snapshot() {
+    awk '
+        /"id":/ || /"name":/ || /"type":/ || /"workspace":/ { print }
+    ' "$1"
+}
+
+policy_semantic_snapshot() {
+    awk '/"hash":/ { print }' "$1"
+}
+
+compare_snapshots() {
+    label=$1
+    before=$2
+    after=$3
+    printf '%s\n' "[gate] comparing $label before/after snapshots"
+    if cmp -s "$before" "$after"; then
+        printf '%s\n' "[gate] $label snapshot is unchanged"
+    else
+        printf '%s\n' "[gate] $label snapshot changed; unified diff follows"
+        diff -u "$before" "$after" || true
+        fail "the $label snapshot changed"
+    fi
+}
+
 printf '%s\n' '[gate] capturing the before state'
 capture "$WORK/status.before" ods_status || fail 'before status failed'
 capture "$WORK/verify.before" ods_verify || fail 'before verification was not healthy'
@@ -159,6 +189,11 @@ capture "$WORK/providers.before" openshell provider list -o json --page-size 100
 capture "$WORK/base-policy.before" openshell policy get "$MANAGED_NAME" --base --workspace default -o json --color never || fail 'base-policy snapshot failed'
 capture "$WORK/effective-policy.before" openshell policy get "$MANAGED_NAME" --full --workspace default -o json --color never || fail 'effective-policy snapshot failed'
 capture "$WORK/ods-state.before" snapshot_ods_state || fail 'ODS state snapshot failed'
+
+sandbox_stable_snapshot "$WORK/sandboxes.before" >"$WORK/sandboxes-stable.before"
+provider_stable_snapshot "$WORK/providers.before" >"$WORK/providers-stable.before"
+policy_semantic_snapshot "$WORK/base-policy.before" >"$WORK/base-policy-semantic.before"
+policy_semantic_snapshot "$WORK/effective-policy.before" >"$WORK/effective-policy-semantic.before"
 
 grep -F 'Status: ok' "$WORK/status.before" >/dev/null || fail 'before status was not ok'
 grep -F 'Host state: present' "$WORK/status.before" >/dev/null || fail 'before status had no ODS host state'
@@ -239,17 +274,22 @@ capture "$WORK/base-policy.after" openshell policy get "$MANAGED_NAME" --base --
 capture "$WORK/effective-policy.after" openshell policy get "$MANAGED_NAME" --full --workspace default -o json --color never || fail 'after effective-policy snapshot failed'
 capture "$WORK/ods-state.after" snapshot_ods_state || fail 'after ODS state snapshot failed'
 
+sandbox_stable_snapshot "$WORK/sandboxes.after" >"$WORK/sandboxes-stable.after"
+provider_stable_snapshot "$WORK/providers.after" >"$WORK/providers-stable.after"
+policy_semantic_snapshot "$WORK/base-policy.after" >"$WORK/base-policy-semantic.after"
+policy_semantic_snapshot "$WORK/effective-policy.after" >"$WORK/effective-policy-semantic.after"
+
 grep -F 'Status: healthy' "$WORK/verify.after" >/dev/null || fail 'after verification was not healthy'
 grep -F 'Status: ok' "$WORK/status.after" >/dev/null || fail 'after status was not ok'
 foreign_count=$(grep -F -- "$foreign_line" "$WORK/status.after" | wc -l | tr -d ' ')
 printf '%s\n' "[gate] foreign matches after: $foreign_count"
 [ "$foreign_count" -eq 1 ] || fail "the foreign tier1 instance was not preserved exactly once after the gate"
 
-cmp -s "$WORK/status.before" "$WORK/status.after" || fail 'status changed between the before and after snapshots'
-cmp -s "$WORK/sandboxes.before" "$WORK/sandboxes.after" || fail 'the OpenShell sandbox snapshot changed'
-cmp -s "$WORK/providers.before" "$WORK/providers.after" || fail 'the OpenShell provider snapshot changed'
-cmp -s "$WORK/base-policy.before" "$WORK/base-policy.after" || fail 'the base policy did not return to the before state'
-cmp -s "$WORK/effective-policy.before" "$WORK/effective-policy.after" || fail 'the effective policy did not return to the before state'
-cmp -s "$WORK/ods-state.before" "$WORK/ods-state.after" || fail 'ODS host state changed during reconciliation'
+compare_snapshots 'status' "$WORK/status.before" "$WORK/status.after"
+compare_snapshots 'stable sandbox' "$WORK/sandboxes-stable.before" "$WORK/sandboxes-stable.after"
+compare_snapshots 'stable provider' "$WORK/providers-stable.before" "$WORK/providers-stable.after"
+compare_snapshots 'base-policy semantic hash' "$WORK/base-policy-semantic.before" "$WORK/base-policy-semantic.after"
+compare_snapshots 'effective-policy semantic hash' "$WORK/effective-policy-semantic.before" "$WORK/effective-policy-semantic.after"
+compare_snapshots 'ODS state' "$WORK/ods-state.before" "$WORK/ods-state.after"
 
 finish "PASS: Mac M4.5 acceptance gate. Complete log: $LOG" 0

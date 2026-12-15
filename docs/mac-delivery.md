@@ -45,7 +45,10 @@ OpenShell version. It snapshots status, verification, sandbox, provider, policy,
 proves the managed default is healthy; swaps the first two read-only policy entries in a temporary
 policy; appends a harmless comment to `/sandbox/.tmux.conf`; proves verification fails closed;
 reconciles; proves a second reconciliation executes zero commands; and compares the before/after
-snapshots. It never selects, adopts, mutates, or deletes the foreign `tier1` instance
+snapshots. Sandbox and provider comparisons use stable identity, name, phase, and semantic-policy
+fields; OpenShell's intentionally changing resource and policy version counters remain in the
+complete log but do not make a restored state fail. It never selects, adopts, mutates, or deletes
+the foreign `tier1` instance
 `4071fa3f-2a21-4108-8d50-d122eafac2c8`.
 
 ## Mac Runtime Constraints
