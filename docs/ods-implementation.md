@@ -17,7 +17,7 @@
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
 - The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256
-  `21745a8a6d631cc0c9c5856bc16c7bf4cff1b795bfa33592d905b47157b3faf8`. The M5.3
+  `3305483729b221e3b43254aefb53cbc49593909a4408c3f4b9151ef6498968d2`. The M5.3
   `cargo zigbuild --release --target
   aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning
   because this Linux builder has no macOS SDK.
@@ -978,6 +978,8 @@ Deliverables:
 - Source symlinks are recorded for completeness but are never followed and never placed in the
   archive. The archive verifier rejects any symlink or special archive entry. This permits the
   known package-manager links in the foreign source without making restoration claims about them.
+- Hard-linked regular source files are valid. The guest tar stream uses `--hard-dereference` so every
+  logical path becomes an independent regular archive member; link topology is not reconstructed.
 - Verification parses the tar without extraction and rejects duplicate, missing, unexpected,
   symlinked, special, mode-mismatched, size-mismatched, or checksum-mismatched entries.
 - Failure deletes the staging directory and publishes no archive/manifest pair. Success sets the
@@ -1003,8 +1005,8 @@ Tests:
 - `tests/migration_preflight.rs` proves successful atomic creation and independent verification,
   fixed-root placement, `0700`/`0600` modes, credential/managed exclusions, idempotence, exact-ID
   selection, physical-name rejection, managed-default rejection, recorded source symlinks,
-  archive-symlink rejection, quiescence-drift rejection, corrupt-stream rejection, and no published
-  artifact after failure.
+  archive-symlink rejection, hard-linked regular-file archive members, quiescence-drift rejection,
+  corrupt-stream rejection, and no published artifact after failure.
 - `tests/mac_quiesced_backup_gate.rs` proves the Mac gate contract, exact reviewed source ID,
   explicit inputs, fixed destination root, read-only tar listing, three-pass output, preservation
   assertions, and absence of create/reconcile/delete/adopt/extract/physical-name paths.
@@ -1030,8 +1032,11 @@ Validation record:
 - `git diff --check`
 - `cargo zigbuild --release --target aarch64-apple-darwin`
 - Apple Silicon binary SHA-256:
-  `21745a8a6d631cc0c9c5856bc16c7bf4cff1b795bfa33592d905b47157b3faf8`
-- Mac M5.3 acceptance: pending
+  `3305483729b221e3b43254aefb53cbc49593909a4408c3f4b9151ef6498968d2`
+- Mac M5.3 first attempt: `FAIL` (2026-12-15) because GNU tar represented the second path of a
+  hard-linked regular `.rlib` as a hard-link archive member; the corrected stream uses
+  `--hard-dereference` and archives each logical path as an independent regular file.
+- Mac M5.3 acceptance retry: pending
 
 Mac action:
 

@@ -567,6 +567,8 @@ Quiesced backup is intentionally stricter than migration preflight:
   archive;
 - every FIFO, socket, block, or character device fails closed, and every symlink or special archive
   entry fails closed;
+- hard-linked regular source files are valid and are archived as independent regular-file members;
+  link topology is not reconstructed;
 - eligible entries are regular files and directories only;
 - credential-shaped files and Tier1-managed files are excluded from both checksumming and archive
   membership;
@@ -577,7 +579,8 @@ The streamed archive contains only allowlisted directories and eligible regular 
 records each file's path, size, canonical octal mode, and SHA-256; records archive size and
 SHA-256; records every source symlink's path, size, mode, and exact target without following it;
 and verifies every archive member against the third quiesced pass without extracting the archive.
-It writes `backup.tar` and a closed `backup.json` manifest with mode `0600` inside a `0700`
+Hard-linked regular source paths remain distinct logical files in the archive. It writes
+`backup.tar` and a closed `backup.json` manifest with mode `0600` inside a `0700`
 destination directory. The manifest also records the exact source and target IDs, physical names,
 reviewed manifest digest, creation plan hash, exclusions, three-pass count, and canonical backup
 hash.

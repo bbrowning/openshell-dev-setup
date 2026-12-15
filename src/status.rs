@@ -45,6 +45,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guest_backup_script_dereferences_hard_linked_regular_files() {
+        let root = tempfile::tempdir().expect("temporary guest root");
+        fs::write(root.path().join("first.rlib"), b"hard-linked").expect("first file");
+        fs::hard_link(
+            root.path().join("first.rlib"),
+            root.path().join("second.rlib"),
+        )
+        .expect("hard link");
+
+        let script = guest_backup_script(&root.path().display().to_string(), &[]);
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("backup stream");
+        assert!(output.status.success(), "{output:?}");
+
+        let mut archive = tar::Archive::new(output.stdout.as_slice());
+        let entry_types = archive
+            .entries()
+            .expect("archive entries")
+            .map(|entry| entry.expect("archive entry").header().entry_type())
+            .collect::<Vec<_>>();
+        assert!(entry_types.contains(&tar::EntryType::Directory));
+        assert_eq!(
+            entry_types
+                .iter()
+                .filter(|entry_type| **entry_type == tar::EntryType::Regular)
+                .count(),
+            2
+        );
+        assert!(!entry_types.contains(&tar::EntryType::Link));
+    }
+
+    #[test]
     fn guest_checksum_stream_excludes_sensitive_and_managed_paths() {
         let root = tempfile::tempdir().expect("temporary guest root");
         let root_path = root.path().join("sandbox");
@@ -1781,6 +1816,7 @@ impl OpenShellAdapter for RealOpenShell {
 
         let name = sandbox.name.clone();
         let script = guest_backup_script(
+            "/sandbox",
             &managed_exclusions
                 .iter()
                 .map(|path| path.as_ref().to_string())
@@ -1968,7 +2004,8 @@ fn guest_checksum_script(root: &str, managed_exclusions: &[String]) -> String {
     )
 }
 
-fn guest_backup_script(managed_exclusions: &[String]) -> String {
+fn guest_backup_script(root: &str, managed_exclusions: &[String]) -> String {
+    let quoted_root = shell_single_quote(root);
     let exclusions = guest_find_exclusions(
         &managed_exclusions
             .iter()
@@ -1981,7 +2018,7 @@ fn guest_backup_script(managed_exclusions: &[String]) -> String {
     );
 
     format!(
-        "cd /sandbox && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | /usr/bin/tar --create --null --no-recursion --files-from=- --format=posix --file=-",
+        "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
         exclusions.join(" -o ")
     )
 }
