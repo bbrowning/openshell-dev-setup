@@ -238,7 +238,9 @@ esac
     for (index, line) in command_lines.iter().enumerate() {
         if *line == "tier1" {
             assert_eq!(command_lines[index - 1], "-n");
-            assert_eq!(command_lines[index + 1], "--");
+            assert_eq!(command_lines[index + 1], "--no-tty");
+            assert_eq!(command_lines[index + 2], "--no-login-shell");
+            assert_eq!(command_lines[index + 3], "--");
         }
     }
     assert!(
@@ -252,6 +254,43 @@ esac
             .windows(3)
             .any(|window| window == ["sandbox", "provider", "list"]),
         "{commands}"
+    );
+}
+
+#[test]
+fn real_adapter_reports_inventory_record_count_for_malformed_output() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+case "$*" in
+  "sandbox list -o json --page-size 100 --workspace default --color never")
+    printf '%s\n' '{"sandboxes":[{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}],"next_page_token":""}'
+    ;;
+  *"find"*)
+    printf '%s\0' malformed
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+"#,
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let error = adapter
+        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .expect_err("malformed inventory output");
+
+    assert!(
+        error
+            .to_string()
+            .contains("guest inventory metadata has an invalid record count: 1 fields (remainder 1), output length 10 bytes"),
+        "{error}"
     );
 }
 

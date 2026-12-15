@@ -481,9 +481,10 @@ instance ID:
 
 OpenShell `0.1.11` accepts a physical sandbox name for `sandbox exec`, not a gateway instance ID.
 ODS therefore reads an ID/name/phase summary, requires the exact ID and a unique physical name,
-invokes the upstream command with that derived name, and rechecks the exact ID, name, and phase
-afterward. The physical name is never accepted as the migration selector, and the preflight does not
-query per-sandbox providers or VM-driver state for the foreign source.
+invokes the upstream command with that derived name using `--no-tty --no-login-shell`, and rechecks
+the exact ID, name, and phase afterward. The physical name is never accepted as the migration
+selector, the preflight does not query per-sandbox providers or VM-driver state for the foreign
+source, and login-shell startup output cannot pollute the machine-readable inventory.
 
 The preflight performs two complete inventory passes for both source and target and fails closed if
 metadata, paths, or checksums differ. It rejects symlinks, hard-linked files, special files,

@@ -1317,6 +1317,8 @@ impl RealOpenShell {
             "exec".to_string(),
             "-n".to_string(),
             name.clone(),
+            "--no-tty".to_string(),
+            "--no-login-shell".to_string(),
             "--".to_string(),
         ];
         args.extend(guest_args);
@@ -1681,8 +1683,13 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
     if fields.pop() != Some("") {
         return invalid("guest inventory metadata output is malformed");
     }
-    if fields.len() % 6 != 0 || fields.len() / 6 > MAX_INVENTORY_ENTRIES {
-        return invalid("guest inventory metadata has an invalid record count");
+    let field_count = fields.len();
+    if field_count % 6 != 0 || field_count / 6 > MAX_INVENTORY_ENTRIES {
+        return invalid(format!(
+            "guest inventory metadata has an invalid record count: {field_count} fields (remainder {}), output length {} bytes",
+            field_count % 6,
+            output.len()
+        ));
     }
 
     let mut metadata = Vec::new();
