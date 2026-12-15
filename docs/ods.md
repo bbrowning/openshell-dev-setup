@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: implementation in progress — M0.1–M4.2 complete; M4.3 is code-complete and awaiting its Mac positive gate.**
+> **Status: implementation in progress — M0.1–M4.3 complete; explicit reconciliation is next.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose
@@ -44,9 +44,9 @@ The reviews changed the design as follows:
 - `default`: the protected daily-driver tier1.
 - `test`: one disposable tier1 used to test `ods` itself.
 
-The current implementation has proven `test` create, resume, verify, and exact-ID delete. `default`
-create, resume, and verify are implemented and mock-tested; the required real-Mac positive gate is
-pending. Deletion is never available for `default`, adopted, or foreign sandboxes.
+The current implementation has proven `test` create, resume, verify, and exact-ID delete, and has
+proven `default` create, resume, and verify on the Mac host. Deletion is never available for
+`default`, adopted, or foreign sandboxes.
 
 ### Future phases
 

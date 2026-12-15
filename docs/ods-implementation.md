@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M4.2 complete; M4.3 is code-complete and awaiting its Mac positive gate.**
+> **Status: implementation started — M0.1–M4.3 complete; explicit reconciliation is next.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,8 +8,8 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: run the M4.3 Mac positive gate for a new managed `ods-tier1-default` sandbox. The
-  existing foreign `tier1` must remain untouched.
+- Next action: await explicit authorization for M4.4 explicit reconciliation. The existing foreign
+  `tier1` and the new managed `ods-tier1-default` must both remain untouched.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
@@ -17,6 +17,8 @@
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
 - The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `582f5caabd11b740a72b5ee7cae0c3bdef00dba1c3544adb8dfbfd0190418ffb`. The M4.3 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
+- The Mac M4.3 gate created, resumed, and verified the managed default `ods-tier1-default`; final
+  status was healthy and the existing foreign `tier1` remained unchanged.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -540,12 +542,26 @@ Implementation record:
 - Validation passed: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`;
   `cargo test --all-targets`; `git diff --check`; and
   `cargo zigbuild --release --target aarch64-apple-darwin` (known missing-SDK linker warning).
-- Pending gate: on the Mac host, use the current checkout through `--profile-path <checkout>`, save
-  `ods status` output, run `ods t1 plan --role default`, `create --role default`,
-  `resume --role default`, and `verify --role default`, then save a second `ods status` output. The
-  gate passes only if verification is healthy, the new exact instance uses `ods-tier1-default`, and
-  the foreign `tier1` record remains unchanged. Install the reviewed profile alias only after this
-  changeset has a durable exact commit.
+Host verification record (2026-12-15, positive gate):
+
+- Passed on the Mac host with OpenShell `0.1.11` and release binary SHA-256
+  `582f5caabd11b740a72b5ee7cae0c3bdef00dba1c3544adb8dfbfd0190418ffb`.
+- The selected profile reported manifest digest
+  `sha256:1dcd0a3f8f5f00f177a9b59c515969d59a8135e0623e5a2df57f7d046495e545` and bound the default
+  role to plan hash
+  `sha256:6db645a04e8ed72fe19fbc74bf828d39c617f4f589cc709b6612b31811900c37`.
+- `create --role default` and `resume --role default` both reached `Verifying` for exact instance
+  `dfbfc9dd-6aa1-48aa-97fa-81ea19747404` without changing the plan hash.
+- `verify --role default` reported `Status: healthy`; state, image identity, provider identity and
+  attachment, base and effective policy, guest adapter and files, and every pinned tool check passed.
+- Final `ods status` reported `Status: ok`, `Host state: present`, and the exact managed/default
+  `ods-tier1-default` sandbox in phase `Ready` with a verified VM image identity.
+- Host state records the default role as `ods-created`, `transaction_phase: complete`, the reviewed
+  manifest digest, the plan hash, the pinned image digest, and all three verified provider identities.
+- The existing foreign `tier1` retained exact instance
+  `4071fa3f-2a21-4108-8d50-d122eafac2c8`, physical name `tier1`, and its attached-provider set in
+  both status snapshots; it remained `foreign` and was never selected, adopted, or mutated.
+- No deletion command was run.
 
 ### M4.4 — Explicit reconciliation
 
@@ -581,8 +597,8 @@ Acceptance:
 | M3.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M3.1 positive gate `PASS` | Await explicit authorization for the next milestone; do not adopt the existing foreign `tier1` or implement tier2 |
 | M4.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Start M4.2 profile resolution and release packaging; do not adopt the existing foreign `tier1` or implement tier2 |
 | M4.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for M4.3; do not adopt the existing foreign `tier1` |
-| M4.3 | In progress — code complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the Mac positive gate for `ods-tier1-default`; do not adopt the existing foreign `tier1` |
-| M4.4 | Not started | — | — | Blocked until the M4.3 daily-driver gate; add explicit reconciliation |
+| M4.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.3 positive gate `PASS` | Await explicit authorization for M4.4; do not adopt the existing foreign `tier1` |
+| M4.4 | Not started | — | — | Await explicit authorization; add explicit reconciliation |
 
 ## 5. Session Reset Protocol
 
