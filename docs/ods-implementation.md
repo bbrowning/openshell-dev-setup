@@ -8,9 +8,10 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: run the M4.4 Mac positive gate with the locally committed implementation. The
-  existing foreign `tier1` and the managed `ods-tier1-default` must remain untouched except for the
-  explicit, reviewed reconciliation mutation.
+- Next action: implement M4.5 Mac acceptance automation and daily-driver UX. The M4.4 real-Mac
+  positive gate remains pending and must be executed by the one-command M4.5 gate. The existing
+  foreign `tier1` and the managed `ods-tier1-default` must remain untouched except for the explicit,
+  reviewed reconciliation mutation.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
@@ -593,6 +594,25 @@ Implementation record:
   `cargo zigbuild --release --target aarch64-apple-darwin` (known missing-SDK linker warning).
 - The M4.4 Mac positive gate is pending; do not mark the milestone complete until it passes.
 
+### M4.5 — Mac acceptance automation and daily-driver UX
+
+Deliver:
+
+- A one-command macOS acceptance gate with no development dependencies.
+- A documented binary/source transfer model using `scp` and Git over SSH.
+- Concise, actionable `status`, `verify`, and `reconcile` output.
+- Security, UX, reliability, and Mac-integration review before operator handoff.
+
+Acceptance:
+
+- The Mac operator runs exactly one gate command and receives one concise `PASS` or `FAIL` result.
+- The Mac does not build `ods` or install Rust, Cargo, Zig, `yq`, `jq`, or any other development
+  dependency.
+- The gate proves the M4.4 reconciliation behavior end to end, including fail-closed drift,
+  successful repair, idempotence, and preservation of the foreign `tier1`.
+- The gate emits one complete log and cleans temporary files.
+- Review findings are recorded and no blocker or should-fix issue remains.
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -616,6 +636,7 @@ Implementation record:
 | M4.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for M4.3; do not adopt the existing foreign `tier1` |
 | M4.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.3 positive gate `PASS` | Await explicit authorization for M4.4; do not adopt the existing foreign `tier1` |
 | M4.4 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Run the Mac positive gate; do not adopt the existing foreign `tier1` |
+| M4.5 | Not started | — | — | Implement the one-command Mac gate and daily-driver UX review; do not ask the Mac operator to install development dependencies |
 
 ## 5. Session Reset Protocol
 
@@ -623,11 +644,13 @@ A fresh session should begin with:
 
 1. `git status --short --branch`.
 2. Read this file.
-3. Read `docs/ods.md`.
-4. Find the first `In progress` or `Not started` milestone that is not blocked by a gate.
-5. Implement only that milestone.
-6. Run the milestone’s acceptance commands.
-7. Update this ledger and commit.
+3. Read `docs/agent-workflow.md`.
+4. Read `docs/ods.md`.
+5. Find the next coherent vertical slice that advances the daily-driver finish line.
+6. Implement the complete slice, including tests, documentation, review, and a one-command Mac
+   acceptance path where applicable.
+7. Run the slice’s acceptance commands.
+8. Update this ledger and commit.
 
 The ledger must always answer:
 
