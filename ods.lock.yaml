@@ -49,7 +49,7 @@ policy_variants:
       semantic_hash: sha256:b62d3eee12b2c5c4931788002f47eb99b8c61d43d056c3561434e4c5b84c8d9f
 roles:
   - role: default
-    physical_name_template: tier1
+    physical_name_template: ods-tier1-default
     deletion_policy: never
     policy_variant: tier1
     providers:

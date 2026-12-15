@@ -15,6 +15,7 @@ use ods::{
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const LLM_HOST: &str = "llm.internal.example.test";
 const TEST_INSTANCE_ID: &str = "test-instance";
+const DEFAULT_INSTANCE_ID: &str = "default-instance";
 
 #[test]
 fn create_skips_verified_provider_setup_and_stops_at_verifying() {
@@ -30,6 +31,7 @@ fn create_skips_verified_provider_setup_and_stops_at_verifying() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
         &adapter,
     )
@@ -87,6 +89,7 @@ fn create_runs_provider_setup_when_providers_are_missing() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
         &adapter,
     )
@@ -102,6 +105,62 @@ fn create_runs_provider_setup_when_providers_are_missing() {
         .join("providers/llm-selfhosted-anthropic.profile.local.yaml")
         .is_file());
     assert_verifying_host_state(home.path(), &rendered_plan);
+
+    drop(repository);
+}
+
+#[test]
+fn create_and_resume_default_use_a_distinct_name_and_leave_foreign_tier1_untouched() {
+    let (repository, repository_root, manifest, host_config) = repository_fixture();
+    let home = tempfile::tempdir().expect("temporary home");
+    let adapter = MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
+        .expect("mock adapter")
+        .with_created_instance_id(DEFAULT_INSTANCE_ID);
+    let rendered_plan = plan::render(&repository_root, &manifest, Role::Default, &host_config)
+        .expect("rendered default plan");
+    let physical_name = rendered_plan
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            PlanCommand::SandboxCreate { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .expect("default physical name");
+    assert_eq!(physical_name, "ods-tier1-default");
+
+    let summary = lifecycle::create(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        Role::Default,
+        &adapter,
+        &adapter,
+    )
+    .expect("create default sandbox");
+    let commands_after_create = adapter.executed_plan_commands();
+
+    assert_eq!(summary.instance_id, DEFAULT_INSTANCE_ID);
+    assert_eq!(summary.phase, TransactionPhase::Verifying);
+    let resumed = lifecycle::resume(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        Role::Default,
+        &adapter,
+        &adapter,
+    )
+    .expect("resume completed default creation");
+    assert_eq!(resumed.instance_id, DEFAULT_INSTANCE_ID);
+    assert_eq!(resumed.phase, TransactionPhase::Verifying);
+    assert_eq!(adapter.executed_plan_commands(), commands_after_create);
+    assert!(home
+        .path()
+        .join(".local/state/ods/journal-default.yaml")
+        .is_file());
+    assert_sandboxes_untouched_and_default_managed(&adapter);
+    assert_default_verifying_host_state(home.path(), &rendered_plan);
 
     drop(repository);
 }
@@ -152,6 +211,7 @@ fn resume_from_phase_boundary(phase: TransactionPhase) {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
         &adapter,
     )
@@ -206,6 +266,7 @@ fn resume_reconciles_the_instance_id_crash_window_without_rerunning_create() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
         &adapter,
     )
@@ -243,6 +304,7 @@ fn foreign_planned_name_blocks_create_without_journal_or_state_writes() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
         &adapter,
     )
@@ -251,6 +313,44 @@ fn foreign_planned_name_blocks_create_without_journal_or_state_writes() {
     assert!(error.to_string().contains("foreign sandbox"), "{error}");
     assert!(adapter.executed_plan_commands().is_empty());
     assert!(!home.path().join(".local/state/ods/journal.yaml").exists());
+    assert!(!home.path().join(".local/state/ods/state.yaml").exists());
+
+    drop(repository);
+}
+
+#[test]
+fn default_planned_name_collision_fails_closed_without_mutation() {
+    let (repository, repository_root, manifest, host_config) = repository_fixture();
+    let home = tempfile::tempdir().expect("temporary home");
+    let adapter = MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
+        .expect("mock adapter")
+        .with_sandboxes(vec![
+            foreign_tier1(),
+            GatewaySandbox {
+                id: "foreign-default-instance".to_string(),
+                name: "ods-tier1-default".to_string(),
+                phase: "Ready".to_string(),
+                attached_providers: Vec::new(),
+            },
+        ]);
+
+    let error = lifecycle::create(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        Role::Default,
+        &adapter,
+        &adapter,
+    )
+    .expect_err("default planned-name collision must block create");
+
+    assert!(error.to_string().contains("foreign sandbox"), "{error}");
+    assert!(adapter.executed_plan_commands().is_empty());
+    assert!(!home
+        .path()
+        .join(".local/state/ods/journal-default.yaml")
+        .exists());
     assert!(!home.path().join(".local/state/ods/state.yaml").exists());
 
     drop(repository);
@@ -315,6 +415,27 @@ fn assert_verifying_host_state(home: &Path, rendered_plan: &Plan) {
     );
 }
 
+fn assert_default_verifying_host_state(home: &Path, rendered_plan: &Plan) {
+    let state = HostStateStore::for_home(home)
+        .read()
+        .expect("read host state")
+        .expect("host state");
+    let role_state = state
+        .roles
+        .iter()
+        .find(|role_state| role_state.role == Role::Default)
+        .expect("default role state");
+
+    assert_eq!(role_state.instance_id, DEFAULT_INSTANCE_ID);
+    assert_eq!(role_state.provenance, Provenance::OdsCreated);
+    assert_eq!(role_state.transaction_phase, TransactionPhase::Verifying);
+    assert_eq!(role_state.manifest_digest, rendered_plan.manifest_digest);
+    assert_eq!(
+        role_state.plan_hash.as_ref(),
+        Some(&rendered_plan.plan_hash)
+    );
+}
+
 fn assert_sandboxes_untouched_and_test_managed(adapter: &MockOpenShell) {
     let sandboxes = adapter.list_sandboxes().expect("sandboxes");
     let foreign = sandboxes
@@ -326,6 +447,19 @@ fn assert_sandboxes_untouched_and_test_managed(adapter: &MockOpenShell) {
     assert!(sandboxes
         .iter()
         .any(|sandbox| sandbox.id == TEST_INSTANCE_ID && sandbox.name == "ods-tier1-test"));
+}
+
+fn assert_sandboxes_untouched_and_default_managed(adapter: &MockOpenShell) {
+    let sandboxes = adapter.list_sandboxes().expect("sandboxes");
+    let foreign = sandboxes
+        .iter()
+        .find(|sandbox| sandbox.id == "pre-ods-tier1")
+        .expect("foreign tier1");
+    assert_eq!(foreign.name, "tier1");
+    assert_eq!(foreign.attached_providers, Vec::<String>::new());
+    assert!(sandboxes
+        .iter()
+        .any(|sandbox| sandbox.id == DEFAULT_INSTANCE_ID && sandbox.name == "ods-tier1-default"));
 }
 
 fn foreign_tier1() -> GatewaySandbox {

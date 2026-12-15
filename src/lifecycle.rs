@@ -45,6 +45,13 @@ fn invalid_delete<T>(message: impl Into<String>) -> Result<T, LifecycleError> {
     })
 }
 
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Default => "default",
+        Role::Test => "test",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LifecycleSummary {
     pub instance_id: String,
@@ -83,23 +90,27 @@ pub fn create(
     manifest: &Manifest,
     host_config: &HostConfig,
     home: &Path,
+    role: Role,
     adapter: &dyn OpenShellAdapter,
     executor: &dyn PlanExecutor,
 ) -> Result<LifecycleSummary, LifecycleError> {
-    let rendered_plan = plan::render(repository_root, manifest, Role::Test, host_config)?;
-    let store = JournalStore::for_home(home);
+    let rendered_plan = plan::render(repository_root, manifest, role, host_config)?;
+    let store = JournalStore::for_home_and_role(home, role);
     let transaction = store.begin_transaction()?;
 
     if transaction.read_journal()?.is_some() {
-        return invalid("creation journal already exists; use 'ods t1 resume --role test'");
+        return invalid(format!(
+            "creation journal already exists; use 'ods t1 resume --role {}'",
+            role_name(role)
+        ));
     }
 
     let verified_provider_ids =
-        run_status_preflight(repository_root, manifest, host_config, home, adapter)?;
+        run_status_preflight(repository_root, manifest, host_config, home, role, adapter)?;
     let host_state = transaction.read_host_state()?;
     let sandboxes = adapter.list_sandboxes()?;
     occupancy::ensure_create_allowed(
-        Role::Test,
+        role,
         physical_name(&rendered_plan)?,
         host_state.as_ref(),
         &sandboxes,
@@ -125,11 +136,12 @@ pub fn resume(
     manifest: &Manifest,
     host_config: &HostConfig,
     home: &Path,
+    role: Role,
     adapter: &dyn OpenShellAdapter,
     executor: &dyn PlanExecutor,
 ) -> Result<LifecycleSummary, LifecycleError> {
-    let rendered_plan = plan::render(repository_root, manifest, Role::Test, host_config)?;
-    let store = JournalStore::for_home(home);
+    let rendered_plan = plan::render(repository_root, manifest, role, host_config)?;
+    let store = JournalStore::for_home_and_role(home, role);
     let transaction = store.begin_transaction()?;
     let journal = transaction
         .read_journal()?
@@ -139,7 +151,7 @@ pub fn resume(
     journal.validate_against_plan(&rendered_plan)?;
 
     let verified_provider_ids =
-        run_status_preflight(repository_root, manifest, host_config, home, adapter)?;
+        run_status_preflight(repository_root, manifest, host_config, home, role, adapter)?;
     let host_state = transaction.read_host_state()?;
     execute_remaining(
         &transaction,
@@ -170,7 +182,7 @@ pub fn delete(
     let instance_id = target.instance_id.as_str();
 
     let rendered_plan = plan::render(repository_root, manifest, Role::Test, host_config)?;
-    let store = JournalStore::for_home(home);
+    let store = JournalStore::for_home_and_role(home, Role::Test);
     let transaction = store.begin_transaction()?;
     let host_state =
         transaction
@@ -288,8 +300,12 @@ fn execute_remaining(
         let command = &rendered_plan.commands[command_index];
         let outcome = if (matches!(command, PlanCommand::SandboxCreate { .. })
             && journal.instance_id.is_some())
-            || provider_setup_already_present(command, manifest, verified_provider_ids)
-        {
+            || provider_setup_already_present(
+                command,
+                manifest,
+                rendered_plan.role,
+                verified_provider_ids,
+            ) {
             ExecutionOutcome::Completed
         } else {
             executor.execute(command, context)?
@@ -336,6 +352,7 @@ fn run_status_preflight(
     manifest: &Manifest,
     host_config: &HostConfig,
     home: &Path,
+    role: Role,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<BTreeSet<String>, LifecycleError> {
     let report = status::run_with_manifest(repository_root, manifest, host_config, home, adapter)?;
@@ -351,7 +368,7 @@ fn run_status_preflight(
         }
     }
 
-    Ok(verified_test_provider_ids(manifest, &report))
+    Ok(verified_provider_ids(manifest, role, &report))
 }
 
 fn run_deletion_status_preflight(
@@ -385,11 +402,15 @@ fn run_deletion_status_preflight(
     Ok(())
 }
 
-fn verified_test_provider_ids(manifest: &Manifest, report: &StatusReport) -> BTreeSet<String> {
+fn verified_provider_ids(
+    manifest: &Manifest,
+    role: Role,
+    report: &StatusReport,
+) -> BTreeSet<String> {
     let Some(role_config) = manifest
         .roles
         .iter()
-        .find(|role_config| role_config.role == Role::Test)
+        .find(|role_config| role_config.role == role)
     else {
         return BTreeSet::new();
     };
@@ -409,12 +430,13 @@ fn verified_test_provider_ids(manifest: &Manifest, report: &StatusReport) -> BTr
 fn provider_setup_already_present(
     command: &PlanCommand,
     manifest: &Manifest,
+    role: Role,
     verified_provider_ids: &BTreeSet<String>,
 ) -> bool {
     let Some(role_config) = manifest
         .roles
         .iter()
-        .find(|role_config| role_config.role == Role::Test)
+        .find(|role_config| role_config.role == role)
     else {
         return false;
     };
@@ -758,7 +780,7 @@ fn validate_transaction_occupancy(
 ) -> Result<(), LifecycleError> {
     let sandboxes = adapter.list_sandboxes()?;
     let preflight = occupancy::check(
-        Role::Test,
+        rendered_plan.role,
         physical_name(rendered_plan)?,
         Some(host_state),
         &sandboxes,
@@ -775,11 +797,11 @@ fn validate_transaction_occupancy(
             }
         }
         Some(instance_id) => {
-            if preflight.classification != Occupancy::ManagedTest
+            if preflight.classification != occupancy::Occupancy::managed(rendered_plan.role)
                 || preflight.selected_instance_id.as_deref() != Some(instance_id)
             {
                 return invalid(format!(
-                    "journal instance '{instance_id}' is not the exact managed/test sandbox; found {}",
+                    "journal instance '{instance_id}' is not the exact managed sandbox; found {}",
                     preflight.classification
                 ));
             }
@@ -807,10 +829,10 @@ fn reconcile_host_state(
             state
                 .roles
                 .iter()
-                .any(|role_state| role_state.role == Role::Test)
+                .any(|role_state| role_state.role == rendered_plan.role)
         }) {
             return invalid(
-                "host state claims the test role before the journal records an instance ID",
+                "host state claims the selected role before the journal records an instance ID",
             );
         }
 
@@ -829,7 +851,7 @@ fn reconcile_host_state(
     let existing = next
         .roles
         .iter_mut()
-        .find(|role_state| role_state.role == Role::Test);
+        .find(|role_state| role_state.role == rendered_plan.role);
 
     if let Some(existing) = existing {
         if existing.instance_id != instance_id
@@ -844,9 +866,10 @@ fn reconcile_host_state(
         if existing.transaction_phase == TransactionPhase::Complete
             && journal.phase == TransactionPhase::Verifying
         {
-            return invalid(
-                "test creation transaction is already complete; use 'ods t1 verify --role test'",
-            );
+            return invalid(format!(
+                "creation transaction is already complete; use 'ods t1 verify --role {}'",
+                role_name(rendered_plan.role)
+            ));
         }
         if matches!(
             existing.transaction_phase,
@@ -863,7 +886,7 @@ fn reconcile_host_state(
         existing.updated_at = timestamp;
     } else {
         next.roles.push(RoleState {
-            role: Role::Test,
+            role: rendered_plan.role,
             instance_id,
             provenance: Provenance::OdsCreated,
             transaction_phase: journal.phase,
@@ -893,7 +916,10 @@ fn expected_provider_identities(
         .iter()
         .find(|role_config| role_config.role == rendered_plan.role)
         .ok_or_else(|| LifecycleError::Validation {
-            message: "manifest is missing the test role".to_string(),
+            message: format!(
+                "manifest is missing the '{}' role",
+                role_name(rendered_plan.role)
+            ),
         })?;
 
     role_config

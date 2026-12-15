@@ -10,13 +10,17 @@ use ods::{
     lifecycle,
     manifest::{Manifest, Role},
     plan::HostConfig,
-    status::{expected_vm_image_identity, GatewaySandbox, MockOpenShell, VmImageIdentity},
+    status::{
+        expected_vm_image_identity, GatewaySandbox, MockOpenShell, OpenShellAdapter,
+        VmImageIdentity,
+    },
     verify::{self, VerificationStatus},
 };
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const LLM_HOST: &str = "llm.internal.example.test";
 const TEST_INSTANCE_ID: &str = "test-instance";
+const DEFAULT_INSTANCE_ID: &str = "default-instance";
 
 #[test]
 fn healthy_verification_completes_and_repeats_without_rewriting_state() {
@@ -28,6 +32,7 @@ fn healthy_verification_completes_and_repeats_without_rewriting_state() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify healthy sandbox");
@@ -46,6 +51,7 @@ fn healthy_verification_completes_and_repeats_without_rewriting_state() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("repeat verification");
@@ -54,6 +60,74 @@ fn healthy_verification_completes_and_repeats_without_rewriting_state() {
     let state_after_repeat =
         serde_yaml::to_string(&assert_complete_state(home.path())).expect("state after repeat");
     assert_eq!(state_before_repeat, state_after_repeat);
+
+    drop(repository);
+}
+
+#[test]
+fn default_verification_completes_the_managed_default_role() {
+    let (repository, repository_root, manifest, host_config, home) = repository_fixture();
+    let create_adapter =
+        MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
+            .expect("create adapter")
+            .with_created_instance_id(DEFAULT_INSTANCE_ID);
+    lifecycle::create(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        Role::Default,
+        &create_adapter,
+        &create_adapter,
+    )
+    .expect("create default sandbox");
+
+    let default_sandbox = GatewaySandbox {
+        id: DEFAULT_INSTANCE_ID.to_string(),
+        name: "ods-tier1-default".to_string(),
+        phase: "Ready".to_string(),
+        attached_providers: expected_provider_names(&manifest)
+            .into_iter()
+            .collect::<Vec<_>>(),
+    };
+    let adapter = healthy_adapter(&repository_root, &manifest, &host_config)
+        .with_sandboxes(vec![foreign_tier1(), default_sandbox])
+        .with_vm_image_identity_for_sandbox(DEFAULT_INSTANCE_ID, expected_identity(&manifest));
+    let report = verify::run(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        Role::Default,
+        &adapter,
+    )
+    .expect("verify healthy default sandbox");
+
+    assert_eq!(
+        report.status,
+        VerificationStatus::Healthy,
+        "{}",
+        report.human_readable()
+    );
+    let state = HostStateStore::for_home(home.path())
+        .read()
+        .expect("read state")
+        .expect("state");
+    let role_state = state
+        .roles
+        .iter()
+        .find(|role_state| role_state.role == Role::Default)
+        .expect("default role");
+    assert_eq!(role_state.instance_id, DEFAULT_INSTANCE_ID);
+    assert_eq!(role_state.transaction_phase, TransactionPhase::Complete);
+
+    let sandboxes = adapter.list_sandboxes().expect("gateway sandboxes");
+    let foreign = sandboxes
+        .iter()
+        .find(|sandbox| sandbox.id == "pre-ods-tier1")
+        .expect("foreign tier1");
+    assert_eq!(foreign.name, "tier1");
+    assert_eq!(foreign.attached_providers, Vec::<String>::new());
 
     drop(repository);
 }
@@ -68,6 +142,7 @@ fn resume_after_completion_suggests_verify_without_mutating_state() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify healthy sandbox");
@@ -80,15 +155,16 @@ fn resume_after_completion_suggests_verify_without_mutating_state() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
         &adapter,
     )
     .expect_err("resume completed transaction");
 
     assert!(
-        error.to_string().contains(
-            "test creation transaction is already complete; use 'ods t1 verify --role test'"
-        ),
+        error
+            .to_string()
+            .contains("creation transaction is already complete; use 'ods t1 verify --role test'"),
         "{error}"
     );
     assert!(adapter.executed_plan_commands().is_empty());
@@ -114,6 +190,7 @@ fn image_drift_is_reported_and_does_not_complete_state() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify drifted image");
@@ -143,6 +220,7 @@ fn base_policy_drift_is_reported() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify drifted base policy");
@@ -172,6 +250,7 @@ fn unknown_effective_policy_layer_is_reported() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify extra policy layer");
@@ -207,6 +286,7 @@ fn provider_attachment_drift_is_reported() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify provider drift");
@@ -240,6 +320,7 @@ fn guest_adapter_hash_drift_is_reported() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify adapter drift");
@@ -271,6 +352,7 @@ fn tool_version_drift_is_reported() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify tool drift");
@@ -301,6 +383,7 @@ fn missing_journal_is_incomplete_and_never_completes_state() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify incomplete transaction");
@@ -336,6 +419,7 @@ fn a_foreign_planned_name_is_never_selected_for_verification() {
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &adapter,
     )
     .expect("verify wrong occupancy");
@@ -359,12 +443,7 @@ fn created_environment() -> (
     HostConfig,
     tempfile::TempDir,
 ) {
-    let repository = tempfile::tempdir().expect("temporary repository");
-    let repository_root = repository.path().to_path_buf();
-    copy_repository_fixture(Path::new(REPOSITORY_ROOT), &repository_root);
-    let manifest = Manifest::load(&repository_root).expect("manifest");
-    let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let home = tempfile::tempdir().expect("temporary home");
+    let (repository, repository_root, manifest, host_config, home) = repository_fixture();
     let create_adapter =
         MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
             .expect("create adapter");
@@ -374,10 +453,28 @@ fn created_environment() -> (
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &create_adapter,
         &create_adapter,
     )
     .expect("create sandbox to verifying");
+
+    (repository, repository_root, manifest, host_config, home)
+}
+
+fn repository_fixture() -> (
+    tempfile::TempDir,
+    PathBuf,
+    Manifest,
+    HostConfig,
+    tempfile::TempDir,
+) {
+    let repository = tempfile::tempdir().expect("temporary repository");
+    let repository_root = repository.path().to_path_buf();
+    copy_repository_fixture(Path::new(REPOSITORY_ROOT), &repository_root);
+    let manifest = Manifest::load(&repository_root).expect("manifest");
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let home = tempfile::tempdir().expect("temporary home");
 
     (repository, repository_root, manifest, host_config, home)
 }

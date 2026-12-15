@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 pub const JOURNAL_SCHEMA_VERSION: u32 = 1;
 pub const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
-const JOURNAL_FILE_NAME: &str = "journal.yaml";
+const TEST_JOURNAL_FILE_NAME: &str = "journal.yaml";
+const DEFAULT_JOURNAL_FILE_NAME: &str = "journal-default.yaml";
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -395,6 +396,8 @@ fn sandbox_create_index(plan: &Plan) -> Option<usize> {
 #[derive(Debug)]
 pub struct JournalStore {
     host_store: HostStateStore,
+    role: Role,
+    journal_file_name: &'static str,
 }
 
 pub struct JournalTransaction<'a> {
@@ -404,14 +407,28 @@ pub struct JournalTransaction<'a> {
 
 impl JournalStore {
     pub fn new(state_directory: impl Into<PathBuf>) -> Self {
+        Self::new_for_role(state_directory, Role::Test)
+    }
+
+    pub fn new_for_role(state_directory: impl Into<PathBuf>, role: Role) -> Self {
+        let journal_file_name = journal_file_name(role);
         Self {
             host_store: HostStateStore::new(state_directory),
+            role,
+            journal_file_name,
         }
     }
 
     pub fn for_home(home: &Path) -> Self {
+        Self::for_home_and_role(home, Role::Test)
+    }
+
+    pub fn for_home_and_role(home: &Path, role: Role) -> Self {
+        let journal_file_name = journal_file_name(role);
         Self {
             host_store: HostStateStore::for_home(home),
+            role,
+            journal_file_name,
         }
     }
 
@@ -426,13 +443,23 @@ impl JournalStore {
         timestamp: Timestamp,
     ) -> Result<CreationJournal, JournalError> {
         let _guard = self.host_store.try_acquire_mutation_lock()?;
+        if plan.role != self.role {
+            return invalid(format!(
+                "journal store role {:?} does not match plan role {:?}",
+                self.role, plan.role
+            ));
+        }
         if self.read_unlocked()?.is_some() {
             return invalid("creation journal already exists");
         }
 
         let journal = CreationJournal::new(plan, timestamp)?;
-        self.host_store
-            .write_yaml_file(JOURNAL_FILE_NAME, &journal, MAX_JOURNAL_BYTES, |_| Ok(()))?;
+        self.host_store.write_yaml_file(
+            self.journal_file_name,
+            &journal,
+            MAX_JOURNAL_BYTES,
+            |_| Ok(()),
+        )?;
         Ok(journal)
     }
 
@@ -523,7 +550,7 @@ impl JournalStore {
     fn read_unlocked(&self) -> Result<Option<CreationJournal>, JournalError> {
         Ok(self
             .host_store
-            .read_yaml_file::<CreationJournal>(JOURNAL_FILE_NAME, MAX_JOURNAL_BYTES)?)
+            .read_yaml_file::<CreationJournal>(self.journal_file_name, MAX_JOURNAL_BYTES)?)
     }
 
     fn write_unlocked(
@@ -532,7 +559,7 @@ impl JournalStore {
         before_commit: impl FnOnce(&Path) -> Result<(), HostStateError>,
     ) -> Result<(), JournalError> {
         Ok(self.host_store.write_yaml_file(
-            JOURNAL_FILE_NAME,
+            self.journal_file_name,
             journal,
             MAX_JOURNAL_BYTES,
             before_commit,
@@ -617,8 +644,19 @@ impl<'a> JournalTransaction<'a> {
     }
 
     pub(crate) fn remove_lifecycle_files(&self) -> Result<(), JournalError> {
-        self.store.host_store.remove_yaml_file(JOURNAL_FILE_NAME)?;
-        self.store.host_store.remove_yaml_file("state.yaml")?;
+        self.store
+            .host_store
+            .remove_yaml_file(self.store.journal_file_name)?;
+        if let Some(mut state) = self.read_host_state()? {
+            state
+                .roles
+                .retain(|role_state| role_state.role != self.store.role);
+            if state.roles.is_empty() {
+                self.store.host_store.remove_yaml_file("state.yaml")?;
+            } else {
+                self.write_host_state(&state)?;
+            }
+        }
 
         Ok(())
     }
@@ -632,6 +670,13 @@ impl<'a> JournalTransaction<'a> {
 
     fn write_journal(&self, journal: &CreationJournal) -> Result<(), JournalError> {
         self.store.write_unlocked(journal, |_| Ok(()))
+    }
+}
+
+fn journal_file_name(role: Role) -> &'static str {
+    match role {
+        Role::Default => DEFAULT_JOURNAL_FILE_NAME,
+        Role::Test => TEST_JOURNAL_FILE_NAME,
     }
 }
 

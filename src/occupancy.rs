@@ -33,7 +33,7 @@ pub enum Occupancy {
 }
 
 impl Occupancy {
-    fn managed(role: Role) -> Self {
+    pub(crate) fn managed(role: Role) -> Self {
         match role {
             Role::Default => Self::ManagedDefault,
             Role::Test => Self::ManagedTest,

@@ -21,6 +21,7 @@ use sha2::{Digest as Sha256Digest, Sha256};
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const LLM_HOST: &str = "llm.internal.example.test";
 const TEST_INSTANCE_ID: &str = "test-instance";
+const DEFAULT_INSTANCE_ID: &str = "default-instance";
 
 fn deletion_target(role: Role, instance_id: &str) -> lifecycle::DeletionTarget {
     lifecycle::DeletionTarget {
@@ -88,6 +89,61 @@ fn delete_executes_the_exact_id_sync_stop_delete_plan_and_clears_state() {
     assert!(JournalStore::for_home(home.path())
         .read()
         .expect("read journal")
+        .is_none());
+
+    drop(repository);
+}
+
+#[test]
+fn deleting_test_preserves_managed_default_state_and_journal() {
+    let (repository, repository_root, manifest, host_config, home) = completed_environment();
+    let default_adapter =
+        MockOpenShell::pre_ods_repository(&repository_root, &manifest, &host_config)
+            .expect("default create adapter")
+            .with_created_instance_id(DEFAULT_INSTANCE_ID);
+    lifecycle::create(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        Role::Default,
+        &default_adapter,
+        &default_adapter,
+    )
+    .expect("create managed default");
+    let adapter = healthy_adapter(&repository_root, &manifest, &host_config);
+
+    lifecycle::delete(
+        &repository_root,
+        &manifest,
+        &host_config,
+        home.path(),
+        deletion_target(Role::Test, TEST_INSTANCE_ID),
+        &adapter,
+        &adapter,
+    )
+    .expect("delete managed test sandbox");
+
+    let state = HostStateStore::for_home(home.path())
+        .read()
+        .expect("read state")
+        .expect("default state remains");
+    assert!(state
+        .roles
+        .iter()
+        .any(|role_state| role_state.role == Role::Default
+            && role_state.instance_id == DEFAULT_INSTANCE_ID));
+    assert!(!state
+        .roles
+        .iter()
+        .any(|role_state| role_state.role == Role::Test));
+    assert!(home
+        .path()
+        .join(".local/state/ods/journal-default.yaml")
+        .is_file());
+    assert!(JournalStore::for_home(home.path())
+        .read()
+        .expect("read test journal")
         .is_none());
 
     drop(repository);
@@ -538,6 +594,7 @@ fn completed_environment() -> (
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &create_adapter,
         &create_adapter,
     )
@@ -549,6 +606,7 @@ fn completed_environment() -> (
         &manifest,
         &host_config,
         home.path(),
+        Role::Test,
         &healthy,
     )
     .expect("verify healthy sandbox");

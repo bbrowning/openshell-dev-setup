@@ -82,19 +82,19 @@ enum Tier1Command {
     /// Create a tier1 sandbox
     Create {
         /// Logical sandbox role
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, default_value_t = Role::Default)]
         role: Role,
     },
     /// Resume an incomplete tier1 creation
     Resume {
         /// Logical sandbox role
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, default_value_t = Role::Default)]
         role: Role,
     },
     /// Verify a tier1 sandbox
     Verify {
         /// Logical sandbox role
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, default_value_t = Role::Default)]
         role: Role,
     },
     /// Delete an exact managed tier1 test sandbox
@@ -218,7 +218,6 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
 }
 
 fn run_create(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    ensure_test_role(role)?;
     let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
@@ -230,19 +229,22 @@ fn run_create(selection: &ProfileSelection, role: Role) -> Result<String, String
         &manifest,
         &host_config,
         &home,
+        lifecycle_role(role),
         &adapter,
         &adapter,
     )
     .map_err(|error| error.to_string())?;
 
     Ok(format!(
-        "Tier1 test create reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role test\n",
-        summary.instance_id, summary.plan_hash
+        "Tier1 {} create reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role {}\n",
+        role_name(role),
+        summary.instance_id,
+        summary.plan_hash,
+        role_name(role)
     ))
 }
 
 fn run_resume(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    ensure_test_role(role)?;
     let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
@@ -254,27 +256,37 @@ fn run_resume(selection: &ProfileSelection, role: Role) -> Result<String, String
         &manifest,
         &host_config,
         &home,
+        lifecycle_role(role),
         &adapter,
         &adapter,
     )
     .map_err(|error| error.to_string())?;
 
     Ok(format!(
-        "Tier1 test resume reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role test\n",
-        summary.instance_id, summary.plan_hash
+        "Tier1 {} resume reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role {}\n",
+        role_name(role),
+        summary.instance_id,
+        summary.plan_hash,
+        role_name(role)
     ))
 }
 
 fn run_verify(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    ensure_test_role(role)?;
     let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let report = verify::run(&repository_root, &manifest, &host_config, &home, &adapter)
-        .map_err(|error| error.to_string())?;
+    let report = verify::run(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        lifecycle_role(role),
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
     let output = report.human_readable();
 
     if report.status != verify::VerificationStatus::Healthy {
@@ -296,12 +308,8 @@ fn run_delete(
         host_config.vm.clone(),
         &repository_root,
     );
-    let lifecycle_role = match role {
-        Role::Default => ManifestRole::Default,
-        Role::Test => ManifestRole::Test,
-    };
     let target = lifecycle::DeletionTarget {
-        role: lifecycle_role,
+        role: lifecycle_role(role),
         instance_id: instance_id.to_string(),
     };
     let summary = lifecycle::delete(
@@ -329,6 +337,20 @@ fn ensure_test_role(role: Role) -> Result<(), String> {
         Ok(())
     } else {
         Err("M2.3 supports only --role test".to_string())
+    }
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Default => "default",
+        Role::Test => "test",
+    }
+}
+
+fn lifecycle_role(role: Role) -> ManifestRole {
+    match role {
+        Role::Default => ManifestRole::Default,
+        Role::Test => ManifestRole::Test,
     }
 }
 
@@ -373,10 +395,7 @@ fn render_plan(selection: &ProfileSelection, role: Role) -> Result<String, Strin
     let rendered_plan = plan::render(
         &repository_root,
         &manifest,
-        match role {
-            Role::Default => ManifestRole::Default,
-            Role::Test => ManifestRole::Test,
-        },
+        lifecycle_role(role),
         &host_config,
     )
     .map_err(|error| error.to_string())?;
@@ -459,35 +478,9 @@ mod tests {
     }
 
     #[test]
-    fn create_and_resume_require_a_test_role() {
-        let create_error =
-            Cli::try_parse_from(["ods", "t1", "create"]).expect_err("create role is required");
-        let resume_error =
-            Cli::try_parse_from(["ods", "t1", "resume"]).expect_err("resume role is required");
-        let delete_error =
-            Cli::try_parse_from(["ods", "t1", "delete"]).expect_err("delete role is required");
-
-        assert_eq!(
-            create_error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-        assert_eq!(
-            resume_error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-        assert_eq!(
-            delete_error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-
-        assert!(ensure_test_role(Role::Default).is_err());
-        assert!(ensure_test_role(Role::Test).is_ok());
-    }
-
-    #[test]
-    fn create_and_resume_parse_the_test_role() {
+    fn create_resume_and_verify_default_to_the_default_role() {
         for command in ["create", "resume", "verify"] {
-            let cli = Cli::try_parse_from(["ods", "t1", command, "--role", "test"])
+            let cli = Cli::try_parse_from(["ods", "t1", command])
                 .unwrap_or_else(|error| panic!("{command} should parse: {error}"));
             let Command::T1 {
                 command: parsed_command,
@@ -502,7 +495,40 @@ mod tests {
                 | Tier1Command::Verify { role } => role,
                 _ => panic!("expected {command} command"),
             };
-            assert_eq!(role, Role::Test);
+            assert_eq!(role, Role::Default);
+        }
+
+        let delete_error =
+            Cli::try_parse_from(["ods", "t1", "delete"]).expect_err("delete role is required");
+
+        assert_eq!(
+            delete_error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+
+        assert!(ensure_test_role(Role::Default).is_err());
+        assert!(ensure_test_role(Role::Test).is_ok());
+    }
+
+    #[test]
+    fn lifecycle_commands_parse_both_fixed_roles() {
+        for (role_name, expected_role) in [("default", Role::Default), ("test", Role::Test)] {
+            let cli = Cli::try_parse_from(["ods", "t1", "create", "--role", role_name])
+                .unwrap_or_else(|error| panic!("{role_name} should parse: {error}"));
+            let Command::T1 {
+                command: parsed_command,
+            } = cli.command
+            else {
+                panic!("expected tier1 command");
+            };
+
+            let role = match parsed_command {
+                Tier1Command::Create { role }
+                | Tier1Command::Resume { role }
+                | Tier1Command::Verify { role } => role,
+                _ => panic!("expected create command"),
+            };
+            assert_eq!(role, expected_role);
         }
     }
 

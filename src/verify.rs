@@ -224,10 +224,11 @@ pub fn run(
     manifest: &Manifest,
     host_config: &HostConfig,
     home: &Path,
+    role: Role,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<VerificationReport, VerificationError> {
-    let rendered_plan = plan::render(repository_root, manifest, Role::Test, host_config)?;
-    let store = JournalStore::for_home(home);
+    let rendered_plan = plan::render(repository_root, manifest, role, host_config)?;
+    let store = JournalStore::for_home_and_role(home, role);
     let transaction = store.begin_transaction()?;
     let host_state = transaction.read_host_state()?;
     let journal = transaction.read_journal()?;
@@ -236,11 +237,15 @@ pub fn run(
         return Ok(incomplete_report(None, None, "host state is absent"));
     };
     state.validate()?;
-    let Some(role_state) = state.roles.iter().find(|role| role.role == Role::Test) else {
+    let Some(role_state) = state
+        .roles
+        .iter()
+        .find(|state_role| state_role.role == role)
+    else {
         return Ok(incomplete_report(
             None,
             None,
-            "test role is absent from host state",
+            format!("{} role is absent from host state", role_name(role)),
         ));
     };
 
@@ -249,7 +254,7 @@ pub fn run(
         checks.push(unauditable_check(
             CheckCategory::State,
             "provenance",
-            "test role is not ods-created",
+            format!("{} role is not ods-created", role_name(role)),
         ));
     }
     if role_state.transaction_phase != TransactionPhase::Verifying
@@ -326,15 +331,15 @@ pub fn run(
 
     let planned_name = physical_name(&rendered_plan)?;
     let sandboxes = adapter.list_sandboxes()?;
-    let preflight = occupancy::check(Role::Test, planned_name, Some(state), &sandboxes)?;
-    let exact_instance = preflight.classification == Occupancy::ManagedTest
+    let preflight = occupancy::check(role, planned_name, Some(state), &sandboxes)?;
+    let exact_instance = preflight.classification == Occupancy::managed(role)
         && preflight.selected_instance_id.as_deref() == Some(role_state.instance_id.as_str());
     if !exact_instance {
         checks.push(unauditable_check(
             CheckCategory::State,
             "occupancy",
             format!(
-                "journal instance is not the exact managed/test sandbox; found {}",
+                "journal instance is not the exact managed sandbox; found {}",
                 preflight.classification
             ),
         ));
@@ -369,15 +374,15 @@ pub fn run(
         checks.push(unauditable_check(
             CheckCategory::Image,
             "gateway-sandbox",
-            "status report does not contain the exact managed/test sandbox",
+            "status report does not contain the exact managed sandbox",
         ));
         return Ok(finish_unauditable(role_state, &rendered_plan, checks));
     };
-    if sandbox.classification != SandboxClassification::Test {
+    if sandbox.classification != sandbox_classification(role) {
         checks.push(unauditable_check(
             CheckCategory::State,
             "gateway-classification",
-            "gateway sandbox is not classified as managed/test",
+            "gateway sandbox is not classified as managed",
         ));
     }
 
@@ -397,7 +402,7 @@ pub fn run(
         },
     });
 
-    let expected_provider_names = expected_provider_names(manifest)?;
+    let expected_provider_names = expected_provider_names(manifest, role)?;
     let actual_provider_names = sandbox
         .attached_providers
         .iter()
@@ -428,7 +433,7 @@ pub fn run(
         },
     });
 
-    let expected_policy = manifest.role_policy(Role::Test)?;
+    let expected_policy = manifest.role_policy(role)?;
     let expected_base_path = expected_policy
         .source
         .as_ref()
@@ -474,7 +479,7 @@ pub fn run(
     };
     let effective_policy_hash = manifest::policy_semantic_hash_text(&effective_policy)?;
     let actual_policy_names = network_policy_names(&effective_policy)?;
-    let expected_provider_policy_keys = expected_provider_policy_keys(manifest)?;
+    let expected_provider_policy_keys = expected_provider_policy_keys(manifest, role)?;
     let expected_effective_names = expected_provider_policy_keys
         .iter()
         .cloned()
@@ -524,9 +529,9 @@ pub fn run(
         let role_state = next_state
             .roles
             .iter_mut()
-            .find(|role_state| role_state.role == Role::Test)
+            .find(|role_state| role_state.role == role)
             .ok_or_else(|| VerificationError::Validation {
-                message: "test role disappeared from host state".to_string(),
+                message: format!("{} role disappeared from host state", role_name(role)),
             })?;
         role_state.transaction_phase = TransactionPhase::Complete;
         role_state.updated_at = Timestamp::now()?;
@@ -819,13 +824,16 @@ fn network_policy_names(policy: &str) -> Result<BTreeSet<String>, VerificationEr
     Ok(names)
 }
 
-fn expected_provider_names(manifest: &Manifest) -> Result<BTreeSet<String>, VerificationError> {
+fn expected_provider_names(
+    manifest: &Manifest,
+    role: Role,
+) -> Result<BTreeSet<String>, VerificationError> {
     Ok(manifest
         .roles
         .iter()
-        .find(|role_config| role_config.role == Role::Test)
+        .find(|role_config| role_config.role == role)
         .ok_or_else(|| VerificationError::Validation {
-            message: "manifest is missing the test role".to_string(),
+            message: format!("manifest is missing the {} role", role_name(role)),
         })?
         .providers
         .iter()
@@ -835,11 +843,26 @@ fn expected_provider_names(manifest: &Manifest) -> Result<BTreeSet<String>, Veri
 
 fn expected_provider_policy_keys(
     manifest: &Manifest,
+    role: Role,
 ) -> Result<BTreeSet<String>, VerificationError> {
-    Ok(expected_provider_names(manifest)?
+    Ok(expected_provider_names(manifest, role)?
         .into_iter()
         .map(|provider_name| provider_policy_key(&provider_name))
         .collect())
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Default => "default",
+        Role::Test => "test",
+    }
+}
+
+fn sandbox_classification(role: Role) -> SandboxClassification {
+    match role {
+        Role::Default => SandboxClassification::Default,
+        Role::Test => SandboxClassification::Test,
+    }
 }
 
 fn provider_policy_key(provider_name: &str) -> String {

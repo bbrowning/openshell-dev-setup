@@ -62,9 +62,9 @@ fn absent_role_allows_create() {
 #[test]
 fn managed_default_is_occupied() {
     let state = host_state(Role::Default, "instance-default");
-    let sandboxes = [sandbox("instance-default", "tier1")];
-    let preflight =
-        check(Role::Default, "tier1", Some(&state), &sandboxes).expect("managed default occupancy");
+    let sandboxes = [sandbox("instance-default", "ods-tier1-default")];
+    let preflight = check(Role::Default, "ods-tier1-default", Some(&state), &sandboxes)
+        .expect("managed default occupancy");
 
     assert_eq!(preflight.classification, Occupancy::ManagedDefault);
     assert_eq!(
@@ -72,7 +72,10 @@ fn managed_default_is_occupied() {
         Some("instance-default")
     );
     assert!(!preflight.create_allowed);
-    assert!(ensure_create_allowed(Role::Default, "tier1", Some(&state), &sandboxes).is_err());
+    assert!(
+        ensure_create_allowed(Role::Default, "ods-tier1-default", Some(&state), &sandboxes)
+            .is_err()
+    );
 }
 
 #[test]
@@ -140,9 +143,25 @@ fn exact_id_assigned_to_another_role_is_wrong_role() {
 }
 
 #[test]
+fn exact_id_assigned_to_test_is_wrong_role_for_default() {
+    let state = host_state(Role::Test, "instance-test");
+    let sandboxes = [sandbox("instance-test", "ods-tier1-default")];
+    let preflight = check(Role::Default, "ods-tier1-default", Some(&state), &sandboxes)
+        .expect("wrong role occupancy for default");
+
+    assert_eq!(preflight.classification, Occupancy::WrongRole);
+    assert_eq!(preflight.selected_instance_id, None);
+    assert!(!preflight.create_allowed);
+    assert!(
+        ensure_create_allowed(Role::Default, "ods-tier1-default", Some(&state), &sandboxes)
+            .is_err()
+    );
+}
+
+#[test]
 fn an_unrelated_managed_default_does_not_block_test_create() {
     let state = host_state(Role::Default, "instance-default");
-    let sandboxes = [sandbox("instance-default", "tier1")];
+    let sandboxes = [sandbox("instance-default", "ods-tier1-default")];
 
     let preflight = check(Role::Test, "ods-tier1-test", Some(&state), &sandboxes)
         .expect("independent role occupancy");

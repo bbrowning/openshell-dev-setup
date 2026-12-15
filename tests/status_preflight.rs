@@ -115,7 +115,7 @@ fn adopted_exact_id_classifies_as_default() {
         .expect("mock adapter")
         .with_sandboxes(vec![GatewaySandbox {
             id: "pre-ods-tier1".to_string(),
-            name: "tier1".to_string(),
+            name: "ods-tier1-default".to_string(),
             phase: "Ready".to_string(),
             attached_providers: provider_names(&manifest, Role::Default),
         }])
