@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: implementation started — M0.1–M4.1 complete; the Mac M3.1 positive gate passed.**
+> **Status: implementation started — M0.1–M4.2 complete; the Mac M3.1 positive gate passed.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,14 +8,14 @@
 **Current checkpoint (2026-12-15):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: M4.2 profile resolution, installation, and release packaging. Daily-driver usability
-  takes priority over automatic reconciliation; the existing foreign `tier1` must remain untouched.
+- Next action: await explicit authorization for M4.3. Daily-driver usability remains the priority;
+  the existing foreign `tier1` must remain untouched.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
-- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `03cd9515adc0f91aebc25eca3765f8db005c0ed5596a8d64e9a397def057b6be`. The M4.1 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
+- The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256 `3083fabe72a487db0a8f1bee74fe0c0065c333ef2fa66b5e5564ff6119390d03`. The M4.2 `cargo zigbuild --release --target aarch64-apple-darwin` cross-build completed; the linker emitted a non-fatal warning because this Linux builder has no macOS SDK.
 - The Mac M3.1 gate deleted the exact managed `ods-tier1-test` instance, removed ODS journal and host state after the gateway confirmed absence, and left the existing foreign `tier1` untouched. The name-as-instance-ID mistake now returns a delete-specific error that points to `ods status` for the exact managed/test ID.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
@@ -457,6 +457,24 @@ Implementation notes:
 - M4.1 does not add policy application, reconciliation, arbitrary role names, or tier2 behavior.
 - The existing foreign `tier1` was not inspected, adopted, or mutated.
 
+### M4.2 implementation record
+
+- Profile selection is explicit through `--profile`, `ODS_PROFILE`, or development
+  `--profile-path`; parent-directory discovery is removed.
+- `profiles.yaml` uses a strict schema, requires `0700`/`0600` modes, and records source URL, exact
+  commit, relative profile path, alias, and canonical manifest digest without secrets.
+- Installation validates the complete manifest, copies only regular files and directories, installs
+  under `~/.local/share/ods/profiles/<manifest-digest>/`, and reuses matching content without
+  overwriting an existing profile.
+- `ods profile install`, `profile list`, and `profile validate` mutate no sandbox, provider,
+  gateway, OpenShell policy, or ODS live state.
+- Every `RealOpenShell` invocation uses the selected profile root as its subprocess working
+  directory.
+- The Apple Silicon release workflow builds the binary, validates and archives the complete
+  repository profile, and publishes a SHA-256 checksum file.
+- No sandbox was created, mutated, inspected, or deleted. M4.3 reconciliation, tier2, adoption, and
+  automatic profile updates remain unimplemented.
+
 ### M4.2 — Profile resolution, installation, and release packaging
 
 Deliver:
@@ -538,8 +556,8 @@ Acceptance:
 | M2.4 | Optional and deferred | — | — | Not required for a managed test tier1; do not adopt the drifted foreign `tier1` |
 | M3.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M3.1 positive gate `PASS` | Await explicit authorization for the next milestone; do not adopt the existing foreign `tier1` or implement tier2 |
 | M4.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Start M4.2 profile resolution and release packaging; do not adopt the existing foreign `tier1` or implement tier2 |
-| M4.2 | Not started | — | — | Implement profile resolution, installation, and release packaging only |
-| M4.3 | Not started | — | — | Blocked until M4.2; make the protected default daily-driver role operational |
+| M4.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for M4.3; do not adopt the existing foreign `tier1` |
+| M4.3 | Not started | — | — | Blocked pending explicit authorization; make the protected default daily-driver role operational |
 | M4.4 | Not started | — | — | Blocked until the M4.3 daily-driver gate; add explicit reconciliation |
 
 ## 5. Session Reset Protocol

@@ -852,6 +852,7 @@ fn mock_exact_sandbox_error(instance_id: &str, detail: &str) -> crate::execution
 pub struct RealOpenShell {
     executable: String,
     vm: VmHostConfig,
+    root: PathBuf,
 }
 
 impl RealOpenShell {
@@ -866,15 +867,26 @@ impl RealOpenShell {
     }
 
     pub fn with_vm(executable: impl Into<String>, vm: VmHostConfig) -> Self {
+        let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        Self::with_vm_and_root(executable, vm, root)
+    }
+
+    pub fn with_vm_and_root(
+        executable: impl Into<String>,
+        vm: VmHostConfig,
+        root: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             executable: executable.into(),
             vm,
+            root: root.into(),
         }
     }
 
     fn run(&self, args: &[String]) -> Result<String, StatusError> {
         let output = Command::new(&self.executable)
             .args(args)
+            .current_dir(&self.root)
             .output()
             .map_err(|error| StatusError::OpenShell {
                 message: format!("failed to start '{}': {error}", self.executable),

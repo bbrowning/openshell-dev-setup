@@ -1,6 +1,6 @@
 # `ods`: A Narrow Host-Side Provisioning Manager
 
-> **Status: implementation in progress — M0.1–M4.1 complete; profile installation and the protected default-role lifecycle are next.**
+> **Status: implementation in progress — M0.1–M4.2 complete; the protected default-role lifecycle is next.**
 > `ods` is intended to automate the exact reviewed `openshell` command sequences documented in this repository. It is not a general OpenShell proxy, a daemon, or an agent-facing API.
 
 ## 1. Purpose

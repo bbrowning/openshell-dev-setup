@@ -180,7 +180,14 @@ fn test_role_plan_needs_no_openshell_and_writes_no_state() {
     write_host_config(home.path());
 
     let output = Command::new(env!("CARGO_BIN_EXE_ods"))
-        .args(["t1", "plan", "--role", "test"])
+        .args([
+            "--profile-path",
+            REPOSITORY_ROOT,
+            "t1",
+            "plan",
+            "--role",
+            "test",
+        ])
         .current_dir(REPOSITORY_ROOT)
         .env("HOME", home.path())
         .env("PATH", "/nonexistent")

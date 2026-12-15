@@ -1,0 +1,52 @@
+name: Apple Silicon release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: apple-silicon-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build Apple Silicon binary
+        run: cargo build --locked --release --target aarch64-apple-darwin
+
+      - name: Validate release profile
+        run: cargo run --locked --quiet --bin ods -- profile validate .
+
+      - name: Package artifacts
+        run: |
+          mkdir dist
+          cp target/aarch64-apple-darwin/release/ods dist/ods-aarch64-apple-darwin
+          tar --exclude .git --exclude target --exclude dist -czf dist/ods-profile.tar.gz .
+          cd dist
+          shasum -a 256 ods-aarch64-apple-darwin ods-profile.tar.gz > SHA256SUMS
+
+      - name: Publish checksummed release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ods-aarch64-apple-darwin
+            dist/ods-profile.tar.gz
+            dist/SHA256SUMS

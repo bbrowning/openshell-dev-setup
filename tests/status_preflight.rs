@@ -451,7 +451,7 @@ fn cli_status_uses_the_real_adapter_and_does_not_write_state() {
     .expect("file mode");
 
     let output = Command::new(env!("CARGO_BIN_EXE_ods"))
-        .arg("status")
+        .args(["--profile-path", REPOSITORY_ROOT, "status"])
         .current_dir(REPOSITORY_ROOT)
         .env("HOME", home.path())
         .env(

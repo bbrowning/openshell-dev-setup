@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use ods::{
     lifecycle,
     manifest::{Manifest, Role as ManifestRole},
-    plan, status, verify,
+    plan, profile, status, verify,
 };
 use std::path::PathBuf;
 
@@ -13,18 +13,61 @@ use std::path::PathBuf;
     about = "Host-side OpenShell provisioning manager"
 )]
 struct Cli {
+    /// Installed profile alias
+    #[arg(
+        long,
+        global = true,
+        env = "ODS_PROFILE",
+        conflicts_with = "profile_path"
+    )]
+    profile: Option<String>,
+
+    /// Development profile directory
+    #[arg(long, global = true, value_name = "DIRECTORY")]
+    profile_path: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Profile management commands
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
     /// Show sandbox and provider status
     Status,
     /// Tier1 lifecycle commands
     T1 {
         #[command(subcommand)]
         command: Tier1Command,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileCommand {
+    /// Install a complete profile from an HTTPS Git source
+    Install {
+        /// HTTPS Git repository URL
+        git_url: String,
+        /// Tag or branch that resolves to an exact commit
+        #[arg(long)]
+        git_ref: String,
+        /// Profile directory inside the repository
+        #[arg(long)]
+        path: Option<String>,
+        /// Friendly profile alias
+        #[arg(long)]
+        alias: String,
+    },
+    /// List installed profiles
+    List,
+    /// Validate a profile
+    Validate {
+        /// Optional development profile directory
+        path: Option<PathBuf>,
     },
 }
 
@@ -74,31 +117,114 @@ enum Role {
 fn main() {
     let cli = Cli::parse();
 
-    if let Err(message) = run(cli.command) {
+    if let Err(message) = run(cli) {
         eprintln!("error: {message}");
         std::process::exit(1);
     }
 }
 
-fn run(command: Command) -> Result<(), String> {
+struct ProfileSelection {
+    profile: Option<String>,
+    profile_path: Option<PathBuf>,
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    let command = cli.command;
+    let selection = ProfileSelection {
+        profile: cli.profile,
+        profile_path: cli.profile_path,
+    };
+
     match command {
-        Command::Status => run_status().map(|output| print!("{output}")),
+        Command::Profile { command } => {
+            run_profile(command, &selection).map(|output| print!("{output}"))
+        }
+        Command::Status => run_status(&selection).map(|output| print!("{output}")),
         Command::T1 { command } => match command {
-            Tier1Command::Plan { role } => render_plan(role).map(|output| print!("{output}")),
-            Tier1Command::Create { role } => run_create(role).map(|output| print!("{output}")),
-            Tier1Command::Resume { role } => run_resume(role).map(|output| print!("{output}")),
-            Tier1Command::Verify { role } => run_verify(role).map(|output| print!("{output}")),
+            Tier1Command::Plan { role } => {
+                render_plan(&selection, role).map(|output| print!("{output}"))
+            }
+            Tier1Command::Create { role } => {
+                run_create(&selection, role).map(|output| print!("{output}"))
+            }
+            Tier1Command::Resume { role } => {
+                run_resume(&selection, role).map(|output| print!("{output}"))
+            }
+            Tier1Command::Verify { role } => {
+                run_verify(&selection, role).map(|output| print!("{output}"))
+            }
             Tier1Command::Delete { role, instance } => {
-                run_delete(role, &instance).map(|output| print!("{output}"))
+                run_delete(&selection, role, &instance).map(|output| print!("{output}"))
             }
         },
     }
 }
 
-fn run_create(role: Role) -> Result<String, String> {
+fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<String, String> {
+    match command {
+        ProfileCommand::Install {
+            git_url,
+            git_ref,
+            path,
+            alias,
+        } => {
+            let home = home_directory()?;
+            let installed = profile::install(&home, &git_url, &git_ref, path.as_deref(), &alias)
+                .map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Profile installed.\nAlias: {}\nManifest digest: {}\nRoot: {}\n",
+                installed.alias(),
+                installed.manifest_digest(),
+                installed.root().display()
+            ))
+        }
+        ProfileCommand::List => {
+            let home = home_directory()?;
+            let store = profile::ProfileStore::load(&home).map_err(|error| error.to_string())?;
+            let mut output = String::new();
+            if store.records().next().is_none() {
+                output.push_str("No profiles installed.\n");
+            }
+            for (alias, record) in store.records() {
+                let profile = store
+                    .resolve(&home, alias)
+                    .map_err(|error| error.to_string())?;
+                output.push_str(&format!(
+                    "{}\n  source: {}\n  ref: {}\n  commit: {}\n  path: {}\n  manifest digest: {}\n  root: {}\n",
+                    alias,
+                    record.source(),
+                    record.git_ref(),
+                    record.commit(),
+                    record.path().unwrap_or("."),
+                    profile.manifest_digest(),
+                    profile.root().display()
+                ));
+            }
+            Ok(output)
+        }
+        ProfileCommand::Validate { path } => {
+            let path = match path {
+                Some(path) => path,
+                None => selected_profile_root(selection)?.root().to_path_buf(),
+            };
+            let (_, digest) =
+                profile::validate_profile_path(&path).map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Profile valid.\nPath: {}\nManifest digest: {digest}\n",
+                path.display()
+            ))
+        }
+    }
+}
+
+fn run_create(selection: &ProfileSelection, role: Role) -> Result<String, String> {
     ensure_test_role(role)?;
-    let (repository_root, manifest, home, host_config) = mutation_context()?;
-    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
     let summary = lifecycle::create(
         &repository_root,
         &manifest,
@@ -115,10 +241,14 @@ fn run_create(role: Role) -> Result<String, String> {
     ))
 }
 
-fn run_resume(role: Role) -> Result<String, String> {
+fn run_resume(selection: &ProfileSelection, role: Role) -> Result<String, String> {
     ensure_test_role(role)?;
-    let (repository_root, manifest, home, host_config) = mutation_context()?;
-    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
     let summary = lifecycle::resume(
         &repository_root,
         &manifest,
@@ -135,10 +265,14 @@ fn run_resume(role: Role) -> Result<String, String> {
     ))
 }
 
-fn run_verify(role: Role) -> Result<String, String> {
+fn run_verify(selection: &ProfileSelection, role: Role) -> Result<String, String> {
     ensure_test_role(role)?;
-    let (repository_root, manifest, home, host_config) = mutation_context()?;
-    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
     let report = verify::run(&repository_root, &manifest, &host_config, &home, &adapter)
         .map_err(|error| error.to_string())?;
     let output = report.human_readable();
@@ -150,10 +284,18 @@ fn run_verify(role: Role) -> Result<String, String> {
     Ok(output)
 }
 
-fn run_delete(role: Role, instance_id: &str) -> Result<String, String> {
+fn run_delete(
+    selection: &ProfileSelection,
+    role: Role,
+    instance_id: &str,
+) -> Result<String, String> {
     ensure_test_role(role)?;
-    let (repository_root, manifest, home, host_config) = mutation_context()?;
-    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
     let lifecycle_role = match role {
         Role::Default => ManifestRole::Default,
         Role::Test => ManifestRole::Test,
@@ -190,8 +332,10 @@ fn ensure_test_role(role: Role) -> Result<(), String> {
     }
 }
 
-fn mutation_context() -> Result<(PathBuf, Manifest, PathBuf, plan::HostConfig), String> {
-    let repository_root = find_repository_root()?;
+fn mutation_context(
+    selection: &ProfileSelection,
+) -> Result<(PathBuf, Manifest, PathBuf, plan::HostConfig), String> {
+    let repository_root = selected_profile_root(selection)?.root().to_path_buf();
     let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
     let home = home_directory()?;
     let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
@@ -199,12 +343,16 @@ fn mutation_context() -> Result<(PathBuf, Manifest, PathBuf, plan::HostConfig), 
     Ok((repository_root, manifest, home, host_config))
 }
 
-fn run_status() -> Result<String, String> {
-    let repository_root = find_repository_root()?;
+fn run_status(selection: &ProfileSelection) -> Result<String, String> {
+    let repository_root = selected_profile_root(selection)?.root().to_path_buf();
     let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
     let home = home_directory()?;
     let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
-    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
     let report =
         status::run_with_manifest(&repository_root, &manifest, &host_config, &home, &adapter)
             .map_err(|error| error.to_string())?;
@@ -217,8 +365,8 @@ fn run_status() -> Result<String, String> {
     Ok(output)
 }
 
-fn render_plan(role: Role) -> Result<String, String> {
-    let repository_root = find_repository_root()?;
+fn render_plan(selection: &ProfileSelection, role: Role) -> Result<String, String> {
+    let repository_root = selected_profile_root(selection)?.root().to_path_buf();
     let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
     let home = home_directory()?;
     let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
@@ -236,18 +384,28 @@ fn render_plan(role: Role) -> Result<String, String> {
     Ok(rendered_plan.human_readable())
 }
 
-fn find_repository_root() -> Result<PathBuf, String> {
-    let mut directory = std::env::current_dir().map_err(|error| error.to_string())?;
-
-    loop {
-        if directory.join("ods.lock.yaml").is_file() {
-            return Ok(directory);
-        }
-
-        if !directory.pop() {
-            return Err("could not find ods.lock.yaml in any parent directory".to_string());
-        }
+fn selected_profile_root(
+    selection: &ProfileSelection,
+) -> Result<profile::InstalledProfile, String> {
+    if selection.profile.is_some() && selection.profile_path.is_some() {
+        return Err("--profile and --profile-path cannot be combined".to_string());
     }
+
+    let home = home_directory()?;
+    if let Some(path) = &selection.profile_path {
+        let root = path.clone();
+        let (_, digest) =
+            profile::validate_profile_path(&root).map_err(|error| error.to_string())?;
+        return Ok(profile::InstalledProfile::development(root, digest));
+    }
+
+    let alias = selection.profile.as_deref().ok_or_else(|| {
+        "no profile selected; use --profile <alias>, ODS_PROFILE, or --profile-path <directory>"
+            .to_string()
+    })?;
+    profile::ProfileStore::load(&home)
+        .and_then(|store| store.resolve(&home, alias))
+        .map_err(|error| error.to_string())
 }
 
 fn home_directory() -> Result<PathBuf, String> {
@@ -381,6 +539,14 @@ mod tests {
 
     #[test]
     fn commands_fail_closed_without_required_host_input() {
+        let run = |command| {
+            run(Cli {
+                profile: None,
+                profile_path: None,
+                command,
+            })
+        };
+
         assert!(run(Command::Status).is_err());
         assert!(run(Command::T1 {
             command: Tier1Command::Create {
