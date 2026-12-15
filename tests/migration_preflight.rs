@@ -214,6 +214,55 @@ fn managed_default_instance_id_is_rejected_as_a_foreign_source() {
 }
 
 #[test]
+fn preflight_accepts_hard_linked_regular_files_as_distinct_paths() {
+    let mut source = source_pass();
+    source
+        .metadata
+        .push(file("/sandbox/project/hard-linked-a", 12, 0o644, 2));
+    source
+        .metadata
+        .push(file("/sandbox/project/hard-linked-b", 12, 0o644, 2));
+    source
+        .checksums
+        .push(checksum("/sandbox/project/hard-linked-a", "hard linked"));
+    source
+        .checksums
+        .push(checksum("/sandbox/project/hard-linked-b", "hard linked"));
+    let environment = environment(
+        vec![source.clone(), source],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter = adapter(&environment);
+
+    let plan = migration::preflight(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("migration preflight");
+
+    let by_path = plan
+        .inventory
+        .iter()
+        .map(|entry| (entry.path.as_ref(), entry.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let hard_linked_digest = digest("hard linked");
+    assert_eq!(
+        by_path["/sandbox/project/hard-linked-a"].sha256,
+        hard_linked_digest
+    );
+    assert_eq!(
+        by_path["/sandbox/project/hard-linked-b"].sha256,
+        hard_linked_digest
+    );
+    assert_eq!(plan.commands, Vec::<PlanCommand>::new());
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
 fn unsafe_inventory_entries_fail_closed() {
     let cases = [
         (
@@ -225,15 +274,15 @@ fn unsafe_inventory_entries_fail_closed() {
             "guest inventory rejects a symlink: /sandbox/link",
         ),
         (
-            "hard link",
+            "zero hard-link count",
             GuestInventory {
                 metadata: vec![
                     directory("/sandbox"),
-                    file("/sandbox/hard-linked", 1, 0o644, 2),
+                    file("/sandbox/invalid-hard-link-count", 1, 0o644, 0),
                 ],
-                checksums: vec![checksum("/sandbox/hard-linked", "hard linked")],
+                checksums: Vec::new(),
             },
-            "guest inventory rejects a hard-linked file: /sandbox/hard-linked",
+            "guest inventory has an invalid hard-link count: /sandbox/invalid-hard-link-count",
         ),
         (
             "special file",

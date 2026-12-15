@@ -431,9 +431,9 @@ fn validate_metadata(
         }
         match entry.file_type {
             'f' => {
-                if entry.hard_link_count != 1 {
+                if entry.hard_link_count == 0 {
                     return invalid(format!(
-                        "guest inventory rejects a hard-linked file: {}",
+                        "guest inventory has an invalid hard-link count: {}",
                         entry.path
                     ));
                 }
