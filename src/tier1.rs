@@ -20,7 +20,8 @@ use crate::manifest::{
 };
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
-    expected_vm_image_identity, GatewaySandbox, OpenShellAdapter, StatusError, VmImageIdentity,
+    expected_vm_image_identity, GatewaySandbox, OpenShellAdapter, ProviderIdentityStatus,
+    StatusError, VmImageIdentity,
 };
 use crate::verify::{self, parse_mode_output, parse_sha256_output, VerificationError};
 
@@ -1166,34 +1167,38 @@ fn verified_provider_ids(
         }
     }
 
+    let execution_manifest =
+        templates.execution_manifest(repository_root, "tier1", "unused-name")?;
+    let provider_statuses = crate::status::provider_statuses(
+        repository_root,
+        &execution_manifest,
+        host_config,
+        &gateway_providers,
+        adapter,
+    )?;
     let mut verified = BTreeSet::new();
     for provider in &template.providers {
-        let expected = crate::status::rendered_provider_profile(
-            repository_root,
-            &templates.execution_manifest(repository_root, "tier1", "unused-name")?,
-            provider,
-            host_config,
-        )?;
-        let Some(actual_gateway_provider) = gateway_providers
+        let Some(provider_status) = provider_statuses
             .iter()
-            .find(|gateway_provider| gateway_provider.name == provider.provider_name)
+            .find(|status| status.id == provider.id)
         else {
             continue;
         };
-        if actual_gateway_provider.provider_type != provider.provider_type {
-            return invalid_lifecycle(format!(
-                "provider '{}' has a different type in the gateway",
-                provider.provider_name
-            ));
-        }
-        let actual = adapter.describe_provider_profile(&provider.provider_type)?;
-        if expected.semantic_mismatch(&actual).is_some() {
+        if provider_status.present && provider_status.identity == ProviderIdentityStatus::Mismatch {
+            if provider_status.detail == "same-name provider has a different provider type" {
+                return invalid_lifecycle(format!(
+                    "provider '{}' has a different type in the gateway",
+                    provider.provider_name
+                ));
+            }
             return invalid_lifecycle(format!(
                 "provider '{}' does not match the reviewed profile",
                 provider.provider_name
             ));
         }
-        verified.insert(provider.id.clone());
+        if provider_status.identity == ProviderIdentityStatus::Verified {
+            verified.insert(provider.id.clone());
+        }
     }
     Ok(verified)
 }

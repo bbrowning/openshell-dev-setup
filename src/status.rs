@@ -2400,11 +2400,11 @@ pub struct StatusReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ExpectedProvider {
-    id: String,
-    name: String,
-    provider_type: String,
-    profile: ProviderProfileDescription,
+pub(crate) struct ExpectedProvider {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) provider_type: String,
+    pub(crate) profile: ProviderProfileDescription,
 }
 
 pub(crate) fn rendered_provider_profile(
@@ -2452,54 +2452,13 @@ pub(crate) fn rendered_provider_profile(
     Ok(profile)
 }
 
-pub fn run(
-    repository_root: &Path,
-    home: &Path,
-    adapter: &dyn OpenShellAdapter,
-) -> Result<StatusReport, StatusError> {
-    let manifest = Manifest::load(repository_root)?;
-    let host_config = HostConfig::load(home)?;
-    run_with_manifest(repository_root, &manifest, &host_config, home, adapter)
-}
-
-pub fn run_with_manifest(
+pub(crate) fn provider_statuses(
     repository_root: &Path,
     manifest: &Manifest,
     host_config: &HostConfig,
-    home: &Path,
+    gateway_providers: &[GatewayProvider],
     adapter: &dyn OpenShellAdapter,
-) -> Result<StatusReport, StatusError> {
-    manifest.validate(repository_root)?;
-
-    let mut checks = Vec::new();
-    let actual_cli_version = adapter.cli_version()?;
-    let cli_ok = actual_cli_version == manifest.openshell_cli.version;
-    checks.push(StatusCheck {
-        name: "openshell-cli-version".to_string(),
-        ok: cli_ok,
-        detail: format!(
-            "expected {}, found {}",
-            manifest.openshell_cli.version, actual_cli_version
-        ),
-    });
-
-    let gateway_reachable = adapter.gateway_reachable()?;
-    checks.push(StatusCheck {
-        name: "gateway-reachable".to_string(),
-        ok: gateway_reachable,
-        detail: if gateway_reachable {
-            "reachable".to_string()
-        } else {
-            "unreachable".to_string()
-        },
-    });
-
-    let gateway_sandboxes = adapter.list_sandboxes()?;
-    let gateway_providers = adapter.list_providers()?;
-    let host_state = HostStateStore::for_home(home).read()?;
-    let host_state_present = host_state.is_some();
-    let manifest_digest = manifest.semantic_digest()?;
-
+) -> Result<Vec<ProviderStatus>, StatusError> {
     let mut expected_providers = BTreeMap::new();
     for role in &manifest.roles {
         for provider in &role.providers {
@@ -2571,6 +2530,65 @@ pub fn run_with_manifest(
             detail,
         });
     }
+
+    Ok(provider_statuses)
+}
+
+pub fn run(
+    repository_root: &Path,
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<StatusReport, StatusError> {
+    let manifest = Manifest::load(repository_root)?;
+    let host_config = HostConfig::load(home)?;
+    run_with_manifest(repository_root, &manifest, &host_config, home, adapter)
+}
+
+pub fn run_with_manifest(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &HostConfig,
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<StatusReport, StatusError> {
+    manifest.validate(repository_root)?;
+
+    let mut checks = Vec::new();
+    let actual_cli_version = adapter.cli_version()?;
+    let cli_ok = actual_cli_version == manifest.openshell_cli.version;
+    checks.push(StatusCheck {
+        name: "openshell-cli-version".to_string(),
+        ok: cli_ok,
+        detail: format!(
+            "expected {}, found {}",
+            manifest.openshell_cli.version, actual_cli_version
+        ),
+    });
+
+    let gateway_reachable = adapter.gateway_reachable()?;
+    checks.push(StatusCheck {
+        name: "gateway-reachable".to_string(),
+        ok: gateway_reachable,
+        detail: if gateway_reachable {
+            "reachable".to_string()
+        } else {
+            "unreachable".to_string()
+        },
+    });
+
+    let gateway_sandboxes = adapter.list_sandboxes()?;
+    let gateway_providers = adapter.list_providers()?;
+    let host_state = HostStateStore::for_home(home).read()?;
+    let host_state_present = host_state.is_some();
+    let manifest_digest = manifest.semantic_digest()?;
+
+    let provider_statuses = provider_statuses(
+        repository_root,
+        manifest,
+        host_config,
+        &gateway_providers,
+        adapter,
+    )?;
 
     let mut sandbox_statuses = Vec::new();
     if let Some(host_state) = &host_state {
