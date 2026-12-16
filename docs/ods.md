@@ -199,11 +199,14 @@ and drift comparison stream one record at a time; growth is bounded by available
 sort capacity, and time rather than an inventory-entry limit.
 
 Credential-shaped source files and symlinks are recorded in `excluded.jsonl`, are absent from
-`backup.tar`, and will not be restored. The conservative matcher may exclude benign files whose
-path components contain delimited `token`, `secret`, `credential`, `password`, `apikey`, or
-`api_key` names. Backup preserves all other source files, including files that a future target
-profile considers manifest-managed. Restore preflight performs profile-aware classification and
-preserves target-managed files; backup does not make that policy decision.
+`backup.tar`, and will not be restored. Credential-shaped means a known credential directory
+(such as `.ssh`), an exact credential-container filename (such as `.env` or `auth.json`), or a
+key/certificate extension (such as `.pem` or `.key`). Source code, tests, documentation, tokenizer
+metadata, and model-cache files whose names merely contain `token`, `secret`, `credential`,
+`password`, `apikey`, or `api_key` are preserved. Backup preserves all other source files,
+including files that a future target profile considers manifest-managed. Restore preflight performs
+profile-aware classification and preserves target-managed files; backup does not make that policy
+decision.
 
 Source backup has these operational limits:
 

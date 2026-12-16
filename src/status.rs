@@ -90,6 +90,10 @@ mod tests {
             ("Tokenized.txt", "not exact token"),
             ("api_key_allocation_pins.rs", "source code"),
             ("my_api_key_notes.md", "notes"),
+            ("token_tree.rs", "source code"),
+            ("cloud_credentials.py", "source code"),
+            ("added_tokens.json", "tokenizer metadata"),
+            ("minimum_tokens.md", "documentation"),
             (".ssh/id_rsa", "secret"),
             (".env", "secret"),
             ("foo-token.txt", "secret"),
@@ -121,12 +125,16 @@ mod tests {
         assert!(paths.contains(Path::new("./project")));
         assert!(paths.contains(Path::new("./normal.txt")));
         assert!(paths.contains(Path::new("./Tokenized.txt")));
+        assert!(paths.contains(Path::new("./api_key_allocation_pins.rs")));
+        assert!(paths.contains(Path::new("./my_api_key_notes.md")));
+        assert!(paths.contains(Path::new("./token_tree.rs")));
+        assert!(paths.contains(Path::new("./cloud_credentials.py")));
+        assert!(paths.contains(Path::new("./added_tokens.json")));
+        assert!(paths.contains(Path::new("./minimum_tokens.md")));
+        assert!(paths.contains(Path::new("./foo-token.txt")));
         for excluded in [
-            "./api_key_allocation_pins.rs",
-            "./my_api_key_notes.md",
             "./.ssh/id_rsa",
             "./.env",
-            "./foo-token.txt",
             "./certificate.pem",
             "./UPPERCASE.PEM",
             "./.ENV.PRODUCTION",
@@ -156,6 +164,10 @@ mod tests {
         fs::write(root_path.join("Tokenized.txt"), "not exact token").expect("non-token file");
         fs::write(root_path.join("api_key_allocation_pins.rs"), "source code")
             .expect("api-key-shaped source file");
+        fs::write(root_path.join("token_tree.rs"), "source code").expect("token-tree source file");
+        fs::write(root_path.join("cloud_credentials.py"), "source code")
+            .expect("credential source file");
+        fs::write(root_path.join("added_tokens.json"), "{}").expect("tokenizer metadata");
         fs::write(root_path.join(".ssh/id_rsa"), "secret").expect("ssh key");
         fs::write(root_path.join(".env"), "secret").expect("environment file");
         fs::write(root_path.join("foo-token.txt"), "secret").expect("token file");
@@ -187,67 +199,16 @@ mod tests {
             BTreeSet::from([
                 root_path.join("Tokenized.txt").display().to_string(),
                 root_path.join("normal.txt").display().to_string(),
+                root_path
+                    .join("api_key_allocation_pins.rs")
+                    .display()
+                    .to_string(),
+                root_path.join("token_tree.rs").display().to_string(),
+                root_path.join("cloud_credentials.py").display().to_string(),
+                root_path.join("added_tokens.json").display().to_string(),
+                root_path.join("foo-token.txt").display().to_string(),
             ])
         );
-    }
-
-    #[test]
-    fn guest_credential_regex_matches_the_rust_predicate() {
-        let exclusions = guest_find_exclusions(&[]);
-        let regex_argument = exclusions
-            .iter()
-            .find(|exclusion| exclusion.starts_with("-iregex "))
-            .expect("credential regex");
-        let pattern = regex_argument
-            .trim_start_matches("-iregex '")
-            .trim_end_matches('\'');
-        let regex = regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .expect("credential regex");
-
-        let tokens = [
-            "token",
-            "tokens",
-            "secret",
-            "secrets",
-            "credential",
-            "credentials",
-            "password",
-            "apikey",
-            "api_key",
-        ];
-        let delimiters = ["", "-", "_", ".", " ", "/"];
-        let prefixes = ["", "project/", "my-project/"];
-        let suffixes = ["", "-notes.md", "_allocation_pins.rs", ".txt", "/nested.rs"];
-        let mut corpus = BTreeSet::new();
-        for token in tokens {
-            for case in [token, token.to_uppercase().as_str()] {
-                for before in delimiters {
-                    for after in delimiters {
-                        for prefix in prefixes {
-                            for suffix in suffixes {
-                                corpus.insert(format!("{prefix}{before}{case}{after}{suffix}"));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        corpus.insert("/sandbox/Tokenized.txt".to_string());
-        corpus.insert(
-            "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs"
-                .to_string(),
-        );
-        corpus.insert("/sandbox/my_api_key_notes.md".to_string());
-
-        for path in corpus {
-            assert_eq!(
-                regex.is_match(&path),
-                is_credential_shaped_guest_path(&path),
-                "classification disagreement for {path}"
-            );
-        }
     }
 
     #[test]
@@ -555,38 +516,6 @@ pub fn is_credential_shaped_guest_path(path: &str) -> bool {
         || file_name.starts_with(".env.")
     {
         return true;
-    }
-
-    [
-        "token",
-        "tokens",
-        "secret",
-        "secrets",
-        "credential",
-        "credentials",
-        "password",
-        "apikey",
-        "api_key",
-    ]
-    .iter()
-    .any(|token| contains_delimited_token(&lower, token))
-}
-
-fn contains_delimited_token(value: &str, token: &str) -> bool {
-    fn delimiter(byte: u8) -> bool {
-        matches!(byte, b'/' | b'-' | b'_' | b'.' | b' ')
-    }
-
-    let mut search_start = 0;
-    while let Some(offset) = value[search_start..].find(token) {
-        let start = search_start + offset;
-        let end = start + token.len();
-        let before_is_boundary = start == 0 || delimiter(value.as_bytes()[start - 1]);
-        let after_is_boundary = end == value.len() || delimiter(value.as_bytes()[end]);
-        if before_is_boundary && after_is_boundary {
-            return true;
-        }
-        search_start = start + 1;
     }
 
     false
@@ -2688,8 +2617,6 @@ fn guest_find_exclusions(managed_exclusions: &[String]) -> Vec<String> {
         "-iname '*.crt'".to_string(),
         "-iname '*.cer'".to_string(),
         "-iname '.env.*'".to_string(),
-        "-iregex '(^|.*[-_. /])(token|tokens|secret|secrets|credential|credentials|password|apikey|api_key)([-_. /].*|$)'"
-            .to_string(),
     ];
     for path in managed_exclusions {
         exclusions.push(format!("-path {}", shell_single_quote(path)));

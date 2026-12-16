@@ -80,7 +80,7 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
         assert_eq!(backup.backup.manifest.source_name, "tier1");
         assert_eq!(backup.backup.manifest.quiescence_passes, 3);
         assert_eq!(
-            backup.backup.manifest.file_count, 2,
+            backup.backup.manifest.file_count, 3,
             "managed_count {managed_count}"
         );
         assert!(
@@ -95,11 +95,10 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
                 entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
                     && entry.reason == migration::ExclusionReason::CredentialShaped
             }));
-        assert_eq!(backup.backup.manifest.excluded_count, 2);
+        assert_eq!(backup.backup.manifest.excluded_count, 1);
         assert!(excluded_records(&backup.backup.excluded_path)
             .iter()
-            .any(|entry| entry.path.as_ref()
-                == "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs"));
+            .all(|entry| entry.path.as_ref() == "/sandbox/.ssh/id_rsa"));
         assert_eq!(
             backup.backup.archive_path.parent(),
             Some(
@@ -120,7 +119,7 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
             "Excluded manifest: {}",
             backup.backup.excluded_path.display()
         )));
-        assert!(output.contains("Credential-shaped entries will not be restored: 2"));
+        assert!(output.contains("Credential-shaped entries will not be restored: 1"));
 
         let verified = migration::verify_source_backup(
             &backup.backup.archive_path,
@@ -488,7 +487,7 @@ fn inventory_pass() -> GuestInventory {
             file("/sandbox/.bashrc", 12, 0o644, 1),
             file(
                 "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs",
-                16,
+                11,
                 0o644,
                 1,
             ),
@@ -555,6 +554,17 @@ fn backup_archive(_inventory: &GuestInventory) -> Vec<u8> {
         &file("/sandbox/.bashrc", 12, 0o644, 1),
         "./.bashrc".to_string(),
         b"managed file".to_vec(),
+    );
+    append_archive_entry(
+        &mut builder,
+        &file(
+            "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs",
+            11,
+            0o644,
+            1,
+        ),
+        "./.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs".to_string(),
+        b"source code".to_vec(),
     );
     append_archive_entry(
         &mut builder,

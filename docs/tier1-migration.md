@@ -62,10 +62,12 @@ Excluded manifest: ~/.local/state/ods/backups/tier1/<backup-id>/excluded.jsonl
 Save the backup ID. The source remains running and unchanged.
 
 Credential-shaped files and symlinks are listed in `excluded.jsonl`, are absent from `backup.tar`,
-and are permanently absent from the target unless you handle them outside ODS. The conservative
-matcher may exclude benign files whose path components contain delimited `token`, `secret`,
-`credential`, `password`, `apikey`, or `api_key` names; review the excluded manifest before any
-future restore.
+and are permanently absent from the target unless you handle them outside ODS. Credential-shaped
+means a known credential directory (such as `.ssh`), an exact credential-container filename (such
+as `.env` or `auth.json`), or a key/certificate extension (such as `.pem` or `.key`). Source code,
+tests, documentation, tokenizer metadata, and model-cache files whose names merely contain `token`,
+`secret`, `credential`, `password`, `apikey`, or `api_key` are preserved; review the excluded
+manifest before any future restore.
 
 The source backup has no file-count cap; large inventories stream to sidecars and are verified one
 record at a time. This is a stable-inventory backup, not a filesystem snapshot:

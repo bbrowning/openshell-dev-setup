@@ -17,7 +17,6 @@ thiserror = "2"
 toml = "0.8"
 
 [dev-dependencies]
-regex = "1"
 
 [lints.rust]
 rust_2024_compatibility = "warn"
