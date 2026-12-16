@@ -80,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn guest_backup_script_excludes_sensitive_files_but_keeps_directories() {
+    fn guest_backup_script_captures_credential_named_files_and_directories() {
         let root = tempfile::tempdir().expect("temporary guest root");
         let root_path = root.path().join("sandbox");
         fs::create_dir_all(root_path.join(".ssh")).expect("ssh directory");
@@ -140,8 +140,60 @@ mod tests {
         assert!(paths.contains(Path::new("./public.crt")));
         assert!(paths.contains(Path::new("./public.cer")));
         assert!(paths.contains(Path::new("./public.der")));
-        for excluded in ["./.ssh/id_rsa", "./.env", "./.ENV.PRODUCTION"] {
-            assert!(!paths.contains(Path::new(excluded)), "{excluded} archived");
+        for captured in ["./.ssh/id_rsa", "./.env", "./.ENV.PRODUCTION"] {
+            assert!(paths.contains(Path::new(captured)), "{captured} missing");
+        }
+    }
+
+    #[test]
+    fn guest_backup_script_preserves_the_excluded_path_regression_corpus() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let corpus = Path::new(&home).join("src/openshell-dev-setup/excluded.jsonl");
+        let contents = match fs::read_to_string(&corpus) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("read excluded-path regression corpus: {error}"),
+        };
+        let root = tempfile::tempdir().expect("temporary guest root");
+        let root_path = root.path().join("sandbox");
+        let mut expected_paths = Vec::new();
+        for line in contents.lines() {
+            let record: serde_json::Value =
+                serde_json::from_str(line).expect("valid regression corpus record");
+            let guest_path = record["path"].as_str().expect("regression path");
+            let relative = guest_path
+                .strip_prefix("/sandbox/")
+                .expect("regression path is rooted at /sandbox");
+            let path = root_path.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("create regression parent");
+            }
+            fs::write(&path, b"regression corpus").expect("write regression file");
+            expected_paths.push(format!("./{relative}"));
+        }
+        assert!(!expected_paths.is_empty());
+
+        let script = guest_backup_script(&root_path.display().to_string(), &[]);
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("backup stream");
+        assert!(output.status.success(), "{output:?}");
+
+        let mut archive = tar::Archive::new(output.stdout.as_slice());
+        let paths = archive
+            .entries()
+            .expect("archive entries")
+            .map(|entry| {
+                let entry = entry.expect("archive entry");
+                entry.path().expect("archive path").to_path_buf()
+            })
+            .collect::<BTreeSet<_>>();
+        for expected_path in expected_paths {
+            assert!(paths.contains(Path::new(&expected_path)));
         }
     }
 
@@ -158,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn guest_checksum_stream_excludes_sensitive_and_managed_paths() {
+    fn guest_checksum_stream_captures_sensitive_and_excludes_managed_paths() {
         let root = tempfile::tempdir().expect("temporary guest root");
         let root_path = root.path().join("sandbox");
         fs::create_dir_all(root_path.join(".ssh")).expect("ssh directory");
@@ -201,6 +253,9 @@ mod tests {
             BTreeSet::from([
                 root_path.join("Tokenized.txt").display().to_string(),
                 root_path.join("normal.txt").display().to_string(),
+                root_path.join(".ssh/id_rsa").display().to_string(),
+                root_path.join(".env").display().to_string(),
+                root_path.join(".ENV.PRODUCTION").display().to_string(),
                 root_path
                     .join("api_key_allocation_pins.rs")
                     .display()
@@ -1283,22 +1338,16 @@ impl OpenShellAdapter for MockOpenShell {
     fn stream_guest_file_checksums(
         &self,
         instance_id: &str,
-        managed_exclusions: &[GuestPath],
+        _managed_exclusions: &[GuestPath],
         writer: &mut dyn Write,
     ) -> Result<(), StatusError> {
-        let _ = managed_exclusions;
         let inventories = self.current_guest_inventory.borrow();
         let inventory = inventories
             .get(instance_id)
             .ok_or_else(|| StatusError::Validation {
                 message: format!("mock OpenShell has no current inventory for '{instance_id}'"),
             })?;
-        let mut checksums = inventory
-            .checksums
-            .iter()
-            .filter(|checksum| !is_credential_shaped_guest_path(&checksum.path))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut checksums = inventory.checksums.clone();
         checksums.sort_by(|left, right| left.path.cmp(&right.path));
         for checksum in checksums {
             let digest = checksum
@@ -2538,12 +2587,17 @@ fn parse_inventory_metadata(output: &str) -> Result<Vec<GuestInventoryMetadata>,
 
 fn guest_checksum_script(root: &str, managed_exclusions: &[String]) -> String {
     let quoted_root = shell_single_quote(root);
-    let exclusions = guest_find_exclusions(managed_exclusions);
-
-    format!(
-        "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
-        exclusions.join(" -o ")
-    )
+    if managed_exclusions.is_empty() {
+        format!(
+            "/usr/bin/find {quoted_root} -xdev -type f -print0 | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero"
+        )
+    } else {
+        let exclusions = guest_find_exclusions(managed_exclusions);
+        format!(
+            "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
+            exclusions.join(" -o ")
+        )
+    }
 }
 
 fn guest_inventory_stream_script(root: &str) -> String {
@@ -2556,68 +2610,44 @@ fn guest_inventory_stream_script(root: &str) -> String {
 
 fn guest_checksum_stream_script(root: &str, managed_exclusions: &[String]) -> String {
     let quoted_root = shell_single_quote(root);
-    let exclusions = guest_find_exclusions(managed_exclusions);
-
-    format!(
-        "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
-        exclusions.join(" -o ")
-    )
+    if managed_exclusions.is_empty() {
+        format!(
+            "/usr/bin/find {quoted_root} -xdev -type f -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero"
+        )
+    } else {
+        let exclusions = guest_find_exclusions(managed_exclusions);
+        format!(
+            "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
+            exclusions.join(" -o ")
+        )
+    }
 }
 
 fn guest_backup_script(root: &str, managed_exclusions: &[String]) -> String {
     let quoted_root = shell_single_quote(root);
-    let exclusions = guest_find_exclusions(
-        &managed_exclusions
-            .iter()
-            .map(|path| {
-                path.strip_prefix("/sandbox/")
-                    .map(|relative| format!("./{relative}"))
-                    .unwrap_or_else(|| path.clone())
-            })
-            .collect::<Vec<_>>(),
-    );
-
-    format!(
-        "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
-        exclusions.join(" -o ")
-    )
+    let managed_exclusions = managed_exclusions
+        .iter()
+        .map(|path| {
+            path.strip_prefix("/sandbox/")
+                .map(|relative| format!("./{relative}"))
+                .unwrap_or_else(|| path.clone())
+        })
+        .collect::<Vec<_>>();
+    if managed_exclusions.is_empty() {
+        format!(
+            "cd {quoted_root} && /usr/bin/find . -xdev \\( -type d -o -type f \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-"
+        )
+    } else {
+        let exclusions = guest_find_exclusions(&managed_exclusions);
+        format!(
+            "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
+            exclusions.join(" -o ")
+        )
+    }
 }
 
 fn guest_find_exclusions(managed_exclusions: &[String]) -> Vec<String> {
-    let mut exclusions = vec![
-        "-ipath '*/.ssh'".to_string(),
-        "-ipath '*/.ssh/*'".to_string(),
-        "-ipath '*/.gnupg'".to_string(),
-        "-ipath '*/.gnupg/*'".to_string(),
-        "-ipath '*/.aws'".to_string(),
-        "-ipath '*/.aws/*'".to_string(),
-        "-ipath '*/.azure'".to_string(),
-        "-ipath '*/.azure/*'".to_string(),
-        "-ipath '*/.gcloud'".to_string(),
-        "-ipath '*/.gcloud/*'".to_string(),
-        "-ipath '*/.docker'".to_string(),
-        "-ipath '*/.docker/*'".to_string(),
-        "-ipath '*/.kube'".to_string(),
-        "-ipath '*/.kube/*'".to_string(),
-        "-iname '.env'".to_string(),
-        "-iname '.git-credentials'".to_string(),
-        "-iname '.llm.env'".to_string(),
-        "-iname '.netrc'".to_string(),
-        "-iname '.npmrc'".to_string(),
-        "-iname '.pypirc'".to_string(),
-        "-iname 'auth.json'".to_string(),
-        "-iname 'credentials'".to_string(),
-        "-iname 'credentials.json'".to_string(),
-        "-iname 'id_ecdsa'".to_string(),
-        "-iname 'id_ed25519'".to_string(),
-        "-iname 'id_rsa'".to_string(),
-        "-iname 'token.json'".to_string(),
-        "-iname 'token.txt'".to_string(),
-        "-iname '*.key'".to_string(),
-        "-iname '*.p12'".to_string(),
-        "-iname '*.pfx'".to_string(),
-        "-iname '.env.*'".to_string(),
-    ];
+    let mut exclusions = Vec::new();
     for path in managed_exclusions {
         exclusions.push(format!("-path {}", shell_single_quote(path)));
     }

@@ -15,10 +15,10 @@ still blocked by restore and managed exact-ID deletion.
 
 The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
 It supports zero, one, or many tier1 records and the named lifecycle commands `list`, `show`,
-`create`, `rename`, `verify`, `reconcile`, and `backup`. Schema-v1 host state is unsupported. The
-fixed-role plan, resume, delete, and migration commands remain legacy transition tools and are
-not used by the named model. Profile-free source-only backup is implemented; restore and managed
-exact-ID deletion are not implemented.
+`create`, `rename`, `verify`, `reconcile`, `backup`, and `preflight`. Schema-v1 host state is
+unsupported. The fixed-role plan, resume, delete, and migration commands remain legacy transition
+tools and are not used by the named model. Profile-free source-only backup and restore preflight
+are implemented; restore and managed exact-ID deletion are not implemented.
 
 ## Profile selection
 
@@ -32,9 +32,9 @@ During the transition, a development profile may contain the checked-in schema-v
 `ods.lock.yaml`; named commands roll that manifest up to one tier1 template. This manifest
 transition does not make schema-v1 host state acceptable.
 
-`backup` is profile-free. A profile describes the managed target and is selected when creating or
-verifying that target; restore preflight later uses the target's profile to classify source paths
-against target-managed files.
+`backup` and `preflight` are profile-free. A profile describes the managed target and is selected
+when creating, verifying, or reconciling that target; restore preflight uses the exact target
+record in schema-v2 host state rather than a profile.
 
 ## Core model
 
@@ -158,7 +158,6 @@ Backups live in a content-addressed directory:
   backup.json
   inventory.bin
   checksums.bin
-  excluded.jsonl
 ```
 
 A backup records:
@@ -167,17 +166,19 @@ A backup records:
 - streamed source inventory with regular-file checksums, modes, hard-link counts, and exact symlink
   targets,
 - the backup tar checksum and byte size,
-- excluded paths and exclusion reasons,
+- counts and checksums for every streamed sidecar,
 - the quiescence protocol and pass hashes.
 
-The source backup manifest is schema v3. It is profile-independent, stores compact counts and
+The source backup manifest is schema v4. It is profile-independent, stores compact counts and
 sidecar checksums, and contains no target instance ID, target name, creation-plan hash, template
 digest, or profile manifest digest. The backup ID is the exact source instance ID plus the archive
 SHA-256.
 
-The source root is `/sandbox`. Regular files, directories, and symlinks are preserved. Devices,
-sockets, FIFOs, unreadable files, unsafe tar paths, and credential-shaped paths are blockers or
-explicit exclusions. The backup never contains a target instance ID.
+The source root is `/sandbox`. Every ordinary regular file is archived, including `.pem`, `.crt`,
+`.key`, `.p12`, `.pfx`, `.npmrc`, `.llm.env`, and session-key files. Directories are archived and
+symlinks are recorded. Devices, sockets, FIFOs, unreadable files, and unsafe tar paths fail
+closed. No file is omitted because of its path or profile. The backup never contains a target
+instance ID.
 
 The consistency protocol is:
 
@@ -188,7 +189,7 @@ The consistency protocol is:
 5. Stream a deterministic tar archive while the second inventory remains valid.
 6. Perform a third complete inventory pass and fail if either boundary changed.
 7. Verify archive entries against the manifest and SHA-256 checksum.
-8. Atomically publish `backup.tar`, `backup.json`, and the three sidecars.
+8. Atomically publish `backup.tar`, `backup.json`, and the two sidecars.
 
 This is a stable-inventory backup, not a filesystem snapshot. A source that keeps writing can make
 it fail; it cannot make it silently succeed. If OpenShell later exposes a stopped-sandbox snapshot
@@ -198,16 +199,10 @@ Source backup has no file-count cap. Metadata, checksums, archive creation, arch
 and drift comparison stream one record at a time; growth is bounded by available host disk, guest
 sort capacity, and time rather than an inventory-entry limit.
 
-Credential-shaped source files and symlinks are recorded in `excluded.jsonl`, are absent from
-`backup.tar`, and will not be restored. Credential-shaped means a known credential directory
-(such as `.ssh`), an exact credential-container filename (such as `.env` or `auth.json`), or a
-private-key container extension (`.key`, `.p12`, or `.pfx`). Public certificate and key files
-(`.pem`, `.der`, `.crt`, and `.cer`) and source code, tests, documentation, tokenizer metadata, and
-model-cache files whose names merely contain `token`, `secret`, `credential`, `password`, `apikey`,
-or `api_key` are preserved. Backup preserves all other source files,
-including files that a future target profile considers manifest-managed. Restore preflight performs
-profile-aware classification and preserves target-managed files; backup does not make that policy
-decision.
+The backup is target-independent and profile-independent. It preserves source code, tests,
+documentation, tokenizer metadata, model caches, public certificates, private keys, session keys,
+and every other ordinary regular file regardless of path names. Backup makes no restore or
+profile policy decision.
 
 Source backup has these operational limits:
 
@@ -219,23 +214,32 @@ Source backup has these operational limits:
 - Hard-linked regular files are archived as independent regular files.
 - Extended attributes and POSIX ACLs are not preserved.
 - Drift checks compare paths, file types, sizes, modes, and content checksums, but not mtimes.
-- Credential-shaped directories can still appear in the archive as empty directories.
 - The stable-inventory protocol performs approximately four to five full tree reads and three guest
   SHA-256 passes. It can take minutes for hundreds of thousands of entries and hours for tens of
   millions. Guest sorting uses a 64 MiB buffer and can spill into guest `/tmp`.
 
 ## Restore contract
 
-`preflight` is read-only. It:
+`preflight` is read-only with respect to both sandboxes. It:
 
 1. Resolves the target logical name to one complete ODS-managed record.
-2. Revalidates the exact target instance ID, occupancy, image identity, policy, providers, and
-   creation plan.
+2. Revalidates the exact source and target gateway instance IDs and physical names.
 3. Verifies the backup manifest and archive checksum.
-4. Takes two complete target inventory passes.
-5. Classifies every source and target path as user-created, manifest-managed, generated tool state,
-   or credential-shaped.
-6. Emits a canonical plan hash and reports all collisions.
+4. Classifies archived regular files by actual content.
+5. Blocks clear credential material and surfaces ambiguous files for operator review.
+6. Writes an informational `review.jsonl` and emits a canonical plan hash.
+
+The review manifest lives at
+`~/.local/state/ods/backups/tier1/restore-reviews/<plan-hash-digest>/review.jsonl`. Every line is
+schema v1 and carries the plan hash, guest path, content SHA-256, classification, decision, and
+evidence. The plan hash binds the backup ID, backup hash, archive checksum, exact source identity,
+exact target identity and digests, and every review decision.
+
+Clear credential material includes actual PEM/OpenSSH private keys, PKCS#12/PFX containers, npm
+authentication tokens, non-placeholder credential assignments, session credentials in JSON, and
+bearer credentials. Public certificates and public keys are ordinary. Files with
+credential-indicating text that is not confidently classified are ambiguous and require operator
+review; ambiguity alone is not a hard blocker.
 
 The restore policy is deliberately simple:
 
@@ -244,7 +248,7 @@ The restore policy is deliberately simple:
   collisions.
 - Preserve generated target state when replacing it could break architecture- or image-specific
   tooling; report the collision without a path-specific special case.
-- Never restore credential-shaped material.
+- Never restore clear credential material.
 - Fail closed on unsafe paths, symlink topology, special files, missing parents, ambiguous records,
   or an unmatched plan hash.
 

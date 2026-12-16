@@ -13,6 +13,7 @@ Normal target work uses an installed profile selected with `--profile <alias>` o
 `--profile-path <directory>` is a development override that points directly at a profile directory
 for `migrate-legacy` development or local checkout testing; it is not an installed-profile alias.
 Backup itself is profile-free and can run before any profile is selected.
+Restore preflight is also profile-free and uses the exact managed target record.
 
 ## 1. Baseline requirements
 
@@ -56,19 +57,15 @@ Archive: ~/.local/state/ods/backups/tier1/<backup-id>/backup.tar
 Archive SHA-256: sha256:...
 Inventory: inventory.bin
 Inventory SHA-256: sha256:...
-Excluded manifest: ~/.local/state/ods/backups/tier1/<backup-id>/excluded.jsonl
 ```
 
 Save the backup ID. The source remains running and unchanged.
 
-Credential-shaped files and symlinks are listed in `excluded.jsonl`, are absent from `backup.tar`,
-and are permanently absent from the target unless you handle them outside ODS. Credential-shaped
-means a known credential directory (such as `.ssh`), an exact credential-container filename (such
-as `.env` or `auth.json`), or a private-key container extension (`.key`, `.p12`, or `.pfx`).
-Public certificate and key files (`.pem`, `.der`, `.crt`, and `.cer`) and source code, tests,
-documentation, tokenizer metadata, and model-cache files whose names merely contain `token`,
-`secret`, `credential`, `password`, `apikey`, or `api_key` are preserved; review the excluded
-manifest before any future restore.
+The source backup is schema v4 and captures every ordinary regular file, including `.pem`, `.crt`,
+`.key`, `.p12`, `.pfx`, `.npmrc`, `.llm.env`, and session-key files. Source code, tests,
+documentation, tokenizer metadata, model caches, public certificates, private keys, and every
+other ordinary regular file are preserved regardless of path names. Backup does not classify or
+drop credentials.
 
 The source backup has no file-count cap; large inventories stream to sidecars and are verified one
 record at a time. This is a stable-inventory backup, not a filesystem snapshot:
@@ -80,7 +77,6 @@ record at a time. This is a stable-inventory backup, not a filesystem snapshot:
 - hard links are archived as independent regular files;
 - extended attributes and ACLs are not preserved;
 - drift checks use paths, file types, sizes, modes, and checksums, but not mtimes;
-- credential-shaped directories may remain in the archive as empty directories;
 - the protocol performs approximately four to five tree reads and three guest SHA-256 passes, so it
   can take minutes at hundreds of thousands of entries and hours at tens of millions;
 - guest sorting uses a 64 MiB buffer and may spill into guest `/tmp`.
@@ -101,7 +97,7 @@ ODS selects a unique immutable gateway physical name unless `--gateway-name` is 
 the logical name, physical name, exact instance ID, profile digest, image digest, policy, providers,
 and creation plan hash.
 
-## 5. Plan the restore (not yet implemented)
+## 5. Plan the restore (preflight implemented; restore not implemented)
 
 ```text
 ods t1 preflight --backup <backup-id> --target-name tier
@@ -110,14 +106,18 @@ ods t1 preflight --backup <backup-id> --target-name tier
 Review:
 
 - source and target exact instance IDs;
-- selected restore roots;
-- target-authoritative files derived from the selected target profile;
-- generated-state collisions;
-- credential-shaped exclusions;
-- blocking path, symlink, or special-file findings;
+- the informational `review.jsonl` manifest at
+  `~/.local/state/ods/backups/tier1/restore-reviews/<plan-hash-digest>/review.jsonl`;
+- clear credential material blocked by actual-content classification;
+- ambiguous files that require operator review;
+- decisions bound to the plan hash;
 - the plan hash.
 
-Do not restore while the plan reports a hard blocker.
+Every review line carries the plan hash, guest path, content SHA-256, classification, decision,
+and evidence. The plan hash binds the backup checksum, exact source and target identities, target
+digests, and every review decision. Do not restore while the plan reports a hard blocker.
+
+No `ODS_PROFILE`, `--profile`, or `--profile-path` option is required for this step.
 
 ## 6. Restore and verify (restore not yet implemented)
 

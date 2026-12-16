@@ -13,6 +13,7 @@ use crate::{
     manifest::{Digest, GuestPath, Manifest, Role},
     occupancy, plan,
     status::{GatewaySandbox, GuestChecksum, GuestInventoryMetadata, OpenShellAdapter},
+    tier1::{Tier1State, Tier1StateStore},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha256Digest, Sha256};
@@ -129,23 +130,21 @@ struct SourcePassSummary {
     file_count: u64,
     directory_count: u64,
     symlink_count: u64,
-    excluded_count: u64,
     metadata_sha256: Digest,
     metadata_size: u64,
     checksums_sha256: Digest,
     checksums_size: u64,
-    excluded_sha256: Option<Digest>,
-    excluded_size: Option<u64>,
 }
 
 pub const BACKUP_SOURCE_ROOT: &str = "/sandbox";
 const BACKUP_SCHEMA_VERSION: u32 = 1;
-const SOURCE_BACKUP_SCHEMA_VERSION: u32 = 3;
+const SOURCE_BACKUP_SCHEMA_VERSION: u32 = 4;
 const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
 const SOURCE_INVENTORY_NAME: &str = "inventory.bin";
 const SOURCE_CHECKSUMS_NAME: &str = "checksums.bin";
-const SOURCE_EXCLUDED_NAME: &str = "excluded.jsonl";
+const SOURCE_REVIEW_SCHEMA_VERSION: u32 = 1;
+const SOURCE_REVIEW_NAME: &str = "review.jsonl";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
 const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
 const MAX_HUMAN_ROOTS: usize = 10;
@@ -206,7 +205,6 @@ pub struct SourceBackup {
     pub manifest_path: PathBuf,
     pub inventory_path: PathBuf,
     pub checksums_path: PathBuf,
-    pub excluded_path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,16 +224,99 @@ pub struct SourceBackupManifest {
     pub checksums_name: String,
     pub checksums_sha256: Digest,
     pub checksums_size: u64,
-    pub excluded_name: String,
-    pub excluded_sha256: Digest,
-    pub excluded_size: u64,
     pub entry_count: u64,
     pub file_count: u64,
     pub directory_count: u64,
     pub symlink_count: u64,
-    pub excluded_count: u64,
     pub quiescence_passes: u32,
     pub backup_hash: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RestorePreflightPlan {
+    pub schema_version: u32,
+    pub backup_id: String,
+    pub backup_hash: Digest,
+    pub archive_sha256: Digest,
+    pub source_instance_id: String,
+    pub source_name: String,
+    pub target_managed_id: String,
+    pub target_name: String,
+    pub target_gateway_name: String,
+    pub target_instance_id: String,
+    pub target_manifest_digest: Digest,
+    pub target_template_digest: Digest,
+    pub target_creation_plan_hash: Option<Digest>,
+    pub review: Vec<RestoreReviewEntry>,
+    pub blocked: bool,
+    pub review_required: bool,
+    pub review_path: PathBuf,
+    pub plan_hash: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreReviewEntry {
+    pub schema_version: u32,
+    pub plan_hash: Digest,
+    pub path: GuestPath,
+    pub sha256: Digest,
+    pub classification: RestoreContentClassification,
+    pub decision: RestoreReviewDecision,
+    pub evidence: RestoreEvidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreContentClassification {
+    ClearCredential,
+    Ambiguous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreReviewDecision {
+    Blocked,
+    OperatorReview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreEvidence {
+    PemPrivateKey,
+    Pkcs12Container,
+    NpmAuthToken,
+    CredentialAssignment,
+    JsonSessionCredential,
+    AuthorizationBearer,
+    CredentialIndicator,
+    LargeStructuredFile,
+}
+
+#[derive(Serialize)]
+struct RestoreReviewFinding {
+    path: GuestPath,
+    sha256: Digest,
+    classification: RestoreContentClassification,
+    evidence: RestoreEvidence,
+}
+
+#[derive(Serialize)]
+struct RestorePlanHashInput<'a> {
+    schema_version: u32,
+    backup_id: &'a str,
+    backup_hash: &'a Digest,
+    archive_sha256: &'a Digest,
+    source_instance_id: &'a str,
+    source_name: &'a str,
+    target_managed_id: &'a str,
+    target_name: &'a str,
+    target_gateway_name: &'a str,
+    target_instance_id: &'a str,
+    target_manifest_digest: &'a Digest,
+    target_template_digest: &'a Digest,
+    target_creation_plan_hash: Option<&'a Digest>,
+    review: &'a [RestoreReviewFinding],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1002,12 +1083,8 @@ fn source_backup_inner(
     let staging = tempfile::tempdir_in(&backup_root)?;
     let first_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 1)?;
     let second_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 2)?;
-    validate_inventory_pass(&first_pass.metadata_path, &first_pass.checksums_path, None)?;
-    validate_inventory_pass(
-        &second_pass.metadata_path,
-        &second_pass.checksums_path,
-        None,
-    )?;
+    validate_inventory_pass(&first_pass.metadata_path, &first_pass.checksums_path)?;
+    validate_inventory_pass(&second_pass.metadata_path, &second_pass.checksums_path)?;
     if !source_pass_files_equal(&first_pass, &second_pass)? {
         return invalid(format!(
             "source inventory changed before the backup stream: {}",
@@ -1031,17 +1108,13 @@ fn source_backup_inner(
 
     let inventory_path = staging.path().join(SOURCE_INVENTORY_NAME);
     let checksums_path = staging.path().join(SOURCE_CHECKSUMS_NAME);
-    let excluded_path = staging.path().join(SOURCE_EXCLUDED_NAME);
     stream_guest_inventory(
         adapter,
         source_instance_id,
         &inventory_path,
         &checksums_path,
     )?;
-    let excluded_file = create_restricted_file(&excluded_path)?;
-    drop(excluded_file);
-    let third_summary =
-        validate_inventory_pass(&inventory_path, &checksums_path, Some(&excluded_path))?;
+    let third_summary = validate_inventory_pass(&inventory_path, &checksums_path)?;
     let third_pass = SourcePassFiles {
         metadata_path: inventory_path.clone(),
         checksums_path: checksums_path.clone(),
@@ -1066,13 +1139,6 @@ fn source_backup_inner(
         return invalid("gateway source identity changed during the backup");
     }
 
-    let excluded_sha256 = third_summary
-        .excluded_sha256
-        .clone()
-        .expect("the published pass writes an excluded sidecar");
-    let excluded_size = third_summary
-        .excluded_size
-        .expect("the published pass writes an excluded sidecar");
     let archive_sha256 = file_sha256(&archive_path)?;
     let archive_size = fs::metadata(&archive_path)?.len();
     let checksum = archive_sha256
@@ -1095,14 +1161,10 @@ fn source_backup_inner(
         checksums_name: SOURCE_CHECKSUMS_NAME,
         checksums_sha256: &third_summary.checksums_sha256,
         checksums_size: third_summary.checksums_size,
-        excluded_name: SOURCE_EXCLUDED_NAME,
-        excluded_sha256: &excluded_sha256,
-        excluded_size,
         entry_count: third_summary.entry_count,
         file_count: third_summary.file_count,
         directory_count: third_summary.directory_count,
         symlink_count: third_summary.symlink_count,
-        excluded_count: third_summary.excluded_count,
         quiescence_passes: BACKUP_QUIESCENCE_PASSES,
     });
     let backup_manifest = SourceBackupManifest {
@@ -1120,14 +1182,10 @@ fn source_backup_inner(
         checksums_name: SOURCE_CHECKSUMS_NAME.to_string(),
         checksums_sha256: third_summary.checksums_sha256,
         checksums_size: third_summary.checksums_size,
-        excluded_name: SOURCE_EXCLUDED_NAME.to_string(),
-        excluded_sha256,
-        excluded_size,
         entry_count: third_summary.entry_count,
         file_count: third_summary.file_count,
         directory_count: third_summary.directory_count,
         symlink_count: third_summary.symlink_count,
-        excluded_count: third_summary.excluded_count,
         quiescence_passes: BACKUP_QUIESCENCE_PASSES,
         backup_hash,
     };
@@ -1160,7 +1218,6 @@ fn source_backup_inner(
                 manifest_path: existing_manifest_path,
                 inventory_path: final_directory.join(SOURCE_INVENTORY_NAME),
                 checksums_path: final_directory.join(SOURCE_CHECKSUMS_NAME),
-                excluded_path: final_directory.join(SOURCE_EXCLUDED_NAME),
             });
         }
     }
@@ -1170,7 +1227,6 @@ fn source_backup_inner(
     set_mode(&manifest_path, 0o600)?;
     set_mode(&inventory_path, 0o600)?;
     set_mode(&checksums_path, 0o600)?;
-    set_mode(&excluded_path, 0o600)?;
     fs::rename(staging.path(), &final_directory)?;
     File::open(&backup_root)?.sync_all()?;
 
@@ -1180,7 +1236,6 @@ fn source_backup_inner(
         manifest_path: final_directory.join(BACKUP_MANIFEST_NAME),
         inventory_path: final_directory.join(SOURCE_INVENTORY_NAME),
         checksums_path: final_directory.join(SOURCE_CHECKSUMS_NAME),
-        excluded_path: final_directory.join(SOURCE_EXCLUDED_NAME),
     })
 }
 
@@ -1198,6 +1253,208 @@ fn verify_source_backup_inner(
     let manifest = read_source_backup_manifest(manifest_path)?;
     verify_source_backup_file(archive_path, &manifest)?;
     Ok(manifest)
+}
+
+pub fn restore_preflight(
+    home: &Path,
+    backup_id: &str,
+    target_name: &str,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<RestorePreflightPlan, MigrationError> {
+    validate_backup_id(backup_id)?;
+    let backup_root = ensure_fixed_backup_root(home)?;
+    let backup_directory = backup_root.join(backup_id);
+    let archive_path = backup_directory.join(BACKUP_ARCHIVE_NAME);
+    let manifest_path = backup_directory.join(BACKUP_MANIFEST_NAME);
+    let manifest = verify_source_backup(&archive_path, &manifest_path)?;
+
+    let state = Tier1StateStore::for_home(home)
+        .read()
+        .map_err(|error| MigrationError::Validation {
+            message: error.to_string(),
+        })?
+        .unwrap_or_else(Tier1State::empty);
+    let target = state
+        .find_by_name(target_name)
+        .map_err(|error| MigrationError::Validation {
+            message: error.to_string(),
+        })?
+        .clone();
+    if target.transaction_phase != TransactionPhase::Complete {
+        return invalid(format!(
+            "sandbox '{}' is in an incomplete transaction phase",
+            target.name
+        ));
+    }
+    if target.instance_id == manifest.source_instance_id {
+        return invalid("backup source and restore target must use different exact instance IDs");
+    }
+
+    let summaries = adapter.list_sandbox_summaries()?;
+    crate::status::validate_gateway_summaries(&summaries).map_err(|error| {
+        MigrationError::Validation {
+            message: format!("{error:?}"),
+        }
+    })?;
+    let source = require_exact_sandbox(&summaries, &manifest.source_instance_id)?;
+    if source.name != manifest.source_name {
+        return invalid(format!(
+            "backup source '{}' has physical name '{}' instead of '{}'",
+            source.id, source.name, manifest.source_name
+        ));
+    }
+    let target_summary = require_exact_sandbox(&summaries, &target.instance_id)?;
+    if target_summary.name != target.gateway_name {
+        return invalid(format!(
+            "restore target '{}' has physical name '{}' instead of '{}'",
+            target.instance_id, target_summary.name, target.gateway_name
+        ));
+    }
+
+    let findings = classify_source_backup_archive(&archive_path)?;
+    let plan_hash = canonical_restore_plan_hash(RestorePlanHashInput {
+        schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
+        backup_id: &manifest.backup_id,
+        backup_hash: &manifest.backup_hash,
+        archive_sha256: &manifest.archive_sha256,
+        source_instance_id: &manifest.source_instance_id,
+        source_name: &manifest.source_name,
+        target_managed_id: &target.managed_id,
+        target_name: &target.name,
+        target_gateway_name: &target.gateway_name,
+        target_instance_id: &target.instance_id,
+        target_manifest_digest: &target.manifest_digest,
+        target_template_digest: &target.template_digest,
+        target_creation_plan_hash: target.plan_hash.as_ref(),
+        review: &findings,
+    });
+    let review = findings
+        .into_iter()
+        .map(|finding| RestoreReviewEntry {
+            schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
+            plan_hash: plan_hash.clone(),
+            path: finding.path,
+            sha256: finding.sha256,
+            classification: finding.classification,
+            decision: match finding.classification {
+                RestoreContentClassification::ClearCredential => RestoreReviewDecision::Blocked,
+                RestoreContentClassification::Ambiguous => RestoreReviewDecision::OperatorReview,
+            },
+            evidence: finding.evidence,
+        })
+        .collect::<Vec<_>>();
+    let review_path = backup_root
+        .join("restore-reviews")
+        .join(
+            plan_hash
+                .as_ref()
+                .strip_prefix("sha256:")
+                .unwrap_or_default(),
+        )
+        .join(SOURCE_REVIEW_NAME);
+    write_restore_review(&review_path, &review)?;
+
+    let blocked = review
+        .iter()
+        .any(|entry| entry.decision == RestoreReviewDecision::Blocked);
+    let review_required = !review.is_empty();
+
+    Ok(RestorePreflightPlan {
+        schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
+        backup_id: manifest.backup_id,
+        backup_hash: manifest.backup_hash,
+        archive_sha256: manifest.archive_sha256,
+        source_instance_id: manifest.source_instance_id,
+        source_name: manifest.source_name,
+        target_managed_id: target.managed_id,
+        target_name: target.name,
+        target_gateway_name: target.gateway_name,
+        target_instance_id: target.instance_id,
+        target_manifest_digest: target.manifest_digest,
+        target_template_digest: target.template_digest,
+        target_creation_plan_hash: target.plan_hash,
+        review,
+        blocked,
+        review_required,
+        review_path,
+        plan_hash,
+    })
+}
+
+impl RestorePreflightPlan {
+    pub fn human_readable(&self) -> String {
+        let mut output = String::from("ods tier1 preflight\n");
+        output.push_str("Status: reviewed; restore is not implemented\n");
+        output.push_str("Mode: read-only source; exact-instance target planning\n");
+        output.push_str(&format!("Schema version: {}\n", self.schema_version));
+        output.push_str(&format!("Backup ID: {}\n", self.backup_id));
+        output.push_str(&format!("Backup hash: {}\n", self.backup_hash));
+        output.push_str(&format!("Archive SHA-256: {}\n", self.archive_sha256));
+        output.push_str(&format!(
+            "Source instance ID: {}\n",
+            self.source_instance_id
+        ));
+        output.push_str(&format!("Source physical name: {}\n", self.source_name));
+        output.push_str(&format!("Target managed ID: {}\n", self.target_managed_id));
+        output.push_str(&format!("Target logical name: {}\n", self.target_name));
+        output.push_str(&format!(
+            "Target gateway name: {}\n",
+            self.target_gateway_name
+        ));
+        output.push_str(&format!(
+            "Target instance ID: {}\n",
+            self.target_instance_id
+        ));
+        output.push_str(&format!(
+            "Target manifest digest: {}\n",
+            self.target_manifest_digest
+        ));
+        output.push_str(&format!(
+            "Target template digest: {}\n",
+            self.target_template_digest
+        ));
+        output.push_str(&format!(
+            "Target creation plan hash: {}\n",
+            self.target_creation_plan_hash
+                .as_ref()
+                .map(Digest::to_string)
+                .unwrap_or_else(|| "absent".to_string())
+        ));
+        output.push_str(&format!(
+            "Review manifest: {}\n",
+            self.review_path.display()
+        ));
+        output.push_str(&format!("Review records: {}\n", self.review.len()));
+        output.push_str(&format!(
+            "Clear credential blockers: {}\n",
+            self.review
+                .iter()
+                .filter(|entry| entry.decision == RestoreReviewDecision::Blocked)
+                .count()
+        ));
+        output.push_str(&format!(
+            "Ambiguous files for operator review: {}\n",
+            self.review
+                .iter()
+                .filter(|entry| entry.decision == RestoreReviewDecision::OperatorReview)
+                .count()
+        ));
+        output.push_str(&format!(
+            "Blocking: {}\n",
+            if self.blocked { "yes" } else { "no" }
+        ));
+        output.push_str(&format!(
+            "Operator review required: {}\n",
+            if self.review_required { "yes" } else { "no" }
+        ));
+        output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
+        output.push_str("Commands: 0\n");
+        output.push_str(
+            "Next action: resolve every blocker and review the manifest before restore implementation.\n",
+        );
+
+        output
+    }
 }
 
 fn as_backup_validation(error: MigrationError) -> MigrationError {
@@ -1543,7 +1800,6 @@ impl QuiescedBackupManifest {
 
 impl SourceBackupManifest {
     pub fn human_readable(&self, archive_path: &Path) -> String {
-        let excluded_path = archive_path.with_file_name(self.excluded_name.as_str());
         let mut output = String::from("ods tier1 backup\n");
         output.push_str("Status: verified\n");
         output.push_str("Mode: read-only source; target-independent host backup\n");
@@ -1565,18 +1821,12 @@ impl SourceBackupManifest {
             "Recorded non-archived symlinks: {}\n",
             self.symlink_count
         ));
-        output.push_str(&format!("Excluded entries: {}\n", self.excluded_count));
-        output.push_str(&format!("Excluded manifest: {}\n", excluded_path.display()));
-        output.push_str(&format!(
-            "Credential-shaped entries will not be restored: {}\n",
-            self.excluded_count
-        ));
         output.push_str(&format!("Inventory: {}\n", self.inventory_name));
         output.push_str(&format!("Inventory SHA-256: {}\n", self.inventory_sha256));
         output.push_str(&format!("Quiescence passes: {}\n", self.quiescence_passes));
         output.push_str("Commands: 0\n");
         output.push_str(
-            "Next action: create the managed replacement; restore preflight is not implemented yet.\n",
+            "Next action: run restore preflight after creating the managed replacement.\n",
         );
 
         output
@@ -1813,15 +2063,11 @@ fn remove_source_pass_files(pass: &SourcePassFiles) -> Result<(), MigrationError
 fn validate_inventory_pass(
     metadata_path: &Path,
     checksums_path: &Path,
-    excluded_path: Option<&Path>,
 ) -> Result<SourcePassSummary, MigrationError> {
     let metadata_file = File::open(metadata_path)?;
     let mut metadata = BufReader::new(metadata_file);
     let checksums_file = File::open(checksums_path)?;
     let mut checksums = BufReader::new(checksums_file);
-    let mut excluded = excluded_path
-        .map(|path| create_restricted_file(path))
-        .transpose()?;
     let mut previous_metadata_path = Option::<String>::None;
     let mut previous_checksum_path = Option::<String>::None;
     let mut current_checksum = read_checksum_record(&mut checksums, &mut previous_checksum_path)?;
@@ -1830,9 +2076,6 @@ fn validate_inventory_pass(
     let mut file_count = 0_u64;
     let mut directory_count = 0_u64;
     let mut symlink_count = 0_u64;
-    let mut excluded_count = 0_u64;
-    let managed_paths = BTreeSet::new();
-
     while let Some(entry) = read_metadata_record(&mut metadata, &mut previous_metadata_path)? {
         entry_count += 1;
         if entry.path == BACKUP_SOURCE_ROOT {
@@ -1850,8 +2093,7 @@ fn validate_inventory_pass(
             ));
         }
 
-        let excluded_reason = exclusion_reason(&entry.path, &managed_paths);
-        if entry.file_type == 'f' && excluded_reason.is_none() {
+        if entry.file_type == 'f' {
             file_count += 1;
         }
         if entry.file_type == 'd' && entry.path != BACKUP_SOURCE_ROOT {
@@ -1860,18 +2102,6 @@ fn validate_inventory_pass(
         if entry.file_type == 'l' {
             symlink_count += 1;
         }
-        if matches!(entry.file_type, 'f' | 'l') && excluded_reason.is_some() {
-            excluded_count += 1;
-            if let Some(writer) = excluded.as_mut() {
-                let record = ExcludedEntry {
-                    path: GuestPath::try_from(entry.path.clone())?,
-                    reason: excluded_reason.expect("checked for an exclusion reason"),
-                };
-                serde_json::to_writer(&mut *writer, &record)?;
-                writer.write_all(b"\n")?;
-            }
-        }
-
         if let Some(checksum) = current_checksum.as_ref() {
             if checksum.path < entry.path {
                 return invalid(format!(
@@ -1880,7 +2110,7 @@ fn validate_inventory_pass(
                 ));
             }
         }
-        if entry.file_type == 'f' && excluded_reason.is_none() {
+        if entry.file_type == 'f' {
             let Some(checksum) = current_checksum.take() else {
                 return invalid(format!("backup file has no checksum: {}", entry.path));
             };
@@ -1888,14 +2118,6 @@ fn validate_inventory_pass(
                 return invalid(format!("backup file has no checksum: {}", entry.path));
             }
             current_checksum = read_checksum_record(&mut checksums, &mut previous_checksum_path)?;
-        } else if current_checksum
-            .as_ref()
-            .is_some_and(|checksum| checksum.path == entry.path)
-        {
-            return invalid(format!(
-                "guest checksum stream has a checksum for an excluded path: {}",
-                entry.path
-            ));
         }
     }
 
@@ -1905,31 +2127,18 @@ fn validate_inventory_pass(
     if current_checksum.is_some() {
         return invalid("guest checksum stream contains an unexpected trailing record");
     }
-    if let Some(mut writer) = excluded {
-        writer.flush()?;
-        writer.sync_all()?;
-    }
     let metadata_sha256 = file_sha256(metadata_path)?;
     let checksums_sha256 = file_sha256(checksums_path)?;
-    let excluded = excluded_path
-        .map(|path| Ok::<_, MigrationError>((file_sha256(path)?, fs::metadata(path)?.len())))
-        .transpose()?;
-    let (excluded_sha256, excluded_size) = excluded
-        .map(|(digest, size)| (Some(digest), Some(size)))
-        .unwrap_or((None, None));
 
     Ok(SourcePassSummary {
         entry_count,
         file_count,
         directory_count,
         symlink_count,
-        excluded_count,
         metadata_sha256,
         metadata_size: fs::metadata(metadata_path)?.len(),
         checksums_sha256,
         checksums_size: fs::metadata(checksums_path)?.len(),
-        excluded_sha256,
-        excluded_size,
     })
 }
 
@@ -2068,6 +2277,15 @@ mod source_backup_tests {
     use super::*;
 
     #[test]
+    fn restore_classifier_detects_pem_private_keys() {
+        let mut scan = RestoreContentScan::new();
+        scan.update(
+            b"-----BEGIN OPENSSH PRIVATE KEY-----\nZm9v\n-----END OPENSSH PRIVATE KEY-----\n",
+        );
+        assert!(scan.pem_private_key);
+    }
+
+    #[test]
     fn streaming_source_inventory_has_no_entry_cap() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let metadata_path = directory.path().join("inventory.bin");
@@ -2089,7 +2307,7 @@ mod source_backup_tests {
         drop(metadata);
         create_restricted_file(&checksums_path).expect("empty checksum file");
 
-        let counts = validate_inventory_pass(&metadata_path, &checksums_path, None)
+        let counts = validate_inventory_pass(&metadata_path, &checksums_path)
             .expect("streaming inventory validation");
 
         assert_eq!(counts.entry_count, 250_001);
@@ -2234,7 +2452,6 @@ fn validate_source_backup_manifest(manifest: &SourceBackupManifest) -> Result<()
         || manifest.archive_name != BACKUP_ARCHIVE_NAME
         || manifest.inventory_name != SOURCE_INVENTORY_NAME
         || manifest.checksums_name != SOURCE_CHECKSUMS_NAME
-        || manifest.excluded_name != SOURCE_EXCLUDED_NAME
         || manifest.quiescence_passes != BACKUP_QUIESCENCE_PASSES
     {
         return invalid("source backup manifest has unsupported fixed-state values");
@@ -2256,7 +2473,6 @@ fn validate_source_backup_manifest(manifest: &SourceBackupManifest) -> Result<()
         || manifest.file_count > manifest.entry_count
         || manifest.directory_count > manifest.entry_count
         || manifest.symlink_count > manifest.entry_count
-        || manifest.excluded_count > manifest.entry_count
         || manifest.inventory_size == 0
     {
         return invalid("source backup manifest has invalid inventory counts");
@@ -2676,7 +2892,6 @@ fn verify_source_backup_file(
         })?;
     let inventory_path = parent.join(&manifest.inventory_name);
     let checksums_path = parent.join(&manifest.checksums_name);
-    let excluded_path = parent.join(&manifest.excluded_name);
     verify_source_sidecar(
         &inventory_path,
         &manifest.inventory_sha256,
@@ -2686,11 +2901,6 @@ fn verify_source_backup_file(
         &checksums_path,
         &manifest.checksums_sha256,
         manifest.checksums_size,
-    )?;
-    verify_source_sidecar(
-        &excluded_path,
-        &manifest.excluded_sha256,
-        manifest.excluded_size,
     )?;
     verify_source_backup_archive(archive_path, manifest, &inventory_path, &checksums_path)
 }
@@ -2702,12 +2912,11 @@ fn verify_source_backup_archive(
     checksums_path: &Path,
 ) -> Result<(), MigrationError> {
     validate_source_backup_manifest(manifest)?;
-    let counts = validate_inventory_pass(inventory_path, checksums_path, None)?;
+    let counts = validate_inventory_pass(inventory_path, checksums_path)?;
     if counts.entry_count != manifest.entry_count
         || counts.file_count != manifest.file_count
         || counts.directory_count != manifest.directory_count
         || counts.symlink_count != manifest.symlink_count
-        || counts.excluded_count != manifest.excluded_count
     {
         return invalid("source backup manifest counts do not match the inventory sidecars");
     }
@@ -2773,8 +2982,8 @@ fn verify_source_backup_archive(
                 let size = entry.header().size()?;
                 if size != source.size {
                     return invalid(format!(
-                        "source backup archive file size differs: {}",
-                        source.path
+                        "source backup archive file size differs: {} (archive {}, inventory {})",
+                        source.path, size, source.size
                     ));
                 }
                 if format!("{mode:04o}") != format!("{:04o}", source.mode) {
@@ -2845,8 +3054,7 @@ fn next_expected_archive_record(
     previous_path: &mut Option<String>,
 ) -> Result<Option<GuestInventoryMetadata>, MigrationError> {
     while let Some(entry) = read_metadata_record(reader, previous_path)? {
-        if entry.file_type == 'd' || (entry.file_type == 'f' && !is_credential_shaped(&entry.path))
-        {
+        if entry.file_type == 'd' || entry.file_type == 'f' {
             return Ok(Some(entry));
         }
     }
@@ -2970,14 +3178,10 @@ struct SourceBackupHashInput<'a> {
     checksums_name: &'a str,
     checksums_sha256: &'a Digest,
     checksums_size: u64,
-    excluded_name: &'a str,
-    excluded_sha256: &'a Digest,
-    excluded_size: u64,
     entry_count: u64,
     file_count: u64,
     directory_count: u64,
     symlink_count: u64,
-    excluded_count: u64,
     quiescence_passes: u32,
 }
 
@@ -2998,14 +3202,10 @@ impl<'a> SourceBackupHashInput<'a> {
             checksums_name: &manifest.checksums_name,
             checksums_sha256: &manifest.checksums_sha256,
             checksums_size: manifest.checksums_size,
-            excluded_name: &manifest.excluded_name,
-            excluded_sha256: &manifest.excluded_sha256,
-            excluded_size: manifest.excluded_size,
             entry_count: manifest.entry_count,
             file_count: manifest.file_count,
             directory_count: manifest.directory_count,
             symlink_count: manifest.symlink_count,
-            excluded_count: manifest.excluded_count,
             quiescence_passes: manifest.quiescence_passes,
         }
     }
@@ -3014,6 +3214,503 @@ impl<'a> SourceBackupHashInput<'a> {
 fn canonical_source_backup_hash(input: SourceBackupHashInput<'_>) -> Digest {
     let canonical = serde_json::to_vec(&input).expect("source backup hash input is serializable");
     Digest::from_sha256_bytes(&canonical)
+}
+
+fn canonical_restore_plan_hash(input: RestorePlanHashInput<'_>) -> Digest {
+    let canonical = serde_json::to_vec(&input).expect("restore plan hash input is serializable");
+    Digest::from_sha256_bytes(&canonical)
+}
+
+fn validate_backup_id(value: &str) -> Result<(), MigrationError> {
+    let Some((instance_id, checksum)) = value.rsplit_once('-') else {
+        return invalid("backup ID must bind an exact source instance and archive checksum");
+    };
+    validate_instance_id(instance_id)?;
+    if checksum.len() != 64
+        || !checksum
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return invalid(
+            "backup ID archive checksum must contain 64 lowercase hexadecimal characters",
+        );
+    }
+
+    Ok(())
+}
+
+fn write_restore_review(path: &Path, review: &[RestoreReviewEntry]) -> Result<(), MigrationError> {
+    let parent = path.parent().ok_or_else(|| MigrationError::Validation {
+        message: "restore review path has no parent directory".to_string(),
+    })?;
+    let review_root =
+        path.parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| MigrationError::Validation {
+                message: "restore review path has no review root".to_string(),
+            });
+    ensure_review_directory(review_root?)?;
+    ensure_review_directory(parent)?;
+    let mut expected = Vec::new();
+    for entry in review {
+        serde_json::to_writer(&mut expected, entry)?;
+        expected.push(b'\n');
+    }
+
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut file = create_restricted_file(path)?;
+            file.write_all(&expected)?;
+            file.sync_all()?;
+        }
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return invalid("restore review manifest must be a regular file, not a symlink");
+            }
+            if permission_mode(path)? != 0o600 {
+                return invalid("restore review manifest must use mode 0600");
+            }
+            let existing = fs::read(path)?;
+            if existing != expected {
+                return invalid("restore review manifest does not match the plan hash");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn ensure_review_directory(path: &Path) -> Result<(), MigrationError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(path)?;
+            set_mode(path, 0o700)?;
+        }
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return invalid("restore review path must use ordinary directories");
+            }
+            if permission_mode(path)? != 0o700 {
+                return invalid("restore review directories must use mode 0700");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn classify_source_backup_archive(
+    archive_path: &Path,
+) -> Result<Vec<RestoreReviewFinding>, MigrationError> {
+    let file = File::open(archive_path)?;
+    let mut archive = tar::Archive::new(file);
+    let entries = archive.entries()?;
+    let mut findings = Vec::new();
+
+    for entry in entries {
+        let mut entry = entry?;
+        if entry.header().entry_type() != tar::EntryType::Regular {
+            continue;
+        }
+        let path = archive_guest_path(&entry.path()?)?;
+        let mut scan = RestoreContentScan::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let count = entry.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            scan.update(&buffer[..count]);
+        }
+        let sha256 = scan.digest();
+        if let Some((classification, evidence)) = scan.finish() {
+            findings.push(RestoreReviewFinding {
+                path: GuestPath::try_from(path)?,
+                sha256,
+                classification,
+                evidence,
+            });
+        }
+    }
+    findings.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
+
+    Ok(findings)
+}
+
+const RESTORE_REVIEW_SAMPLE_BYTES: usize = 1024 * 1024;
+const RESTORE_REVIEW_LINE_BYTES: usize = 64 * 1024;
+
+struct RestoreContentScan {
+    digest: Sha256,
+    sample: Vec<u8>,
+    sample_truncated: bool,
+    line: Vec<u8>,
+    oversized_line: bool,
+    marker_carry: Vec<u8>,
+    indicator_carry: Vec<u8>,
+    public_certificate: bool,
+    public_certificate_carry: Vec<u8>,
+    pem_private_key: bool,
+    pkcs12_container: bool,
+    npm_auth_token: bool,
+    credential_assignment: bool,
+    json_session_credential: bool,
+    authorization_bearer: bool,
+    credential_indicator: bool,
+}
+
+impl RestoreContentScan {
+    fn new() -> Self {
+        Self {
+            digest: Sha256::new(),
+            sample: Vec::new(),
+            sample_truncated: false,
+            line: Vec::new(),
+            oversized_line: false,
+            marker_carry: Vec::new(),
+            indicator_carry: Vec::new(),
+            public_certificate: false,
+            public_certificate_carry: Vec::new(),
+            pem_private_key: false,
+            pkcs12_container: false,
+            npm_auth_token: false,
+            credential_assignment: false,
+            json_session_credential: false,
+            authorization_bearer: false,
+            credential_indicator: false,
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        Sha256Digest::update(&mut self.digest, bytes);
+        if self.sample.len() < RESTORE_REVIEW_SAMPLE_BYTES {
+            let remaining = RESTORE_REVIEW_SAMPLE_BYTES - self.sample.len();
+            let count = remaining.min(bytes.len());
+            self.sample.extend_from_slice(&bytes[..count]);
+            if bytes.len() > count {
+                self.sample_truncated = true;
+            }
+        } else {
+            self.sample_truncated = true;
+        }
+
+        scan_case_sensitive_markers(bytes, &mut self.marker_carry, &mut self.pem_private_key);
+        let lowercased = bytes.to_ascii_lowercase();
+        scan_ascii_patterns(
+            &lowercased,
+            CREDENTIAL_INDICATORS,
+            &mut self.indicator_carry,
+            &mut self.credential_indicator,
+        );
+        scan_pkcs12(bytes, &mut self.pkcs12_container);
+        scan_public_certificate(
+            bytes,
+            &mut self.public_certificate_carry,
+            &mut self.public_certificate,
+        );
+
+        for byte in bytes {
+            if *byte == b'\n' {
+                let line = std::mem::take(&mut self.line);
+                self.process_line(&line);
+            } else if self.line.len() < RESTORE_REVIEW_LINE_BYTES {
+                self.line.push(*byte);
+            } else {
+                self.line.clear();
+                self.oversized_line = true;
+            }
+        }
+    }
+
+    fn digest(&self) -> Digest {
+        Digest::from_sha256_bytes(&self.digest.clone().finalize())
+    }
+
+    fn finish(mut self) -> Option<(RestoreContentClassification, RestoreEvidence)> {
+        let line = std::mem::take(&mut self.line);
+        self.process_line(&line);
+        if !self.json_session_credential && json_contains_credential_value(&self.sample) {
+            self.json_session_credential = true;
+        }
+        let structured_and_truncated = self.sample_truncated
+            && self
+                .sample
+                .iter()
+                .find(|byte| !byte.is_ascii_whitespace())
+                .is_some_and(|byte| *byte == b'{');
+
+        if self.pem_private_key {
+            return Some((
+                RestoreContentClassification::ClearCredential,
+                RestoreEvidence::PemPrivateKey,
+            ));
+        }
+        if self.pkcs12_container {
+            return Some((
+                RestoreContentClassification::ClearCredential,
+                RestoreEvidence::Pkcs12Container,
+            ));
+        }
+        if self.npm_auth_token {
+            return Some((
+                RestoreContentClassification::ClearCredential,
+                RestoreEvidence::NpmAuthToken,
+            ));
+        }
+        if self.credential_assignment {
+            return Some((
+                RestoreContentClassification::ClearCredential,
+                RestoreEvidence::CredentialAssignment,
+            ));
+        }
+        if self.json_session_credential {
+            return Some((
+                RestoreContentClassification::ClearCredential,
+                RestoreEvidence::JsonSessionCredential,
+            ));
+        }
+        if self.authorization_bearer {
+            return Some((
+                RestoreContentClassification::ClearCredential,
+                RestoreEvidence::AuthorizationBearer,
+            ));
+        }
+        if self.public_certificate {
+            return None;
+        }
+        if self.credential_indicator || self.oversized_line || structured_and_truncated {
+            return Some((
+                RestoreContentClassification::Ambiguous,
+                if structured_and_truncated {
+                    RestoreEvidence::LargeStructuredFile
+                } else {
+                    RestoreEvidence::CredentialIndicator
+                },
+            ));
+        }
+
+        None
+    }
+
+    fn process_line(&mut self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line).to_ascii_lowercase();
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return;
+        }
+        if trimmed.starts_with("authorization:")
+            && trimmed
+                .split_once(':')
+                .is_some_and(|(_, value)| value.trim().starts_with("bearer "))
+        {
+            self.authorization_bearer = true;
+        }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            let key = key.trim();
+            let value = value.trim();
+            if is_npm_credential_key(key) && value_is_actual(value) {
+                self.npm_auth_token = true;
+            }
+            if is_assignment_key(key) && is_credential_key(key) {
+                let value = value.trim_matches('"');
+                if value_is_actual(value) {
+                    self.credential_assignment = true;
+                }
+            }
+        }
+        if let Some((key, value)) = json_assignment(trimmed) {
+            if is_credential_key(key) && value_is_actual(value) {
+                self.json_session_credential = true;
+            }
+        }
+    }
+}
+
+const CREDENTIAL_INDICATORS: [&[u8]; 12] = [
+    b"credential",
+    b"password",
+    b"secret",
+    b"api_key",
+    b"apikey",
+    b"access_token",
+    b"refresh_token",
+    b"session_key",
+    b"private_key",
+    b"authorization:",
+    b"bearer ",
+    b"token",
+];
+const PKCS12_OID: &[u8] = &[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x03,
+];
+
+fn scan_case_sensitive_markers(bytes: &[u8], carry: &mut Vec<u8>, found: &mut bool) {
+    let mut begin = *found || carry.windows(10).any(|window| window == b"-----BEGIN");
+    let mut private = *found
+        || carry
+            .windows(17)
+            .any(|window| window == b" PRIVATE KEY-----");
+    if bytes.windows(10).any(|window| window == b"-----BEGIN") {
+        begin = true;
+    }
+    if bytes
+        .windows(17)
+        .any(|window| window == b" PRIVATE KEY-----")
+    {
+        private = true;
+    }
+    *found = begin && private;
+    let maximum = 17;
+    let mut buffer = Vec::with_capacity(carry.len() + bytes.len());
+    buffer.extend_from_slice(carry);
+    buffer.extend_from_slice(bytes);
+    let carry_start = buffer.len().saturating_sub(maximum - 1);
+    *carry = buffer[carry_start..].to_vec();
+}
+
+fn scan_ascii_patterns(bytes: &[u8], patterns: [&[u8]; 12], carry: &mut Vec<u8>, found: &mut bool) {
+    if !*found {
+        let mut combined = Vec::with_capacity(carry.len() + bytes.len());
+        combined.extend_from_slice(carry);
+        combined.extend_from_slice(bytes);
+        let is_match = patterns.iter().any(|pattern| {
+            combined
+                .windows(pattern.len())
+                .any(|window| window == *pattern)
+        });
+        *found = is_match;
+    }
+    let maximum = patterns
+        .iter()
+        .map(|pattern| pattern.len())
+        .max()
+        .unwrap_or(1);
+    let mut buffer = Vec::with_capacity(carry.len() + bytes.len());
+    buffer.extend_from_slice(carry);
+    buffer.extend_from_slice(bytes);
+    let carry_start = buffer.len().saturating_sub(maximum - 1);
+    *carry = buffer[carry_start..].to_vec();
+}
+
+fn scan_pkcs12(bytes: &[u8], found: &mut bool) {
+    if !*found
+        && bytes
+            .windows(PKCS12_OID.len())
+            .any(|window| window == PKCS12_OID)
+    {
+        *found = true;
+    }
+}
+
+fn scan_public_certificate(bytes: &[u8], carry: &mut Vec<u8>, found: &mut bool) {
+    const MARKER: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    if !*found
+        && (bytes.windows(MARKER.len()).any(|window| window == MARKER)
+            || carry.windows(MARKER.len()).any(|window| window == MARKER))
+    {
+        *found = true;
+    }
+    let mut buffer = Vec::with_capacity(carry.len() + bytes.len());
+    buffer.extend_from_slice(carry);
+    buffer.extend_from_slice(bytes);
+    let carry_start = buffer.len().saturating_sub(MARKER.len() - 1);
+    *carry = buffer[carry_start..].to_vec();
+}
+
+fn is_assignment_key(value: &str) -> bool {
+    let value = value.strip_prefix("export ").unwrap_or(value).trim();
+    !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.' || byte == b'-'
+        })
+}
+
+fn is_npm_credential_key(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    value == "auth" || value.ends_with("_authtoken") || value.ends_with("_password")
+}
+
+fn is_credential_key(value: &str) -> bool {
+    let value = value.to_ascii_lowercase().replace(['-', '.'], "_");
+    let Some(final_segment) = value.rsplit('_').next() else {
+        return false;
+    };
+    matches!(
+        final_segment,
+        "token"
+            | "apikey"
+            | "key"
+            | "secret"
+            | "password"
+            | "credential"
+            | "credentials"
+            | "authorization"
+    ) || value == "authtoken"
+        || value.ends_with("_auth_token")
+}
+
+fn value_is_actual(value: &str) -> bool {
+    let value = value.trim().trim_matches('"').trim();
+    !value.is_empty()
+        && !value.starts_with('<')
+        && !value.starts_with("${")
+        && !value.ends_with("...")
+        && !matches!(
+            value,
+            "changeme" | "example" | "placeholder" | "redacted" | "xxx"
+        )
+}
+
+fn json_assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim().trim_end_matches(',');
+    if !line.starts_with('"') {
+        return None;
+    }
+    let key_end = line[1..].find('"')? + 1;
+    let key = &line[1..key_end];
+    let remainder = line[key_end + 1..].trim_start();
+    let value = remainder.strip_prefix(':')?.trim();
+    let value = value.strip_prefix('"')?;
+    let value_end = value.find('"')?;
+    Some((key, &value[..value_end]))
+}
+
+fn json_contains_credential_value(sample: &[u8]) -> bool {
+    let sample = String::from_utf8_lossy(sample).to_ascii_lowercase();
+    for key in [
+        "access_token",
+        "refresh_token",
+        "api_key",
+        "apikey",
+        "session_key",
+        "private_key",
+        "password",
+        "secret",
+        "auth_token",
+    ] {
+        let key_pattern = format!("\"{key}\"");
+        let mut search_start = 0;
+        while let Some(position) = sample[search_start..].find(&key_pattern) {
+            let after_key = search_start + position + key_pattern.len();
+            let remainder = sample[after_key..].trim_start();
+            let Some(value) = remainder.strip_prefix(':') else {
+                break;
+            };
+            let value = value.trim_start();
+            if let Some(value) = value.strip_prefix('"') {
+                if let Some(end) = value.find('"') {
+                    if value_is_actual(&value[..end]) {
+                        return true;
+                    }
+                }
+            }
+            search_start = after_key;
+        }
+    }
+
+    false
 }
 
 fn validate_instance_id(value: &str) -> Result<(), MigrationError> {

@@ -166,6 +166,15 @@ enum Tier1Command {
         #[arg(long)]
         instance: Option<String>,
     },
+    /// Review a source backup and exact managed restore target
+    Preflight {
+        /// Exact source backup ID
+        #[arg(long)]
+        backup: String,
+        /// Exact managed logical sandbox name
+        #[arg(long)]
+        target_name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -427,6 +436,10 @@ fn run(cli: Cli) -> Result<(), String> {
             Tier1Command::Backup { name, instance } => {
                 run_backup(name.as_deref(), instance.as_deref()).map(|output| print!("{output}"))
             }
+            Tier1Command::Preflight {
+                backup,
+                target_name,
+            } => run_restore_preflight(&backup, &target_name).map(|output| print!("{output}")),
         },
     }
 }
@@ -805,6 +818,30 @@ fn backup_failure(
     )
 }
 
+fn run_restore_preflight(backup_id: &str, target_name: &str) -> Result<String, String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let repository_root = std::env::current_dir().map_err(|_| {
+        "Failed to run the tier1 preflight.\nReason: the current working directory is unavailable.\nFix: rerun the command from an accessible working directory.\n"
+            .to_string()
+    })?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let preflight = migration::restore_preflight(&home, backup_id, target_name, &adapter)
+        .map_err(|error| {
+            format!(
+                "Failed to run the tier1 preflight.\nRepository: {}\nState: {}\nReason: {error}\nFix: resolve the reported backup or exact target issue; preflight does not use an ODS profile.\n",
+                repository_root.display(),
+                home.join(".local/state/ods/state.yaml").display()
+            )
+        })?;
+
+    Ok(preflight.human_readable())
+}
+
 fn run_migration_plan(
     selection: &ProfileSelection,
     instance_id: &str,
@@ -1051,6 +1088,36 @@ mod tests {
 
         assert_eq!(instance.as_deref(), Some("foreign-instance"));
         assert_eq!(name, None);
+    }
+
+    #[test]
+    fn restore_preflight_requires_backup_and_exact_target_name() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "preflight",
+            "--backup",
+            "foreign-instance-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--target-name",
+            "tier",
+        ])
+        .expect("restore preflight command should parse");
+        let Command::T1 {
+            command:
+                Tier1Command::Preflight {
+                    backup,
+                    target_name,
+                },
+        } = cli.command
+        else {
+            panic!("expected restore preflight command");
+        };
+
+        assert_eq!(
+            backup,
+            "foreign-instance-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(target_name, "tier");
     }
 
     #[test]

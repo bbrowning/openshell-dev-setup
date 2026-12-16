@@ -72,7 +72,7 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
         assert_eq!(backup.logical_name, None);
         assert_eq!(backup.gateway_name, "tier1");
         assert_eq!(backup.instance_id, FOREIGN_INSTANCE_ID);
-        assert_eq!(backup.backup.manifest.schema_version, 3);
+        assert_eq!(backup.backup.manifest.schema_version, 4);
         assert_eq!(
             backup.backup.manifest.source_instance_id,
             FOREIGN_INSTANCE_ID
@@ -80,7 +80,7 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
         assert_eq!(backup.backup.manifest.source_name, "tier1");
         assert_eq!(backup.backup.manifest.quiescence_passes, 3);
         assert_eq!(
-            backup.backup.manifest.file_count, 3,
+            backup.backup.manifest.file_count, 4,
             "managed_count {managed_count}"
         );
         assert!(
@@ -89,16 +89,9 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
                 .any(|record| record[0] == "/sandbox/.bashrc"
                     && record[4].parse::<u32>().unwrap() > 0)
         );
-        assert!(excluded_records(&backup.backup.excluded_path)
-            .iter()
-            .any(|entry| {
-                entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
-                    && entry.reason == migration::ExclusionReason::CredentialShaped
-            }));
-        assert_eq!(backup.backup.manifest.excluded_count, 1);
-        assert!(excluded_records(&backup.backup.excluded_path)
-            .iter()
-            .all(|entry| entry.path.as_ref() == "/sandbox/.ssh/id_rsa"));
+        assert!(
+            archive_file_contents(&backup.backup.archive_path).contains_key("/sandbox/.ssh/id_rsa")
+        );
         assert_eq!(
             backup.backup.archive_path.parent(),
             Some(
@@ -115,11 +108,7 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
             .backup
             .manifest
             .human_readable(&backup.backup.archive_path);
-        assert!(output.contains(&format!(
-            "Excluded manifest: {}",
-            backup.backup.excluded_path.display()
-        )));
-        assert!(output.contains("Credential-shaped entries will not be restored: 1"));
+        assert!(output.contains("Next action: run restore preflight"));
 
         let verified = migration::verify_source_backup(
             &backup.backup.archive_path,
@@ -460,14 +449,6 @@ fn inventory_records(path: &Path) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn excluded_records(path: &Path) -> Vec<migration::ExcludedEntry> {
-    fs::read_to_string(path)
-        .expect("excluded sidecar")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("excluded record"))
-        .collect()
-}
-
 fn gateway(instance_id: &str, name: &str) -> GatewaySandbox {
     GatewaySandbox {
         id: instance_id.to_string(),
@@ -491,7 +472,7 @@ fn inventory_pass() -> GuestInventory {
                 0o644,
                 1,
             ),
-            file("/sandbox/.ssh/id_rsa", 16, 0o600, 1),
+            file("/sandbox/.ssh/id_rsa", 10, 0o600, 1),
         ],
         checksums: vec![
             checksum("/sandbox/project/notes.txt", "user content"),
@@ -574,6 +555,12 @@ fn backup_archive(_inventory: &GuestInventory) -> Vec<u8> {
     );
     append_archive_entry(
         &mut builder,
+        &file("/sandbox/.ssh/id_rsa", 10, 0o600, 1),
+        "./.ssh/id_rsa".to_string(),
+        b"credential".to_vec(),
+    );
+    append_archive_entry(
+        &mut builder,
         &directory("/sandbox/project"),
         "./project".to_string(),
         Vec::new(),
@@ -585,6 +572,34 @@ fn backup_archive(_inventory: &GuestInventory) -> Vec<u8> {
         b"user content".to_vec(),
     );
     builder.into_inner().expect("backup archive")
+}
+
+fn archive_file_contents(path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let file = fs::File::open(path).expect("backup archive");
+    let mut archive = tar::Archive::new(file);
+    let mut contents = std::collections::BTreeMap::new();
+    for entry in archive.entries().expect("archive entries") {
+        let mut entry = entry.expect("archive entry");
+        if entry.header().entry_type() != tar::EntryType::Regular {
+            continue;
+        }
+        let archive_path = entry
+            .path()
+            .expect("archive path")
+            .to_string_lossy()
+            .to_string();
+        let relative = archive_path.strip_prefix("./").unwrap_or(&archive_path);
+        let path = if relative == "." {
+            "/sandbox".to_string()
+        } else {
+            format!("/sandbox/{relative}")
+        };
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).expect("archive contents");
+        contents.insert(path, bytes);
+    }
+
+    contents
 }
 
 fn append_archive_entry(
