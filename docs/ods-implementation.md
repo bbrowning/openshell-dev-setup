@@ -17,7 +17,7 @@
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
 - The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256
-  `2840beb2ad7e861faad6757bc860b4756619fb6d90b7a2f141dbba9723fd9925`. The M5.5
+  `6d1f4a6b3d905b9a4638803963a4880b80ea2c32b87c4d9eb4322979fae66f4a`. The M5.5
   `cargo zigbuild --release --target
   aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning
   because this Linux builder has no macOS SDK.
@@ -52,9 +52,9 @@
   `/sandbox/.cargo/bin/cargo`. M5.5 adds read-only managed-target symlink eligibility and
   remediation planning with closed reviewed managed-toolchain families: Rustup proxies, Mise
   installations and shims, and the Codex and Claude launchers. Unsafe, unknown, external, special,
-  duplicate, incomplete, and oversized target state fails closed. A read-only Mac retry exposed the
-  Mise-managed `ast-grep` version alias, prompting the follow-up family-based correction in this
-  changeset.
+  duplicate, incomplete, and oversized target state fails closed. Read-only Mac retries exposed the
+  Mise-managed `ast-grep` version alias and tracked-config link, prompting the family-based
+  corrections in this changeset.
 - The Mac M5.2 migration-preflight gate returned `PASS` with OpenShell `0.1.11`. It verified the
   reviewed binary and profile, emitted a zero-command dry-run plan, and proved all gateway,
   sandbox, provider, policy, and ODS-state snapshots unchanged.
@@ -1152,8 +1152,9 @@ Deliverables:
   exact gateway identity. The live foreign source is never inventoried or read during M5.5.
 - Every target symlink is checked against closed reviewed managed-toolchain families: standard
   Rustup proxies; installations of tools declared by reviewed `guest/mise/config.toml`; Mise shims
-  with their exact reviewed base-image launcher targets; Codex standalone-package links; and the
-  Claude launcher.
+  with their exact reviewed base-image launcher targets; Mise tracked-config links pointing exactly
+  to the reviewed configuration destination; Codex standalone-package links; and the Claude
+  launcher.
 - An eligible internal link must recursively resolve through complete inventory state to an existing
   regular file or directory, remain inside its reviewed family root, and avoid cycles and special
   files. External targets are rejected except for the exact reviewed Mise launcher pair
@@ -1185,6 +1186,9 @@ Tests:
 - The same file proves that the reviewed Mise families accept the exact live-shaped
   `ast-grep/0 -> ./0.51.4` alias, a Mise shim, and the Rust version-directory chain through
   `/sandbox/.cargo/bin`.
+- The same file proves that the live-shaped Mise tracked-config link resolves to the reviewed
+  manifest-managed configuration, while an arbitrary in-`/sandbox` link and an unexpected
+  tracked-config target fail closed.
 - The same file proves that reviewed Codex and Claude launcher chains resolve through complete
   inventory state without mutation.
 - The same file proves that a reviewed target link with a mismatched backup target becomes a blocking
@@ -1218,7 +1222,7 @@ Validation record:
 - `cargo zigbuild --release --target aarch64-apple-darwin` (known non-fatal missing-macOS-SDK
   linker warning)
 - Apple Silicon binary SHA-256:
-  `2840beb2ad7e861faad6757bc860b4756619fb6d90b7a2f141dbba9723fd9925`
+  `6d1f4a6b3d905b9a4638803963a4880b80ea2c32b87c4d9eb4322979fae66f4a`
 - No live Mac action was required or run during M5.5. After binary and source delivery, the exact
   read-only Mac command is:
 

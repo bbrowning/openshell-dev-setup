@@ -653,6 +653,8 @@ managed-toolchain families:
 - installations of the tools declared by the reviewed `guest/mise/config.toml`, where a link must
   resolve within that tool's `/sandbox/.local/share/mise/installs/<tool>/` root; a Rust version
   directory may instead resolve to `/sandbox/.cargo/bin`;
+- Mise tracked-config links under `/sandbox/.local/state/mise/tracked-configs/`, each pointing
+  exactly to the reviewed Mise configuration destination;
 - Mise shims under `/sandbox/.local/share/mise/shims/`, each with the exact reviewed base-image
   launcher target `/usr/local/bin/mise` or `/usr/local/sbin/mise`;
 - Codex standalone-package links under `/sandbox/.codex/packages/standalone/` or

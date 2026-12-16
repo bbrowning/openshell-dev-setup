@@ -618,7 +618,7 @@ fn checksummed_migration_plan_accepts_reviewed_mise_symlink_families() {
     )
     .expect("checksummed migration plan");
 
-    assert_eq!(plan.counts.target_symlinks, 4);
+    assert_eq!(plan.counts.target_symlinks, 5);
     let symlinks_by_path = plan
         .target
         .records
@@ -645,6 +645,10 @@ fn checksummed_migration_plan_accepts_reviewed_mise_symlink_families() {
     assert_eq!(
         symlinks_by_path["/sandbox/.local/share/mise/installs/rust/global"].target,
         "./1.100.1"
+    );
+    assert_eq!(
+        symlinks_by_path["/sandbox/.local/state/mise/tracked-configs/a919b743b2027757"].target,
+        "/sandbox/.config/mise/config.toml"
     );
     assert_eq!(plan.commands_executed, 0);
     assert!(adapter.executed_plan_commands().is_empty());
@@ -908,6 +912,16 @@ fn checksummed_migration_plan_fails_closed_on_target_symlink_state() {
     unknown_target
         .metadata
         .push(symlink("/sandbox/project/link", "target"));
+    let mut arbitrary_internal_target = target_pass();
+    arbitrary_internal_target.metadata.push(symlink(
+        "/sandbox/project/link",
+        "/sandbox/project/notes.txt",
+    ));
+    let mut unexpected_tracked_config_target = target_pass();
+    unexpected_tracked_config_target.metadata.push(symlink(
+        "/sandbox/.local/state/mise/tracked-configs/a919b743b2027757",
+        "/tmp/unreviewed-mise.toml",
+    ));
     let mut external_absolute_target = target_pass();
     external_absolute_target.metadata.extend([
         directory("/sandbox/.cargo"),
@@ -947,6 +961,19 @@ fn checksummed_migration_plan_fails_closed_on_target_symlink_state() {
             "unknown link",
             vec![unknown_target.clone(), unknown_target],
             "managed target symlink is not on the reviewed toolchain allowlist",
+        ),
+        (
+            "arbitrary internal link",
+            vec![arbitrary_internal_target.clone(), arbitrary_internal_target],
+            "managed target symlink is not on the reviewed toolchain allowlist",
+        ),
+        (
+            "unexpected tracked-config target",
+            vec![
+                unexpected_tracked_config_target.clone(),
+                unexpected_tracked_config_target,
+            ],
+            "managed target Mise tracked-config link has an unexpected path or target",
         ),
         (
             "external absolute target",
@@ -1622,6 +1649,11 @@ fn target_with_mise_links() -> GuestInventory {
     inventory.metadata.extend([
         directory("/sandbox/.cargo"),
         directory("/sandbox/.cargo/bin"),
+        directory("/sandbox/.config"),
+        directory("/sandbox/.config/mise"),
+        directory("/sandbox/.local/state"),
+        directory("/sandbox/.local/state/mise"),
+        directory("/sandbox/.local/state/mise/tracked-configs"),
         directory("/sandbox/.local/share/mise"),
         directory("/sandbox/.local/share/mise/installs"),
         directory("/sandbox/.local/share/mise/installs/ast-grep"),
@@ -1643,6 +1675,12 @@ fn target_with_mise_links() -> GuestInventory {
         "/sandbox/.local/share/mise/shims/ast-grep",
         "/usr/local/bin/mise",
     ));
+    inventory.metadata.push(file(
+        "/sandbox/.config/mise/config.toml",
+        "config".len() as u64,
+        0o644,
+        1,
+    ));
     inventory.metadata.push(symlink(
         "/sandbox/.local/share/mise/installs/rust/1.100.1",
         "/sandbox/.cargo/bin",
@@ -1650,6 +1688,10 @@ fn target_with_mise_links() -> GuestInventory {
     inventory.metadata.push(symlink(
         "/sandbox/.local/share/mise/installs/rust/global",
         "./1.100.1",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/state/mise/tracked-configs/a919b743b2027757",
+        "/sandbox/.config/mise/config.toml",
     ));
     inventory
         .checksums

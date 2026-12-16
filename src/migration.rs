@@ -140,6 +140,7 @@ const RUSTUP_PROXY_NAMES: &[&str] = &[
 ];
 const MISE_INSTALLS_ROOT: &str = "/sandbox/.local/share/mise/installs/";
 const MISE_SHIMS_ROOT: &str = "/sandbox/.local/share/mise/shims/";
+const MISE_TRACKED_CONFIGS_ROOT: &str = "/sandbox/.local/state/mise/tracked-configs/";
 const CODEX_STANDALONE_ROOT: &str = "/sandbox/.codex/packages/standalone/";
 const CLAUDE_VERSIONS_ROOT: &str = "/sandbox/.local/share/claude/versions/";
 const REVIEWED_MISE_LAUNCHERS: &[&str] = &["/usr/local/bin/mise", "/usr/local/sbin/mise"];
@@ -489,17 +490,20 @@ pub fn checksummed_migration_plan(
     )?;
 
     let reviewed_mise_tools = reviewed_mise_tools(repository_root)?;
+    let reviewed_mise_config_destination = reviewed_mise_config_destination(manifest)?;
     let first_target_pass = read_target_inventory_pass(
         adapter,
         &target_instance_id,
         &rendered_plan,
         &reviewed_mise_tools,
+        &reviewed_mise_config_destination,
     )?;
     let second_target_pass = read_target_inventory_pass(
         adapter,
         &target_instance_id,
         &rendered_plan,
         &reviewed_mise_tools,
+        &reviewed_mise_config_destination,
     )?;
     if first_target_pass != second_target_pass {
         return invalid(format!(
@@ -1980,9 +1984,10 @@ fn read_target_inventory_pass(
     target_instance_id: &str,
     rendered_plan: &plan::Plan,
     reviewed_mise_tools: &BTreeSet<String>,
+    reviewed_mise_config_destination: &GuestPath,
 ) -> Result<InventoryPass, MigrationError> {
     let pass = read_inventory_pass(adapter, target_instance_id, rendered_plan)?;
-    validate_target_symlinks(&pass, reviewed_mise_tools)?;
+    validate_target_symlinks(&pass, reviewed_mise_tools, reviewed_mise_config_destination)?;
 
     Ok(pass)
 }
@@ -1990,6 +1995,7 @@ fn read_target_inventory_pass(
 fn validate_target_symlinks(
     pass: &InventoryPass,
     reviewed_mise_tools: &BTreeSet<String>,
+    reviewed_mise_config_destination: &GuestPath,
 ) -> Result<(), MigrationError> {
     let metadata_by_path = pass
         .metadata
@@ -2001,7 +2007,8 @@ fn validate_target_symlinks(
         if is_reviewed_mise_shim(entry) {
             continue;
         }
-        let allowed_target_roots = reviewed_target_roots(entry, reviewed_mise_tools)?;
+        let allowed_target_roots =
+            reviewed_target_roots(entry, reviewed_mise_tools, reviewed_mise_config_destination)?;
         let resolved_target_file_type =
             resolve_inventory_target(entry, &metadata_by_path, &allowed_target_roots)?;
         if is_rustup_proxy(entry) && entry.link_target != "rustup" {
@@ -2049,6 +2056,17 @@ fn reviewed_mise_tools(repository_root: &Path) -> Result<BTreeSet<String>, Migra
     Ok(reviewed_tools)
 }
 
+fn reviewed_mise_config_destination(manifest: &Manifest) -> Result<GuestPath, MigrationError> {
+    manifest
+        .guest_files
+        .iter()
+        .find(|guest_file| guest_file.source.as_str() == "repo://guest/mise/config.toml")
+        .map(|guest_file| guest_file.destination.clone())
+        .ok_or_else(|| MigrationError::Validation {
+            message: "reviewed manifest is missing the Mise configuration".to_string(),
+        })
+}
+
 fn is_safe_mise_tool_name(tool: &str) -> bool {
     !tool.is_empty()
         && tool.len() <= 128
@@ -2076,6 +2094,7 @@ fn is_rustup_proxy(entry: &GuestInventoryMetadata) -> bool {
 fn reviewed_target_roots(
     entry: &GuestInventoryMetadata,
     reviewed_mise_tools: &BTreeSet<String>,
+    reviewed_mise_config_destination: &GuestPath,
 ) -> Result<Vec<String>, MigrationError> {
     if is_rustup_proxy(entry) {
         return Ok(vec!["/sandbox/.cargo/bin/".to_string()]);
@@ -2104,6 +2123,19 @@ fn reviewed_target_roots(
             return Ok(vec![tool_root, "/sandbox/.cargo/bin/".to_string()]);
         }
         return Ok(vec![tool_root]);
+    }
+
+    if let Some(relative) = entry.path.strip_prefix(MISE_TRACKED_CONFIGS_ROOT) {
+        if relative.is_empty()
+            || relative.contains('/')
+            || entry.link_target != reviewed_mise_config_destination.as_ref()
+        {
+            return invalid(format!(
+                "managed target Mise tracked-config link has an unexpected path or target: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        }
+        return Ok(vec![reviewed_mise_config_destination.as_ref().to_string()]);
     }
 
     if entry.path.starts_with(CODEX_STANDALONE_ROOT)
