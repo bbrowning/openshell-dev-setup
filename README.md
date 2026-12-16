@@ -10,10 +10,10 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 - **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
 - **Immutable OS baseline + mutable userland:** Slow-moving OS packages and C headers live in `images/base/Dockerfile`. Fast-moving language runtimes and coding harnesses live in writable `/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
 - **Two-tier trust model** (host Mac is Tier 0 -- browser, Slack, signing, master keys):
-  - **Tier 1 (`tier1`, one long-lived sandbox):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, self-hosted LLM via provider, public GitHub clone/fetch with no credential (attach the fork-scoped PAT for private repos and authenticated `gh`; push is an opt-in you add later). Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
+  - **Tier 1 (N named long-lived sandboxes):** Trusted interactive work across many repos. Broad public-dev-surface HTTPS egress on port 443 (recursive host wildcards -- universal `**` is rejected by the policy linter), coding assistants in auto-approve mode, self-hosted LLM via provider, public GitHub clone/fetch with no credential (attach the fork-scoped PAT for private repos and authenticated `gh`; push is an opt-in you add later). Good for upstream dev, tests, and lower-risk agent runs. Keeps assistants off the host without slowing you down -- but anything that runs here can reach the internet, so no cloud/prod credentials, ever.
   - **Tier 2 (`tier2-<slug>`, N ephemeral sandboxes):** Blast chambers for `--yolo` runs and untrusted code. Default-deny egress; the only reachable endpoints are the ones your attached providers grant (self-hosted LLM; a read-only public-repo GitHub PAT so `gh` works). Harvest results with `git bundle`, then delete the sandbox. **(Draft -- never executed end-to-end; see [`docs/tier2.md`](docs/tier2.md).)**
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC` in iTerm2, with automatic profile switching driven by sandbox hostnames.
-- **Explicit `openshell` commands, narrow operator UX:** The runbooks remain the audit trail, and every lifecycle step remains a plain `openshell` invocation. A future host-only `ods` command may automate those exact reviewed sequences under the fixed allowlist defined in [`docs/ods.md`](docs/ods.md); it will never become a generic `openshell` proxy, accept host paths, or mutate foreign sandboxes.
+- **Explicit `openshell` commands, narrow operator UX:** The runbooks remain the audit trail, and every lifecycle step remains a plain `openshell` invocation. `ods` only automates those exact reviewed sequences under the fixed allowlist defined in [`docs/ods.md`](docs/ods.md); it never becomes a generic `openshell` proxy, accepts host paths, or mutates foreign sandboxes.
 
 ## Repository Layout
 
@@ -52,9 +52,9 @@ The base image is built by CI on every push to `main` that changes `images/base/
 - **Note (forking this repo):** the ghcr package is created **private** on the first CI push; flip it public once (Package → Package settings → Change visibility) or coworkers get `manifest unknown` / 401 from `sandbox create --from`.
 - **Note (macOS `vm` driver):** `--from` accepts an image reference or a rootfs tar -- never a `Dockerfile`. Pulling from ghcr.io works with no Docker installed.
 
-### 2. Tier 1: bring up the daily driver
+### 2. Tier 1: bring up a named managed sandbox
 
-Full runbook: [`docs/tier1.md`](docs/tier1.md). About 15 minutes, first agent run included. The shape of it:
+Target runbook: [`docs/tier1-migration.md`](docs/tier1-migration.md). The current checked-in `ods` implementation still needs its named-sandbox and restore milestones completed before this workflow is runnable. The shape of it:
 
 1. Gateway up (one of the gateway guides above), then create the sandbox -- broad-HTTPS egress is baked in at creation time, and image + policy are fixed at this moment.
 2. Append the sandbox's SSH config block once, upload the userland config (`guest/`: mise manifest, bashrc, bash_profile, tmux.conf) plus the generated `.gitconfig`, and run `mise install` -- registries are already on the allowlist, so no policy change is needed.
@@ -67,10 +67,10 @@ Full runbook: [`docs/tier2.md`](docs/tier2.md). **Status: draft -- designed, nev
 
 ## Further Reading
 
-- [`docs/tier1.md`](docs/tier1.md) -- Tier 1 daily-driver runbook: providers, repos layout, lifecycle. Push is an opt-in addendum.
-- [`docs/ods.md`](docs/ods.md) -- Proposed host-only `ods` manager for reproducible tier1 bring-up, guarded disposable test roles, and quiesced foreign-to-managed backup; migration execution, Tier2, and ordinary tier1 deletion remain deferred.
-- [`docs/ods-implementation.md`](docs/ods-implementation.md) -- Durable implementation decisions, milestones, gates, and progress ledger for `ods`.
+- [`docs/tier1.md`](docs/tier1.md) -- Legacy manual Tier 1 reference: providers, repos layout, guest files. Push is an opt-in addendum.
+- [`docs/tier1-migration.md`](docs/tier1-migration.md) -- Target foreign-to-managed and replacement migration workflow.
+- [`docs/ods.md`](docs/ods.md) -- Named multi-sandbox `ods` model, safety invariants, backup/restore contracts, and implementation milestones.
 - [`docs/tier2.md`](docs/tier2.md) -- Tier 2 blast-chamber runbook: spin-up, read-only `gh` PAT, self-hosted LLM profiles, harvest & delete. **Draft -- untested.**
-- [`docs/lifecycle.md`](docs/lifecycle.md) -- Daily `stop`/`start`, `sync` before stop, userland updates, and VM-to-VM base-image migration.
+- [`docs/lifecycle.md`](docs/lifecycle.md) -- Daily `stop`/`start`, `sync` before stop, userland updates, and sandbox replacement.
 - [`docs/iterm2.md`](docs/iterm2.md) -- iTerm2 Automatic Profile Switching by sandbox tier.
 - [`docs/gotchas.md`](docs/gotchas.md) -- Immutable Landlock paths, `HOME` resolution, VM sizing, network rule `binaries` path matching, and `OPENAI_BASE_URL` binding.

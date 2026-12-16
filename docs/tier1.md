@@ -1,6 +1,8 @@
-# Tier 1: The Daily Driver
+# Tier 1: Legacy Manual Reference
 
-One long-lived sandbox -- `tier1` -- for everything you would have done on your Mac before sandboxing became the default: broad public-dev-surface HTTPS egress (git hosts, registries, cloud APIs, AI endpoints -- the `web_broad` rule), multiple repos, coding assistants in auto-approve mode. Credentials never enter the sandbox: the gateway holds them and injects at its proxy, so agents only ever see placeholder env vars. Tier 0 (the host Mac) keeps the browser, Slack, signing, master keys, and anything prod.
+Tier1 is a trust class, not a singleton. This legacy reference describes a hand-created `tier1` sandbox for everything you would have done on your Mac before sandboxing became the default: broad public-dev-surface HTTPS egress, multiple repos, and coding assistants in auto-approve mode. Credentials never enter the sandbox: the gateway holds them and injects at its proxy, so agents only ever see placeholder env vars.
+
+New managed sandboxes use the named model in [`ods.md`](ods.md); migration is documented in [`tier1-migration.md`](tier1-migration.md). This page remains useful for its provider and guest-file details, but its fixed `tier1` physical name is an example, not an ownership rule.
 
 > **Where the line is:** Tier 1 is for work you trust enough to run with internet access and auto-approved agent actions -- but it is still a sandbox. Untrusted repos, sketchy dependencies, and `--dangerously-skip-permissions` belong in Tier 2 (`docs/tier2.md`) -- whose runbook is a draft, never executed end-to-end. Until Tier 2 is proven, they stay out of `tier1` too (it has internet egress). Cloud/prod credentials of any kind, kubeconfigs, signing keys, YubiKey material, upstream-org push rights, and org admin live on Tier 0 only, ever.
 
@@ -14,7 +16,7 @@ Do: follow [`gateway/macos-vm/README.md`](../gateway/macos-vm/README.md) (or [`g
 
 ## 2. Create the sandbox
 
-Run from the repo root (the commands name `policies/` and `./guest/` relative paths). This is the moment image + policy freeze: filesystem rules (writable `/sandbox`, Landlock, PTYs) cannot change afterwards -- more disk means a [VM-to-VM migration](lifecycle.md), not a resize.
+Run from the repo root (the commands name `policies/` and `./guest/` relative paths). This is the moment image + policy freeze: filesystem rules (writable `/sandbox`, Landlock, PTYs) cannot change afterwards -- more disk means a [sandbox replacement](lifecycle.md), not a resize.
 
 ```zsh
 openshell sandbox create --name tier1 --detach \

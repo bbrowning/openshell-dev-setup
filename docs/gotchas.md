@@ -16,7 +16,7 @@
    Write `overlay_disk_mib = 65536` (or `65_536`), never `65,536`.
 
 6. **No in-place base-image upgrades on `vm` yet.**
-   `UpdateSandboxConfiguration` is currently implemented for Docker/Kubernetes only. Use the VM-to-VM `tar`-over-SSH migration snippet in [`lifecycle.md`](lifecycle.md) when patching the base OS image.
+   `UpdateSandboxConfiguration` is currently implemented for Docker/Kubernetes only. Use the managed replacement workflow in [`lifecycle.md`](lifecycle.md) when patching the base OS image.
 
 7. **Manual `overlay.ext4` backups are not a supported restore path.**
    Overlays live under `<state_dir>/sandboxes/<internal-sandbox-id>/overlay.ext4` and are tied to the gateway SQLite DB (`openshell.db`). Deleting a sandbox removes the directory and name reuse does not reuse the ID. Treat Git + this repo as your source of truth (the `git bundle`-over-SSH harvest mechanics live in [`tier2.md`](tier2.md) section 4 -- draft).

@@ -1,5 +1,9 @@
 # Sandbox Lifecycle & Patching
 
+This page covers routine operations for a known sandbox. When following the ODS managed model, the
+logical name selects the record, while every mutation is revalidated against that record's exact
+gateway instance ID. There may be any number of tier1 sandboxes.
+
 ## Daily `stop` / `start`
 
 OpenShell's `vm` driver persists each sandbox's writable state in `overlay.ext4` and retains its resolved `UID:GID` across restarts. Explicitly stopped sandboxes stay stopped across gateway restarts.
@@ -7,12 +11,12 @@ OpenShell's `vm` driver persists each sandbox's writable state in `overlay.ext4`
 Because the guest flush during `openshell sandbox stop` is best-effort (~3 s window), run `sync` before stopping:
 
 ```zsh
-openshell sandbox exec -n tier1 -- sync
-openshell sandbox stop tier1
+openshell sandbox exec -n <gateway-name> -- sync
+openshell sandbox stop <gateway-name>
 
 # later:
-openshell sandbox start tier1
-ssh openshell-tier1.default -t 'tmux -CC new -A -s dev'
+openshell sandbox start <gateway-name>
+ssh <ssh-host> -t 'tmux -CC new -A -s dev'
 ```
 
 ## Patching Userland Tools (Weekly / As Needed)
@@ -26,32 +30,12 @@ mise upgrade
 
 > **Note:** OpenShell records a hash of each executable the first time it takes part in a connection, and denies later connections if the file changes. After `mise upgrade`, re-check any network rules whose `binaries` name a same-path executable, or list versioned install globs such as `/sandbox/.local/share/mise/installs/node/*/bin/node` instead. See [`gotchas.md`](gotchas.md).
 
-## Patching the Base OS Image (Monthly / On OS CVEs)
+## Replacing a Managed Sandbox
 
-The macOS `vm` driver does not currently implement `UpdateSandboxConfiguration` (`enable_sandbox_updates`), so base-image updates require creating a new sandbox.
-
-Stream `/sandbox` directly VM-to-VM over SSH -- the bytes never touch macOS APFS:
-
-```zsh
-# 1. Create the replacement sandbox alongside the old one, with the SAME tier
-#    policy (its network rules carry over; nothing to re-apply afterwards)
-openshell sandbox create --name tier1-v2 --detach \
-  --policy policies/tier1.yaml \
-  --from ghcr.io/bbrowning/openshell-dev-base:latest
-openshell sandbox ssh-config tier1-v2 >> ~/.ssh/config
-
-# 2. Stream /sandbox (excluding .cache) over SSH
-ssh openshell-tier1.default 'tar -C /sandbox --exclude=.cache -czf - .' \
-  | ssh openshell-tier1-v2.default 'tar -C /sandbox -xzf -'
-
-openshell sandbox exec -n tier1-v2 -- sync
-```
-
-Next steps:
-
-1. Re-attach your providers (LLM, GitHub): `openshell sandbox provider attach tier1-v2 <name> --wait`. The network policy is already correct -- the replacement was created from the same `policies/tier1.yaml`.
-2. Connect and verify: `ssh openshell-tier1-v2.default -t 'tmux -CC new -A -s dev'`.
-3. Once verified, remove the old sandbox: `openshell sandbox stop tier1 && openshell sandbox delete tier1`. The old sandbox stays intact as an instant rollback until you do.
+Base-image updates, profile updates, and capacity changes use the named replacement workflow in
+[`tier1-migration.md`](tier1-migration.md). In summary: rename the old logical record to a retired
+name, create a fresh target under the original logical name, restore the verified backup, verify the
+new sandbox, and only later delete the retired record using its exact instance ID.
 
 ## Reconnects After Mac Sleep/Wake
 

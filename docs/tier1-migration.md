@@ -1,0 +1,121 @@
+# Tier1 Foreign-to-Managed Migration
+
+This is the target workflow for moving a hand-created OpenShell tier1 sandbox, such as `tier`, into
+a fresh ODS-managed tier1 sandbox while preserving `/sandbox` user content. It works identically
+whether the gateway has zero, one, or many tier1 sandboxes.
+
+The command names below are the target `ods` interface described in [`ods.md`](ods.md). The current
+fixed-role implementation cannot safely run this workflow yet.
+
+## 1. Start from a clean baseline
+
+Before implementation:
+
+- remove stale planning notes, delivery ledgers, and role-based migration gates;
+- discard path-specific migration exceptions;
+- make the named-sandbox design the only migration design;
+- do not adopt, rename, stop, or mutate the foreign source.
+
+The foreign source remains foreign and untouched throughout the backup.
+
+## 2. Identify the exact source
+
+```text
+ods status
+ods t1 list --foreign
+```
+
+Copy the exact gateway instance ID of the hand-created `tier` sandbox. Do not use its physical name
+as a mutation selector. If multiple foreign sandboxes have the same physical name, the instance ID
+disambiguates them.
+
+## 3. Quiesce and back up the source
+
+Stop agents, save editor/tmux state, and avoid active builds. Then:
+
+```text
+ods t1 backup --instance <source-instance-id>
+```
+
+ODS runs `sync`, performs two stable inventory passes, streams `/sandbox`, performs a third pass,
+verifies the archive, and prints:
+
+```text
+Backup ID: <backup-id>
+Archive: ~/.local/state/ods/backups/tier1/<backup-id>/backup.tar
+Archive SHA-256: sha256:...
+```
+
+Save the backup ID. The source remains running and unchanged.
+
+## 4. Create the managed target
+
+Use the stable logical name you want your tooling to retain. For the first migration this can also
+be `tier` even though the foreign source is physically named `tier`, because logical and gateway
+names are independent:
+
+```text
+ods t1 create --name tier
+```
+
+ODS selects a unique immutable gateway physical name unless `--gateway-name` is supplied. It records
+the logical name, physical name, exact instance ID, profile digest, image digest, policy, providers,
+and creation plan hash.
+
+## 5. Plan the restore
+
+```text
+ods t1 preflight --backup <backup-id> --target-name tier
+```
+
+Review:
+
+- source and target exact instance IDs;
+- selected restore roots;
+- target-authoritative manifest files;
+- generated-state collisions;
+- credential-shaped exclusions;
+- blocking path, symlink, or special-file findings;
+- the plan hash.
+
+Do not restore while the plan reports a hard blocker.
+
+## 6. Restore and verify
+
+```text
+ods t1 restore --backup <backup-id> --target-name tier --plan-hash <plan-hash>
+ods t1 verify --name tier
+```
+
+The target is the only sandbox mutated. After verification, connect using the target record's SSH
+configuration and exercise representative repos, toolchains, providers, tmux sessions, and harnesses.
+
+## 7. Retain the source as rollback
+
+Keep the foreign `tier` sandbox stopped or running for an agreed soak period. A successful managed
+target does not justify deleting the source immediately.
+
+When you are confident, retire the foreign source with an explicit operator-reviewed OpenShell
+deletion. ODS does not delete foreign sandboxes.
+
+## 8. Replace a managed sandbox later
+
+To replace a managed sandbox named `foo`:
+
+```text
+ods t1 rename --name foo --to foo-retired-20261216
+ods t1 backup --name foo-retired-20261216
+ods t1 create --name foo
+ods t1 preflight --backup <backup-id> --target-name foo
+ods t1 restore --backup <backup-id> --target-name foo --plan-hash <plan-hash>
+ods t1 verify --name foo
+```
+
+Only after acceptance:
+
+```text
+ods t1 delete --name foo-retired-20261216 --instance <retired-instance-id>
+```
+
+This sequence preserves the stable `foo` name in tooling while every mutation remains bound to the
+exact instance ID of the specific old or new sandbox.
