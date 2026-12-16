@@ -648,8 +648,7 @@ fn guest_file_reconciliations(
     physical_name: &str,
     manifest: &Manifest,
 ) -> Result<Vec<GuestFileReconciliation>, LifecycleError> {
-    let mut all_files = vec![manifest.guest_adapter.clone()];
-    all_files.extend(manifest.guest_files.iter().cloned());
+    let all_files = manifest.all_guest_files();
     let mut reconciliations = Vec::new();
 
     for file in all_files {

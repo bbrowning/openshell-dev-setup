@@ -931,8 +931,7 @@ pub(crate) fn probe_guest_files(
     sandbox_name: &str,
     manifest: &Manifest,
 ) -> Vec<GuestFileProbe> {
-    let mut all_files = vec![manifest.guest_adapter.clone()];
-    all_files.extend(manifest.guest_files.iter().cloned());
+    let all_files = manifest.all_guest_files();
 
     all_files
         .into_iter()

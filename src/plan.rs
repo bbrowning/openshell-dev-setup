@@ -524,8 +524,7 @@ pub(crate) fn render_prevalidated(
         image_reference: manifest.image_reference(),
     });
 
-    let mut guest_files = vec![manifest.guest_adapter.clone()];
-    guest_files.extend(manifest.guest_files.iter().cloned());
+    let guest_files = manifest.all_guest_files();
     let directories = guest_files
         .iter()
         .filter_map(|file| {

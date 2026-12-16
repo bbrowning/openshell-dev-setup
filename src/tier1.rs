@@ -1265,8 +1265,7 @@ fn guest_file_reconciliations(
     manifest: &LegacyManifest,
     gateway_name: &str,
 ) -> Result<Vec<GuestFileReconciliation>, Tier1Error> {
-    let mut files = vec![manifest.guest_adapter.clone()];
-    files.extend(manifest.guest_files.iter().cloned());
+    let files = manifest.all_guest_files();
     let mut reconciliations = Vec::new();
     for file in files {
         let actual_hash = adapter.read_guest_file_hash(gateway_name, &file.destination);

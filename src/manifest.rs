@@ -502,6 +502,12 @@ impl Manifest {
         canonical_digest(&value)
     }
 
+    pub(crate) fn all_guest_files(&self) -> Vec<GuestFile> {
+        let mut guest_files = vec![self.guest_adapter.clone()];
+        guest_files.extend(self.guest_files.iter().cloned());
+        guest_files
+    }
+
     pub fn image_reference(&self) -> String {
         image_reference(&self.image)
     }
