@@ -280,6 +280,7 @@ pub trait OpenShellAdapter {
         paths: &[GuestPath],
         managed_exclusions: &[GuestPath],
     ) -> Result<Vec<GuestChecksum>, StatusError>;
+    fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError>;
     fn stream_guest_backup(
         &self,
         instance_id: &str,
@@ -689,6 +690,7 @@ pub struct MockOpenShell {
     guest_inventory_passes: Rc<RefCell<BTreeMap<String, VecDeque<GuestInventory>>>>,
     current_guest_inventory: Rc<RefCell<BTreeMap<String, GuestInventory>>>,
     guest_backup_streams: Rc<RefCell<BTreeMap<String, VecDeque<Vec<u8>>>>>,
+    guest_sync_calls: Rc<RefCell<Vec<String>>>,
     tool_versions: Option<String>,
 }
 
@@ -748,6 +750,7 @@ impl MockOpenShell {
             guest_inventory_passes: Rc::new(RefCell::new(BTreeMap::new())),
             current_guest_inventory: Rc::new(RefCell::new(BTreeMap::new())),
             guest_backup_streams: Rc::new(RefCell::new(BTreeMap::new())),
+            guest_sync_calls: Rc::new(RefCell::new(Vec::new())),
             tool_versions: None,
         })
     }
@@ -846,6 +849,10 @@ impl MockOpenShell {
             .or_default()
             .push_back(stream);
         self
+    }
+
+    pub fn guest_sync_calls(&self) -> Vec<String> {
+        self.guest_sync_calls.borrow().clone()
     }
 
     pub fn with_tool_versions(mut self, tool_versions: impl Into<String>) -> Self {
@@ -1001,6 +1008,13 @@ impl OpenShellAdapter for MockOpenShell {
                     })
             })
             .collect()
+    }
+
+    fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError> {
+        self.guest_sync_calls
+            .borrow_mut()
+            .push(instance_id.to_string());
+        Ok(())
     }
 
     fn stream_guest_backup(
@@ -1865,6 +1879,15 @@ impl OpenShellAdapter for RealOpenShell {
         )?;
 
         parse_guest_checksums(&output)
+    }
+
+    fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot sync an unsafe sandbox instance ID");
+        }
+
+        self.run_guest_command_for_exact_id(instance_id, vec!["sync".to_string()])?;
+        Ok(())
     }
 
     fn stream_guest_backup(

@@ -5,13 +5,14 @@ a fresh ODS-managed tier1 sandbox while preserving `/sandbox` user content. It w
 whether the gateway has zero, one, or many tier1 sandboxes.
 
 The command names below are the target `ods` interface described in [`ods.md`](ods.md). The named
-lifecycle is implemented, but this workflow is not runnable end-to-end until source-only backup,
-restore, and managed exact-ID deletion are implemented. The fixed-role migration path is legacy
-and is not part of this workflow.
+lifecycle and source-only backup are implemented, but this workflow is not runnable end-to-end
+until restore and managed exact-ID deletion are implemented. The fixed-role migration path is
+legacy and is not part of this workflow.
 
-Normal work uses an installed profile selected with `--profile <alias>` or `ODS_PROFILE`.
+Normal target work uses an installed profile selected with `--profile <alias>` or `ODS_PROFILE`.
 `--profile-path <directory>` is a development override that points directly at a profile directory
 for `migrate-legacy` development or local checkout testing; it is not an installed-profile alias.
+Backup itself is profile-free and can run before any profile is selected.
 
 ## 1. Baseline requirements
 
@@ -57,6 +58,8 @@ Archive SHA-256: sha256:...
 
 Save the backup ID. The source remains running and unchanged.
 
+No `ODS_PROFILE`, `--profile`, or `--profile-path` option is required for this step.
+
 ## 4. Create the managed target
 
 Use the stable logical name you want your tooling to retain. For the first migration this can also
@@ -71,7 +74,7 @@ ODS selects a unique immutable gateway physical name unless `--gateway-name` is 
 the logical name, physical name, exact instance ID, profile digest, image digest, policy, providers,
 and creation plan hash.
 
-## 5. Plan the restore
+## 5. Plan the restore (not yet implemented)
 
 ```text
 ods t1 preflight --backup <backup-id> --target-name tier
@@ -81,7 +84,7 @@ Review:
 
 - source and target exact instance IDs;
 - selected restore roots;
-- target-authoritative manifest files;
+- target-authoritative files derived from the selected target profile;
 - generated-state collisions;
 - credential-shaped exclusions;
 - blocking path, symlink, or special-file findings;
@@ -89,7 +92,7 @@ Review:
 
 Do not restore while the plan reports a hard blocker.
 
-## 6. Restore and verify
+## 6. Restore and verify (restore not yet implemented)
 
 ```text
 ods t1 restore --backup <backup-id> --target-name tier --plan-hash <plan-hash>

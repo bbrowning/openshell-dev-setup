@@ -11,13 +11,14 @@ legacy migration path is not the target.** Do not extend it with more path-speci
 
 The historical gate scripts and progress ledgers were removed so this document is the single
 source of truth. The named state and CLI vertical slice is implemented; the migration runbook is
-still blocked by source-only backup, restore, and managed exact-ID deletion.
+still blocked by restore and managed exact-ID deletion.
 
 The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
 It supports zero, one, or many tier1 records and the named lifecycle commands `list`, `show`,
-`create`, `rename`, `verify`, and `reconcile`. Schema-v1 host state is unsupported. The fixed-role
-plan, resume, delete, and migration commands remain legacy transition tools and are not used by
-the named model. Source-only backup, restore, and managed exact-ID deletion are not implemented.
+`create`, `rename`, `verify`, `reconcile`, and `backup`. Schema-v1 host state is unsupported. The
+fixed-role plan, resume, delete, and migration commands remain legacy transition tools and are
+not used by the named model. Profile-free source-only backup is implemented; restore and managed
+exact-ID deletion are not implemented.
 
 ## Profile selection
 
@@ -30,6 +31,10 @@ exact-instance safety checks.
 During the transition, a development profile may contain the checked-in schema-v1
 `ods.lock.yaml`; named commands roll that manifest up to one tier1 template. This manifest
 transition does not make schema-v1 host state acceptable.
+
+`backup` is profile-free. A profile describes the managed target and is selected when creating or
+verifying that target; restore preflight later uses the target's profile to classify source paths
+against target-managed files.
 
 ## Core model
 
@@ -113,14 +118,19 @@ ods t1 restore --backup <backup-id> --target-name <name> --plan-hash <plan-hash>
 ods t1 delete --name <name> --instance <exact-instance-id>
 ```
 
-`backup --instance` is the only command that intentionally accepts a foreign source. It never
-adopts or mutates that source. `delete` is available only for ODS-managed records and always
-requires the exact instance ID. Foreign sandboxes are retired with explicit operator-reviewed
-OpenShell commands after the managed replacement has been verified.
+`backup --instance` accepts any exact gateway source, managed or foreign. It never adopts or
+mutates the source. `delete` is available only for ODS-managed records and always requires the
+exact instance ID. Foreign sandboxes are retired with explicit operator-reviewed OpenShell
+commands after the managed replacement has been verified.
 
-`list`, `show`, and `rename` remain profile-free: they operate on host state and gateway summaries
-without loading a reviewed profile. `create`, `verify`, and `reconcile` require an explicit profile
-selection because they validate or execute the reviewed template.
+`backup --name` resolves exactly one complete ODS-managed record. `backup --instance` resolves the
+exact gateway ID without using a logical or physical name as an ownership signal. If the ID is
+present in tier1 state, ODS records the accepted backup metadata on that managed record; otherwise
+the source remains foreign and host state is unchanged.
+
+`list`, `show`, `rename`, and `backup` remain profile-free: they operate on host state and gateway
+summaries without loading a reviewed profile. `create`, `verify`, and `reconcile` require an
+explicit profile selection because they validate or execute the reviewed template.
 
 ## Safety invariants
 
@@ -129,8 +139,8 @@ selection because they validate or execute the reviewed template.
   ID and revalidate it immediately before each command.
 - Never assume there is only one tier1 sandbox.
 - Keep source and target records independent; `foo`, `bar`, and a foreign `tier` can coexist.
-- Bind every plan to the manifest digest, source instance ID, target instance ID, backup checksum,
-  and canonical plan hash.
+- Bind every restore plan to the target manifest digest, source instance ID, target instance ID,
+  backup checksum, and canonical plan hash.
 - Make backup manifests target-independent so a backup can be restored to any compatible managed
   tier1 target.
 - Store all state and backups under the host ODS state root with strict path, symlink, permission,
@@ -154,8 +164,11 @@ A backup records:
 - source inventory with regular-file checksums, modes, hard-link counts, and exact symlink targets,
 - the backup tar checksum and byte size,
 - excluded paths and exclusion reasons,
-- the profile/template manifest digest,
 - the quiescence protocol and pass hashes.
+
+The source backup manifest is schema v2. It is profile-independent and contains no target
+instance ID, target name, creation-plan hash, template digest, or profile manifest digest. The
+backup ID is the exact source instance ID plus the archive SHA-256.
 
 The source root is `/sandbox`. Regular files, directories, and symlinks are preserved. Devices,
 sockets, FIFOs, unreadable files, unsafe tar paths, and credential-shaped paths are blockers or
@@ -175,6 +188,10 @@ The consistency protocol is:
 This is a stable-inventory backup, not a filesystem snapshot. A source that keeps writing can make
 it fail; it cannot make it silently succeed. If OpenShell later exposes a stopped-sandbox snapshot
 API, it can replace steps 4–6 without changing the backup format.
+
+Backup preserves all non-credential source files, including files that a future target profile
+considers manifest-managed. Restore preflight performs profile-aware classification and preserves
+target-managed files; backup does not make that policy decision.
 
 ## Restore contract
 
@@ -243,8 +260,8 @@ source sandbox.
 3. **Complete: template profile** — add reusable tier1 templates and the legacy manifest roll-up.
 4. **Complete: named lifecycle** — implement `list`, `show`, `create`, `rename`, `verify`, and
    `reconcile` against arbitrary named records.
-5. **Source-only backup:** decouple backup from any target and implement the stable-inventory
-   contract.
+5. **Complete: source-only backup** — decouple backup from any target and implement the
+   stable-inventory contract.
 6. **Restore:** implement preflight, classified collision planning, plan-hash execution, and
    post-restore verification.
 7. **Replacement safety:** implement managed exact-ID delete and transactional retirement of old

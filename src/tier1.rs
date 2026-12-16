@@ -18,6 +18,7 @@ use crate::manifest::{
     Digest, Manifest as LegacyManifest, ManifestError, PolicyArtifact, PolicyVariant, Provider,
     Role as LegacyRole, RoleConfig as LegacyRoleConfig,
 };
+use crate::migration::{self, MigrationError};
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
     expected_vm_image_identity, GatewayLookupError, GatewaySandbox, OpenShellAdapter,
@@ -53,6 +54,8 @@ pub enum Tier1Error {
     Execution(#[from] ExecutionError),
     #[error(transparent)]
     Plan(#[from] plan::PlanError),
+    #[error(transparent)]
+    Migration(#[from] MigrationError),
     #[error("invalid tier1 state: {message}")]
     State { message: String },
     #[error("invalid tier1 template manifest: {message}")]
@@ -613,6 +616,53 @@ pub struct Tier1ReconciliationSummary {
     pub report: Tier1VerificationReport,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier1BackupSelector<'a> {
+    Name(&'a str),
+    Instance(&'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier1BackupSourceKind {
+    Managed,
+    Foreign,
+}
+
+impl Tier1BackupSourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::Foreign => "foreign",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tier1BackupSummary {
+    pub source_kind: Tier1BackupSourceKind,
+    pub logical_name: Option<String>,
+    pub gateway_name: String,
+    pub instance_id: String,
+    pub backup: migration::SourceBackup,
+}
+
+impl Tier1BackupSummary {
+    pub fn human_readable(&self) -> String {
+        let mut output = format!(
+            "Source classification: {}\nLogical name: {}\n",
+            self.source_kind.label(),
+            self.logical_name.as_deref().unwrap_or("none")
+        );
+        output.push_str(
+            &self
+                .backup
+                .manifest
+                .human_readable(&self.backup.archive_path),
+        );
+        output
+    }
+}
+
 pub fn list(
     store: &Tier1StateStore,
     adapter: &dyn OpenShellAdapter,
@@ -1055,6 +1105,112 @@ pub fn reconcile(
         reconciliation_plan_hash: reconciliation_plan.plan_hash,
         command_count: reconciliation_plan.commands.len(),
         report,
+    })
+}
+
+pub fn backup(
+    home: &Path,
+    selector: Tier1BackupSelector<'_>,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<Tier1BackupSummary, Tier1Error> {
+    let store = Tier1StateStore::for_home(home);
+    let _guard = store.inner.try_acquire_mutation_lock()?;
+    let mut state = store.read()?.unwrap_or_else(Tier1State::empty);
+
+    let (source_kind, logical_name, managed_sandbox, source_instance_id, source_gateway_name) =
+        match selector {
+            Tier1BackupSelector::Name(name) => {
+                let sandbox = state.find_by_name(name)?.clone();
+                if sandbox.transaction_phase != TransactionPhase::Complete {
+                    return invalid_lifecycle(format!(
+                        "sandbox '{}' is in an incomplete transaction phase",
+                        sandbox.name
+                    ));
+                }
+                (
+                    Tier1BackupSourceKind::Managed,
+                    Some(sandbox.name.clone()),
+                    Some(sandbox.clone()),
+                    sandbox.instance_id.clone(),
+                    sandbox.gateway_name.clone(),
+                )
+            }
+            Tier1BackupSelector::Instance(instance_id) => {
+                validate_instance_id(instance_id)?;
+                let summaries = adapter.list_sandboxes()?;
+                validate_gateway_summaries(&summaries)?;
+                let matches = summaries
+                    .iter()
+                    .filter(|summary| summary.id == instance_id)
+                    .collect::<Vec<_>>();
+                if matches.len() != 1 {
+                    return Err(Tier1Error::InstanceNotFound {
+                        instance_id: instance_id.to_string(),
+                    });
+                }
+                let summary = matches[0];
+                if let Some(sandbox) = state.find_by_instance(instance_id).ok().cloned() {
+                    if sandbox.transaction_phase != TransactionPhase::Complete {
+                        return invalid_lifecycle(format!(
+                            "sandbox '{}' is in an incomplete transaction phase",
+                            sandbox.name
+                        ));
+                    }
+                    (
+                        Tier1BackupSourceKind::Managed,
+                        Some(sandbox.name.clone()),
+                        Some(sandbox.clone()),
+                        instance_id.to_string(),
+                        sandbox.gateway_name.clone(),
+                    )
+                } else {
+                    if summary.phase != "Ready" {
+                        return invalid_lifecycle(format!(
+                            "sandbox '{instance_id}' has unsupported phase '{}'",
+                            summary.phase
+                        ));
+                    }
+                    (
+                        Tier1BackupSourceKind::Foreign,
+                        None,
+                        None,
+                        instance_id.to_string(),
+                        summary.name.clone(),
+                    )
+                }
+            }
+        };
+
+    let summaries = adapter.list_sandboxes()?;
+    validate_gateway_summaries(&summaries)?;
+    exact_gateway(&summaries, &source_instance_id, &source_gateway_name)?;
+    let backup = migration::source_backup(home, &source_instance_id, adapter)?;
+
+    if let Some(managed_id) = managed_sandbox
+        .as_ref()
+        .map(|sandbox| sandbox.managed_id.clone())
+    {
+        let target = state
+            .sandboxes
+            .iter_mut()
+            .find(|sandbox| sandbox.managed_id == managed_id)
+            .ok_or(Tier1Error::ManagedIdNotFound { managed_id })?;
+        let timestamp = Timestamp::now()?;
+        target.backup = Some(BackupMetadata {
+            backup_id: backup.manifest.backup_id.clone(),
+            checksum: backup.manifest.archive_sha256.clone(),
+            created_at: timestamp,
+        });
+        target.updated_at = timestamp;
+        store.write(&state)?;
+    }
+
+    Ok(Tier1BackupSummary {
+        source_kind,
+        logical_name,
+        gateway_name: source_gateway_name.clone(),
+        instance_id: source_instance_id.clone(),
+        backup,
     })
 }
 

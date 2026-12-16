@@ -157,11 +157,14 @@ enum Tier1Command {
         #[arg(long)]
         backup_sha256: String,
     },
-    /// Create and verify a quiesced foreign-to-managed default backup
+    /// Create and verify a target-independent tier1 source backup
     Backup {
+        /// Exact ODS-managed logical sandbox name
+        #[arg(long)]
+        name: Option<String>,
         /// Exact foreign gateway sandbox instance ID
         #[arg(long)]
-        instance: String,
+        instance: Option<String>,
     },
 }
 
@@ -234,7 +237,7 @@ fn profile_selection_error(
 fn host_config_error(home: &std::path::Path) -> String {
     let path = home.join(".config/ods/config.yaml");
     format!(
-        "Failed to load the ODS host configuration.\nPath: {}\nReason: the configuration is missing, unreadable, or invalid.\nFix: create the file with directory mode 0700 and file mode 0600, then rerun with --profile <alias>.\n",
+        "Failed to load the ODS host configuration.\nPath: {}\nReason: the configuration is missing, unreadable, or invalid.\nFix: create the file with directory mode 0700 and file mode 0600, then rerun the command.\n",
         path.display()
     )
 }
@@ -421,8 +424,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 backup_sha256,
             } => run_migration_plan(&selection, &instance, &backup_sha256)
                 .map(|output| print!("{output}")),
-            Tier1Command::Backup { instance } => {
-                run_backup(&selection, &instance).map(|output| print!("{output}"))
+            Tier1Command::Backup { name, instance } => {
+                run_backup(name.as_deref(), instance.as_deref()).map(|output| print!("{output}"))
             }
         },
     }
@@ -764,24 +767,28 @@ fn run_migration_preflight(
     Ok(preflight.human_readable())
 }
 
-fn run_backup(selection: &ProfileSelection, instance_id: &str) -> Result<String, String> {
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+fn run_backup(name: Option<&str>, instance_id: Option<&str>) -> Result<String, String> {
+    let selector = match (name, instance_id) {
+        (Some(_), Some(_)) => return Err("--name and --instance cannot be combined".to_string()),
+        (Some(name), None) => tier1::Tier1BackupSelector::Name(name),
+        (None, Some(instance_id)) => tier1::Tier1BackupSelector::Instance(instance_id),
+        (None, None) => return Err("one of --name or --instance is required".to_string()),
+    };
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let repository_root = std::env::current_dir().map_err(|_| {
+        "Failed to create the tier1 backup.\nReason: the current working directory is unavailable.\nFix: rerun the command from an accessible working directory.\n".to_string()
+    })?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let backup = migration::quiesced_backup(
-        &repository_root,
-        &manifest,
-        &host_config,
-        &home,
-        instance_id,
-        &adapter,
-    )
-    .map_err(|error| error.to_string())?;
+    let backup = tier1::backup(&home, selector, &adapter).map_err(|error| {
+        tier1_failure("create the tier1 backup", &repository_root, &home, error)
+    })?;
 
-    Ok(backup.manifest.human_readable(&backup.archive_path))
+    Ok(backup.human_readable())
 }
 
 fn run_migration_plan(
@@ -1022,13 +1029,14 @@ mod tests {
         let cli = Cli::try_parse_from(["ods", "t1", "backup", "--instance", "foreign-instance"])
             .expect("backup command should parse");
         let Command::T1 {
-            command: Tier1Command::Backup { instance },
+            command: Tier1Command::Backup { name, instance },
         } = cli.command
         else {
             panic!("expected tier1 backup command");
         };
 
-        assert_eq!(instance, "foreign-instance");
+        assert_eq!(instance.as_deref(), Some("foreign-instance"));
+        assert_eq!(name, None);
     }
 
     #[test]
