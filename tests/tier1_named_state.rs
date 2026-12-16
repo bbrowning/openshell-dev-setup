@@ -199,6 +199,40 @@ fn state_indexes_fail_closed_on_duplicate_names_instances_and_managed_ids() {
 }
 
 #[test]
+fn name_lookup_fails_closed_on_ambiguity() {
+    let mut state = Tier1State::empty();
+    let mut first = Tier1Sandbox {
+        managed_id: managed_id('a'),
+        name: "foo".to_string(),
+        gateway_name: "ods-foo".to_string(),
+        instance_id: "instance-1".to_string(),
+        provenance: Provenance::OdsCreated,
+        transaction_phase: TransactionPhase::Complete,
+        manifest_digest: digest('0'),
+        template_name: "tier1".to_string(),
+        template_digest: digest('3'),
+        plan_hash: Some(digest('1')),
+        resolved_image_digest: digest('2'),
+        provider_identities: Vec::new(),
+        approved_requests: Vec::new(),
+        backup: None,
+        created_at: timestamp(),
+        updated_at: timestamp(),
+    };
+    let second = {
+        first.managed_id = managed_id('b');
+        first.instance_id = "instance-2".to_string();
+        first.clone()
+    };
+    state.sandboxes = vec![first, second];
+
+    assert!(matches!(
+        state.find_by_name("foo"),
+        Err(Tier1Error::NameAmbiguous { .. })
+    ));
+}
+
+#[test]
 fn legacy_manifest_rolls_up_to_one_reusable_template() {
     let repository_root = PathBuf::from(REPOSITORY_ROOT);
     let legacy = Manifest::load(&repository_root).expect("legacy manifest");

@@ -1,0 +1,6 @@
+foreign foreign-sandbox
+  name: foreign-sandbox
+  gateway name: foreign-sandbox
+  instance ID: foreign-instance
+  phase: Ready
+  attached providers: 

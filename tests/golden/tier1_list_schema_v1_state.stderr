@@ -1,0 +1,6 @@
+error: Failed to list tier1 sandboxes.
+Profile: <REPOSITORY_ROOT>
+State: <HOME>/.local/state/ods/state.yaml
+Reason: invalid tier1 state: tier1 state uses schema v1; named lifecycle requires schema v2 state
+Fix: remove <HOME>/.local/state/ods/state.yaml only if it has no surviving managed records, then rerun 'ods t1 list --profile <alias>'
+

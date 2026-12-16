@@ -1,0 +1,6 @@
+error: Failed to list tier1 sandboxes.
+Profile: <REPOSITORY_ROOT>
+State: <HOME>/.local/state/ods/state.yaml
+Reason: OpenShell command failed: 'openshell sandbox list -o json --page-size 100 --workspace default --color never' failed with status 2: mock gateway failure
+Fix: run 'ods t1 list --profile <alias>' and resolve the reported profile or state issue
+

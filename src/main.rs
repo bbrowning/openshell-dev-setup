@@ -1,8 +1,10 @@
 use clap::{Parser, Subcommand};
 use ods::{
+    host_state::HostStateError,
     lifecycle,
     manifest::{Digest, Manifest, Role as ManifestRole},
     migration, plan, profile, status, tier1,
+    tier1::Tier1Error,
 };
 use std::path::PathBuf;
 
@@ -186,6 +188,114 @@ struct ProfileSelection {
     profile_path: Option<PathBuf>,
 }
 
+fn profile_selection_error(
+    selection: &ProfileSelection,
+    home: &std::path::Path,
+    _error: profile::ProfileError,
+) -> String {
+    let requested = if let Some(path) = &selection.profile_path {
+        format!("--profile-path {}", path.display())
+    } else if let Some(alias) = &selection.profile {
+        format!("--profile {alias}")
+    } else {
+        "no --profile, --profile-path, or ODS_PROFILE".to_string()
+    };
+    let reason = if selection.profile_path.is_none() && selection.profile.is_none() {
+        "no profile selected".to_string()
+    } else {
+        "the selected profile could not be loaded or validated".to_string()
+    };
+    let fix = if selection.profile_path.is_none() && selection.profile.is_none() {
+        "set ODS_PROFILE or pass --profile <alias> for installed work; use --profile-path <directory> only for a development profile".to_string()
+    } else if selection.profile_path.is_some() {
+        format!(
+            "run 'ods profile validate {}' and fix the development profile",
+            selection
+                .profile_path
+                .as_ref()
+                .expect("checked profile path")
+                .display()
+        )
+    } else {
+        "run 'ods profile list' and pass --profile <alias>".to_string()
+    };
+    let path = selection
+        .profile_path
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| home.join(".config/ods/profiles.yaml").display().to_string());
+
+    format!(
+        "Failed to select an ODS profile.\nRequested: {requested}\nPath: {path}\nReason: {reason}\nFix: {fix}\n"
+    )
+}
+
+fn host_config_error(home: &std::path::Path) -> String {
+    let path = home.join(".config/ods/config.yaml");
+    format!(
+        "Failed to load the ODS host configuration.\nPath: {}\nReason: the configuration is missing, unreadable, or invalid.\nFix: create the file with directory mode 0700 and file mode 0600, then rerun with --profile <alias>.\n",
+        path.display()
+    )
+}
+
+fn home_directory_error() -> String {
+    "Failed to locate the user home directory.\nReason: HOME is not set.\nFix: set HOME to the user's home directory and rerun the command.\n".to_string()
+}
+
+fn tier1_failure(
+    operation: &str,
+    repository_root: &std::path::Path,
+    home: &std::path::Path,
+    error: Tier1Error,
+) -> String {
+    let state_path = home.join(".local/state/ods/state.yaml");
+    let reason = match &error {
+        Tier1Error::NameNotFound { name } => {
+            format!("no managed tier1 sandbox has logical name '{name}'")
+        }
+        Tier1Error::NameAmbiguous { name } => {
+            format!("more than one managed tier1 sandbox has logical name '{name}'")
+        }
+        Tier1Error::HostState(HostStateError::Yaml(_)) => {
+            "the tier1 state file is not valid YAML".to_string()
+        }
+        Tier1Error::Yaml(_) => "the tier1 template manifest is not valid YAML".to_string(),
+        Tier1Error::Json(_) => "the tier1 template or plan data is not valid JSON".to_string(),
+        Tier1Error::Toml(_) => "the tier1 pinned mise configuration is not valid TOML".to_string(),
+        Tier1Error::Manifest(_) => "the tier1 template manifest is invalid".to_string(),
+        Tier1Error::Plan(_) => "the tier1 creation plan is invalid".to_string(),
+        error => error.to_string(),
+    };
+    let fix = match &error {
+        Tier1Error::NameNotFound { .. } => {
+            "run 'ods t1 list --profile <alias>' and pass an existing exact --name".to_string()
+        }
+        Tier1Error::NameAmbiguous { .. } => {
+            "run 'ods t1 list --profile <alias>' and repair the state so every logical name is unique".to_string()
+        }
+        Tier1Error::HostState(HostStateError::Yaml(_)) => {
+            format!("inspect {}; remove it only if it has no surviving managed records, then rerun 'ods t1 list --profile <alias>'", state_path.display())
+        }
+        Tier1Error::Yaml(_) => format!(
+            "run 'ods profile validate {}' and fix the tier1 template manifest",
+            repository_root.display()
+        ),
+        Tier1Error::State { message } if message.contains("schema v1") => {
+            format!("remove {} only if it has no surviving managed records, then rerun 'ods t1 list --profile <alias>'", state_path.display())
+        }
+        Tier1Error::State { message } if message.contains("duplicate logical name") => {
+            "repair the state so every logical name is unique, then rerun 'ods t1 list --profile <alias>'".to_string()
+        }
+        _ => "run 'ods t1 list --profile <alias>' and resolve the reported profile or state issue".to_string(),
+    };
+
+    format!(
+        "Failed to {operation}.\nProfile: {}\nState: {}\nReason: {reason}\nFix: {fix}\n",
+        repository_root.display(),
+        state_path.display()
+    )
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let command = cli.command;
     let selection = ProfileSelection {
@@ -200,9 +310,11 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Status => run_status(&selection).map(|output| print!("{output}")),
         Command::T1 { command } => match command {
             Tier1Command::List { managed, foreign } => {
-                run_tier1_list(managed, foreign).map(|output| print!("{output}"))
+                run_tier1_list(&selection, managed, foreign).map(|output| print!("{output}"))
             }
-            Tier1Command::Show { name } => run_tier1_show(&name).map(|output| print!("{output}")),
+            Tier1Command::Show { name } => {
+                run_tier1_show(&selection, &name).map(|output| print!("{output}"))
+            }
             Tier1Command::Plan { role } => {
                 render_plan(&selection, role).map(|output| print!("{output}"))
             }
@@ -211,7 +323,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     .map(|output| print!("{output}"))
             }
             Tier1Command::Rename { name, to } => {
-                run_tier1_rename(&name, &to).map(|output| print!("{output}"))
+                run_tier1_rename(&selection, &name, &to).map(|output| print!("{output}"))
             }
             Tier1Command::Resume { role } => {
                 run_resume(&selection, role).map(|output| print!("{output}"))
@@ -297,8 +409,12 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
     }
 }
 
-fn run_tier1_list(managed: bool, foreign: bool) -> Result<String, String> {
-    let (repository_root, home, host_config) = runtime_context()?;
+fn run_tier1_list(
+    selection: &ProfileSelection,
+    managed: bool,
+    foreign: bool,
+) -> Result<String, String> {
+    let (repository_root, _templates, home, host_config) = named_context(selection)?;
     let store = tier1::Tier1StateStore::for_home(&home);
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
@@ -309,9 +425,16 @@ fn run_tier1_list(managed: bool, foreign: bool) -> Result<String, String> {
         (true, false) => tier1::Tier1ListFilter::Managed,
         (false, true) => tier1::Tier1ListFilter::Foreign,
         (false, false) => tier1::Tier1ListFilter::All,
-        (true, true) => return Err("--managed and --foreign cannot be combined".to_string()),
+        (true, true) => {
+            return Err(format!(
+                "Failed to list tier1 sandboxes.\nProfile: {}\nState: {}\nReason: --managed and --foreign cannot be combined.\nFix: run 'ods t1 list --profile <alias>' with either --managed or --foreign, not both.\n",
+                repository_root.display(),
+                home.join(".local/state/ods/state.yaml").display()
+            ));
+        }
     };
-    let entries = tier1::list(&store, &adapter, filter).map_err(|error| error.to_string())?;
+    let entries = tier1::list(&store, &adapter, filter)
+        .map_err(|error| tier1_failure("list tier1 sandboxes", &repository_root, &home, error))?;
     if entries.is_empty() {
         return Ok("No tier1 sandboxes.\n".to_string());
     }
@@ -332,15 +455,16 @@ fn run_tier1_list(managed: bool, foreign: bool) -> Result<String, String> {
     Ok(output)
 }
 
-fn run_tier1_show(name: &str) -> Result<String, String> {
-    let (repository_root, home, host_config) = runtime_context()?;
+fn run_tier1_show(selection: &ProfileSelection, name: &str) -> Result<String, String> {
+    let (repository_root, _templates, home, host_config) = named_context(selection)?;
     let store = tier1::Tier1StateStore::for_home(&home);
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let record = tier1::show(&store, &adapter, name).map_err(|error| error.to_string())?;
+    let record = tier1::show(&store, &adapter, name)
+        .map_err(|error| tier1_failure("show the tier1 sandbox", &repository_root, &home, error))?;
     let sandbox = record.sandbox;
 
     Ok(format!(
@@ -385,7 +509,7 @@ fn run_tier1_create(
         &adapter,
         &adapter,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| tier1_failure("create the tier1 sandbox", &repository_root, &home, error))?;
 
     Ok(format!(
         "Tier1 {} create reached the verifying phase.\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --name {}\n",
@@ -398,10 +522,16 @@ fn run_tier1_create(
     ))
 }
 
-fn run_tier1_rename(name: &str, new_name: &str) -> Result<String, String> {
-    let home = home_directory()?;
+fn run_tier1_rename(
+    selection: &ProfileSelection,
+    name: &str,
+    new_name: &str,
+) -> Result<String, String> {
+    let (repository_root, _templates, home, _host_config) = named_context(selection)?;
     let store = tier1::Tier1StateStore::for_home(&home);
-    let sandbox = tier1::rename(&store, name, new_name).map_err(|error| error.to_string())?;
+    let sandbox = tier1::rename(&store, name, new_name).map_err(|error| {
+        tier1_failure("rename the tier1 sandbox", &repository_root, &home, error)
+    })?;
 
     Ok(format!(
         "Tier1 rename complete.\nManaged ID: {}\nOld name: {}\nNew name: {}\nInstance ID: {}\n",
@@ -451,7 +581,7 @@ fn run_tier1_verify(selection: &ProfileSelection, name: &str) -> Result<String, 
         &adapter,
         name,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| tier1_failure("verify the tier1 sandbox", &repository_root, &home, error))?;
     let output = report.human_readable();
 
     if report.status != tier1::Tier1VerificationStatus::Healthy {
@@ -640,20 +770,13 @@ fn named_context(
     ),
     String,
 > {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
     let repository_root = selected_profile_root(selection)?.root().to_path_buf();
     let templates = tier1::Tier1TemplateManifest::load_transitional(&repository_root)
-        .map_err(|error| error.to_string())?;
-    let home = home_directory()?;
-    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
+        .map_err(|error| tier1_failure("load the tier1 profile", &repository_root, &home, error))?;
 
     Ok((repository_root, templates, home, host_config))
-}
-
-fn runtime_context() -> Result<(PathBuf, PathBuf, plan::HostConfig), String> {
-    let home = home_directory()?;
-    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
-    let repository_root = std::env::current_dir().map_err(|error| error.to_string())?;
-    Ok((repository_root, home, host_config))
 }
 
 fn run_status(selection: &ProfileSelection) -> Result<String, String> {
@@ -704,24 +827,29 @@ fn selected_profile_root(
     let home = home_directory()?;
     if let Some(path) = &selection.profile_path {
         let root = path.clone();
-        let (_, digest) =
-            profile::validate_profile_path(&root).map_err(|error| error.to_string())?;
+        let (_, digest) = profile::validate_profile_path(&root)
+            .map_err(|error| profile_selection_error(selection, &home, error))?;
         return Ok(profile::InstalledProfile::development(root, digest));
     }
 
     let alias = selection.profile.as_deref().ok_or_else(|| {
-        "no profile selected; use --profile <alias>, ODS_PROFILE, or --profile-path <directory>"
-            .to_string()
+        profile_selection_error(
+            selection,
+            &home,
+            profile::ProfileError::Validation {
+                message: String::new(),
+            },
+        )
     })?;
     profile::ProfileStore::load(&home)
         .and_then(|store| store.resolve(&home, alias))
-        .map_err(|error| error.to_string())
+        .map_err(|error| profile_selection_error(selection, &home, error))
 }
 
 fn home_directory() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set".to_string())
+        .ok_or_else(home_directory_error)
 }
 
 #[cfg(test)]

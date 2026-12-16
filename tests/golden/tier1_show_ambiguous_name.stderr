@@ -1,0 +1,6 @@
+error: Failed to show the tier1 sandbox.
+Profile: <REPOSITORY_ROOT>
+State: <HOME>/.local/state/ods/state.yaml
+Reason: invalid tier1 state: duplicate logical name 'shared'
+Fix: repair the state so every logical name is unique, then rerun 'ods t1 list --profile <alias>'
+

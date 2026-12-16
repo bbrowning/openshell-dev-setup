@@ -1,0 +1,6 @@
+error: Failed to select an ODS profile.
+Requested: no --profile, --profile-path, or ODS_PROFILE
+Path: <HOME>/.config/ods/profiles.yaml
+Reason: no profile selected
+Fix: set ODS_PROFILE or pass --profile <alias> for installed work; use --profile-path <directory> only for a development profile
+

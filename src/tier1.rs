@@ -59,6 +59,8 @@ pub enum Tier1Error {
     Template { message: String },
     #[error("tier1 sandbox name '{name}' is not managed")]
     NameNotFound { name: String },
+    #[error("tier1 sandbox name '{name}' is ambiguous")]
+    NameAmbiguous { name: String },
     #[error("tier1 managed ID '{managed_id}' is not managed")]
     ManagedIdNotFound { managed_id: String },
     #[error("tier1 instance ID '{instance_id}' is not managed")]
@@ -201,7 +203,9 @@ impl Tier1State {
             });
         };
         if matches.next().is_some() {
-            return invalid_state(format!("logical name '{name}' is ambiguous"));
+            return Err(Tier1Error::NameAmbiguous {
+                name: name.to_string(),
+            });
         }
         Ok(sandbox)
     }
