@@ -1204,18 +1204,13 @@ fn expected_provider_identities(
         .ok_or_else(|| Tier1Error::Validation {
             message: "template execution manifest has no role".to_string(),
         })?;
-    role.providers
-        .iter()
-        .map(|provider| {
-            plan::rendered_provider_identity(
-                repository_root,
-                &plan.execution_manifest,
-                provider,
-                host_config,
-            )
-            .map_err(Tier1Error::Plan)
-        })
-        .collect()
+    plan::rendered_provider_identities(
+        repository_root,
+        &plan.execution_manifest,
+        &role.providers,
+        host_config,
+    )
+    .map_err(Tier1Error::Plan)
 }
 
 fn template_policy(templates: &Tier1TemplateManifest) -> Result<&PolicyArtifact, Tier1Error> {

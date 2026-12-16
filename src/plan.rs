@@ -750,6 +750,20 @@ pub fn rendered_provider_identity(
     })
 }
 
+pub(crate) fn rendered_provider_identities(
+    repository_root: &Path,
+    manifest: &Manifest,
+    providers: &[crate::manifest::Provider],
+    host_config: &HostConfig,
+) -> Result<Vec<ProviderIdentity>, PlanError> {
+    providers
+        .iter()
+        .map(|provider| {
+            rendered_provider_identity(repository_root, manifest, provider, host_config)
+        })
+        .collect()
+}
+
 impl Plan {
     pub fn human_readable(&self) -> String {
         let mut output = String::new();

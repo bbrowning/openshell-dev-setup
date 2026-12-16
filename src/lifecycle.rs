@@ -1232,12 +1232,11 @@ fn expected_provider_identities(
             ),
         })?;
 
-    role_config
-        .providers
-        .iter()
-        .map(|provider| {
-            plan::rendered_provider_identity(repository_root, manifest, provider, host_config)
-                .map_err(LifecycleError::Plan)
-        })
-        .collect()
+    plan::rendered_provider_identities(
+        repository_root,
+        manifest,
+        &role_config.providers,
+        host_config,
+    )
+    .map_err(LifecycleError::Plan)
 }
