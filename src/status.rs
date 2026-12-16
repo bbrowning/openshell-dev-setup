@@ -80,6 +80,62 @@ mod tests {
     }
 
     #[test]
+    fn guest_backup_script_excludes_sensitive_files_but_keeps_directories() {
+        let root = tempfile::tempdir().expect("temporary guest root");
+        let root_path = root.path().join("sandbox");
+        fs::create_dir_all(root_path.join(".ssh")).expect("ssh directory");
+        fs::create_dir_all(root_path.join("project")).expect("project directory");
+        for (path, contents) in [
+            ("normal.txt", "normal"),
+            ("Tokenized.txt", "not exact token"),
+            ("api_key_allocation_pins.rs", "source code"),
+            ("my_api_key_notes.md", "notes"),
+            (".ssh/id_rsa", "secret"),
+            (".env", "secret"),
+            ("foo-token.txt", "secret"),
+            ("certificate.pem", "secret"),
+            ("UPPERCASE.PEM", "secret"),
+            (".ENV.PRODUCTION", "secret"),
+        ] {
+            fs::write(root_path.join(path), contents).expect("test file");
+        }
+
+        let script = guest_backup_script(&root_path.display().to_string(), &[]);
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("backup stream");
+        assert!(output.status.success(), "{output:?}");
+
+        let mut archive = tar::Archive::new(output.stdout.as_slice());
+        let paths = archive
+            .entries()
+            .expect("archive entries")
+            .map(|entry| {
+                let entry = entry.expect("archive entry");
+                entry.path().expect("archive path").to_path_buf()
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(paths.contains(Path::new("./.ssh")));
+        assert!(paths.contains(Path::new("./project")));
+        assert!(paths.contains(Path::new("./normal.txt")));
+        assert!(paths.contains(Path::new("./Tokenized.txt")));
+        for excluded in [
+            "./api_key_allocation_pins.rs",
+            "./my_api_key_notes.md",
+            "./.ssh/id_rsa",
+            "./.env",
+            "./foo-token.txt",
+            "./certificate.pem",
+            "./UPPERCASE.PEM",
+            "./.ENV.PRODUCTION",
+        ] {
+            assert!(!paths.contains(Path::new(excluded)), "{excluded} archived");
+        }
+    }
+
+    #[test]
     fn parse_guest_checksums_canonicalizes_record_order() {
         let first = format!("{:x}", Sha256::digest(b"first"));
         let second = format!("{:x}", Sha256::digest(b"second"));
@@ -109,7 +165,7 @@ mod tests {
         let managed_path = root_path.join("managed.txt");
         fs::write(&managed_path, "managed").expect("managed file");
 
-        let script = guest_checksum_script(
+        let script = guest_checksum_stream_script(
             &root_path.display().to_string(),
             &[managed_path.display().to_string()],
         );
@@ -133,6 +189,154 @@ mod tests {
                 root_path.join("normal.txt").display().to_string(),
             ])
         );
+    }
+
+    #[test]
+    fn guest_credential_regex_matches_the_rust_predicate() {
+        let exclusions = guest_find_exclusions(&[]);
+        let regex_argument = exclusions
+            .iter()
+            .find(|exclusion| exclusion.starts_with("-iregex "))
+            .expect("credential regex");
+        let pattern = regex_argument
+            .trim_start_matches("-iregex '")
+            .trim_end_matches('\'');
+        let regex = regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+            .expect("credential regex");
+
+        let tokens = [
+            "token",
+            "tokens",
+            "secret",
+            "secrets",
+            "credential",
+            "credentials",
+            "password",
+            "apikey",
+            "api_key",
+        ];
+        let delimiters = ["", "-", "_", ".", " ", "/"];
+        let prefixes = ["", "project/", "my-project/"];
+        let suffixes = ["", "-notes.md", "_allocation_pins.rs", ".txt", "/nested.rs"];
+        let mut corpus = BTreeSet::new();
+        for token in tokens {
+            for case in [token, token.to_uppercase().as_str()] {
+                for before in delimiters {
+                    for after in delimiters {
+                        for prefix in prefixes {
+                            for suffix in suffixes {
+                                corpus.insert(format!("{prefix}{before}{case}{after}{suffix}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        corpus.insert("/sandbox/Tokenized.txt".to_string());
+        corpus.insert(
+            "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs"
+                .to_string(),
+        );
+        corpus.insert("/sandbox/my_api_key_notes.md".to_string());
+
+        for path in corpus {
+            assert_eq!(
+                regex.is_match(&path),
+                is_credential_shaped_guest_path(&path),
+                "classification disagreement for {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn guest_streams_force_byte_order_sorting() {
+        let inventory_script = guest_inventory_stream_script("/sandbox");
+        let checksum_script = guest_checksum_stream_script("/sandbox", &[]);
+        let backup_script = guest_backup_script("/sandbox", &[]);
+
+        assert!(inventory_script.contains("LC_ALL=C /usr/bin/sort"));
+        assert!(checksum_script.contains("LC_ALL=C /usr/bin/sort"));
+        assert!(backup_script.contains("LC_ALL=C /usr/bin/sort"));
+    }
+
+    #[test]
+    fn guest_inventory_stream_script_frames_and_sorts_records() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("temporary guest root");
+        let root_path = root.path().join("sandbox");
+        fs::create_dir_all(root_path.join("project")).expect("project directory");
+        fs::write(root_path.join("alpha.txt"), b"inventory").expect("first file");
+        fs::hard_link(
+            root_path.join("alpha.txt"),
+            root_path.join("project/beta.txt"),
+        )
+        .expect("hard link");
+        std::os::unix::fs::symlink("../alpha.txt", root_path.join("project/symlink"))
+            .expect("symlink");
+
+        let script = guest_inventory_stream_script(&root_path.display().to_string());
+        let output = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("inventory stream");
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.ends_with(b"\0"), "{output:?}");
+        let records = String::from_utf8(
+            output
+                .stdout
+                .strip_suffix(b"\0")
+                .expect("NUL terminator")
+                .to_vec(),
+        )
+        .expect("inventory output is UTF-8")
+        .split('\0')
+        .map(|record| {
+            record
+                .split('\u{1e}')
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+
+        let expected_paths = [
+            root_path.clone(),
+            root_path.join("alpha.txt"),
+            root_path.join("project"),
+            root_path.join("project/beta.txt"),
+            root_path.join("project/symlink"),
+        ];
+        assert_eq!(records.len(), expected_paths.len(), "{records:?}");
+        for (record, path) in records.iter().zip(expected_paths) {
+            let metadata = fs::symlink_metadata(&path).expect("path metadata");
+            let mode = metadata.permissions().mode() & 0o777;
+            let expected = [
+                path.display().to_string(),
+                if metadata.file_type().is_symlink() {
+                    "l".to_string()
+                } else if metadata.is_dir() {
+                    "d".to_string()
+                } else {
+                    "f".to_string()
+                },
+                metadata.len().to_string(),
+                format!("{mode:o}"),
+                metadata.nlink().to_string(),
+                metadata.dev().to_string(),
+                if metadata.file_type().is_symlink() {
+                    fs::read_link(&path)
+                        .expect("symlink target")
+                        .display()
+                        .to_string()
+                } else {
+                    String::new()
+                },
+            ];
+            assert_eq!(record, &expected, "{}", path.display());
+        }
     }
 }
 
@@ -2154,13 +2358,10 @@ impl OpenShellAdapter for RealOpenShell {
         instance_id: &str,
         writer: &mut dyn Write,
     ) -> Result<(), StatusError> {
+        let script = guest_inventory_stream_script("/sandbox");
         self.run_guest_stream_for_exact_id(
             instance_id,
-            vec![
-                "/bin/sh".to_string(),
-                "-c".to_string(),
-                "/usr/bin/find /sandbox -xdev -printf '%p\\036%y\\036%s\\036%m\\036%n\\036%D\\036%l\\0' | /usr/bin/sort -z -S 64M".to_string(),
-            ],
+            vec!["/bin/sh".to_string(), "-c".to_string(), script],
             writer,
         )
     }
@@ -2412,12 +2613,20 @@ fn guest_checksum_script(root: &str, managed_exclusions: &[String]) -> String {
     )
 }
 
+fn guest_inventory_stream_script(root: &str) -> String {
+    let quoted_root = shell_single_quote(root);
+
+    format!(
+        "/usr/bin/find {quoted_root} -xdev -printf '%p\\036%y\\036%s\\036%m\\036%n\\036%D\\036%l\\0' | LC_ALL=C /usr/bin/sort -z -S 64M"
+    )
+}
+
 fn guest_checksum_stream_script(root: &str, managed_exclusions: &[String]) -> String {
     let quoted_root = shell_single_quote(root);
     let exclusions = guest_find_exclusions(managed_exclusions);
 
     format!(
-        "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | /usr/bin/sort -z -S 64M | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
+        "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
         exclusions.join(" -o ")
     )
 }
@@ -2436,7 +2645,7 @@ fn guest_backup_script(root: &str, managed_exclusions: &[String]) -> String {
     );
 
     format!(
-        "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | /usr/bin/sort -z -S 64M | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
+        "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | LC_ALL=C /usr/bin/sort -z -S 64M | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
         exclusions.join(" -o ")
     )
 }

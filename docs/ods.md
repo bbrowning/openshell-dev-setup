@@ -198,9 +198,27 @@ Source backup has no file-count cap. Metadata, checksums, archive creation, arch
 and drift comparison stream one record at a time; growth is bounded by available host disk, guest
 sort capacity, and time rather than an inventory-entry limit.
 
-Backup preserves all non-credential source files, including files that a future target profile
-considers manifest-managed. Restore preflight performs profile-aware classification and preserves
-target-managed files; backup does not make that policy decision.
+Credential-shaped source files and symlinks are recorded in `excluded.jsonl`, are absent from
+`backup.tar`, and will not be restored. The conservative matcher may exclude benign files whose
+path components contain delimited `token`, `secret`, `credential`, `password`, `apikey`, or
+`api_key` names. Backup preserves all other source files, including files that a future target
+profile considers manifest-managed. Restore preflight performs profile-aware classification and
+preserves target-managed files; backup does not make that policy decision.
+
+Source backup has these operational limits:
+
+- A nested directory on a different device under `/sandbox` fails closed; remove the mount before
+  backing up the source.
+- Paths and symlink targets must be valid UTF-8 and cannot contain control characters. A `0x1e`
+  byte also cannot be represented in inventory framing.
+- Symlinks are recorded but not archived. A future restore recreates them from recorded targets.
+- Hard-linked regular files are archived as independent regular files.
+- Extended attributes and POSIX ACLs are not preserved.
+- Drift checks compare paths, file types, sizes, modes, and content checksums, but not mtimes.
+- Credential-shaped directories can still appear in the archive as empty directories.
+- The stable-inventory protocol performs approximately four to five full tree reads and three guest
+  SHA-256 passes. It can take minutes for hundreds of thousands of entries and hours for tens of
+  millions. Guest sorting uses a 64 MiB buffer and can spill into guest `/tmp`.
 
 ## Restore contract
 

@@ -56,12 +56,31 @@ Archive: ~/.local/state/ods/backups/tier1/<backup-id>/backup.tar
 Archive SHA-256: sha256:...
 Inventory: inventory.bin
 Inventory SHA-256: sha256:...
+Excluded manifest: ~/.local/state/ods/backups/tier1/<backup-id>/excluded.jsonl
 ```
 
 Save the backup ID. The source remains running and unchanged.
 
+Credential-shaped files and symlinks are listed in `excluded.jsonl`, are absent from `backup.tar`,
+and are permanently absent from the target unless you handle them outside ODS. The conservative
+matcher may exclude benign files whose path components contain delimited `token`, `secret`,
+`credential`, `password`, `apikey`, or `api_key` names; review the excluded manifest before any
+future restore.
+
 The source backup has no file-count cap; large inventories stream to sidecars and are verified one
-record at a time.
+record at a time. This is a stable-inventory backup, not a filesystem snapshot:
+
+- a nested mount under `/sandbox` on a different device fails closed; remove the mount first;
+- paths and symlink targets must be valid UTF-8 and cannot contain control characters, including a
+  `0x1e` inventory delimiter;
+- symlinks are recorded but not archived, while a future restore can recreate them from targets;
+- hard links are archived as independent regular files;
+- extended attributes and ACLs are not preserved;
+- drift checks use paths, file types, sizes, modes, and checksums, but not mtimes;
+- credential-shaped directories may remain in the archive as empty directories;
+- the protocol performs approximately four to five tree reads and three guest SHA-256 passes, so it
+  can take minutes at hundreds of thousands of entries and hours at tens of millions;
+- guest sorting uses a 64 MiB buffer and may spill into guest `/tmp`.
 
 No `ODS_PROFILE`, `--profile`, or `--profile-path` option is required for this step.
 

@@ -36,6 +36,8 @@ pub enum MigrationError {
     Toml(#[from] toml::de::Error),
     #[error("tier1 migration preflight is invalid: {message}")]
     Validation { message: String },
+    #[error("tier1 source backup is invalid: {message}")]
+    BackupValidation { message: String },
 }
 
 fn invalid<T>(message: impl Into<String>) -> Result<T, MigrationError> {
@@ -976,6 +978,14 @@ pub fn source_backup(
     source_instance_id: &str,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<SourceBackup, MigrationError> {
+    source_backup_inner(home, source_instance_id, adapter).map_err(as_backup_validation)
+}
+
+fn source_backup_inner(
+    home: &Path,
+    source_instance_id: &str,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<SourceBackup, MigrationError> {
     validate_instance_id(source_instance_id)?;
 
     let initial_summaries = adapter.list_sandbox_summaries()?;
@@ -1178,9 +1188,23 @@ pub fn verify_source_backup(
     archive_path: &Path,
     manifest_path: &Path,
 ) -> Result<SourceBackupManifest, MigrationError> {
+    verify_source_backup_inner(archive_path, manifest_path).map_err(as_backup_validation)
+}
+
+fn verify_source_backup_inner(
+    archive_path: &Path,
+    manifest_path: &Path,
+) -> Result<SourceBackupManifest, MigrationError> {
     let manifest = read_source_backup_manifest(manifest_path)?;
     verify_source_backup_file(archive_path, &manifest)?;
     Ok(manifest)
+}
+
+fn as_backup_validation(error: MigrationError) -> MigrationError {
+    match error {
+        MigrationError::Validation { message } => MigrationError::BackupValidation { message },
+        other => other,
+    }
 }
 
 pub fn verify_backup(
@@ -1519,6 +1543,7 @@ impl QuiescedBackupManifest {
 
 impl SourceBackupManifest {
     pub fn human_readable(&self, archive_path: &Path) -> String {
+        let excluded_path = archive_path.with_file_name(self.excluded_name.as_str());
         let mut output = String::from("ods tier1 backup\n");
         output.push_str("Status: verified\n");
         output.push_str("Mode: read-only source; target-independent host backup\n");
@@ -1541,6 +1566,11 @@ impl SourceBackupManifest {
             self.symlink_count
         ));
         output.push_str(&format!("Excluded entries: {}\n", self.excluded_count));
+        output.push_str(&format!("Excluded manifest: {}\n", excluded_path.display()));
+        output.push_str(&format!(
+            "Credential-shaped entries will not be restored: {}\n",
+            self.excluded_count
+        ));
         output.push_str(&format!("Inventory: {}\n", self.inventory_name));
         output.push_str(&format!("Inventory SHA-256: {}\n", self.inventory_sha256));
         output.push_str(&format!("Quiescence passes: {}\n", self.quiescence_passes));

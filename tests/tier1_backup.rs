@@ -112,6 +112,16 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
             .map(|value| value.as_path())
         );
 
+        let output = backup
+            .backup
+            .manifest
+            .human_readable(&backup.backup.archive_path);
+        assert!(output.contains(&format!(
+            "Excluded manifest: {}",
+            backup.backup.excluded_path.display()
+        )));
+        assert!(output.contains("Credential-shaped entries will not be restored: 2"));
+
         let verified = migration::verify_source_backup(
             &backup.backup.archive_path,
             &backup.backup.manifest_path,
@@ -346,13 +356,15 @@ fn stream_drift_fails_closed_without_publishing_a_backup() {
         &adapter,
     )
     .expect_err("stream drift must fail");
+    let error = error.to_string();
 
     assert!(
-        error
-            .to_string()
-            .contains("source inventory changed during the backup stream"),
+        error.starts_with(
+            "tier1 source backup is invalid: source inventory changed during the backup stream"
+        ),
         "{error}"
     );
+    assert!(!error.contains("migration preflight"), "{error}");
     let backup_entries = fs::read_dir(backup_root(environment.home.path()))
         .expect("backup root")
         .count();
