@@ -4,12 +4,18 @@ This is the target workflow for moving a hand-created OpenShell tier1 sandbox, s
 a fresh ODS-managed tier1 sandbox while preserving `/sandbox` user content. It works identically
 whether the gateway has zero, one, or many tier1 sandboxes.
 
-The command names below are the target `ods` interface described in [`ods.md`](ods.md). The current
-fixed-role implementation cannot safely run this workflow yet.
+The command names below are the target `ods` interface described in [`ods.md`](ods.md). The named
+lifecycle is implemented, but this workflow is not runnable end-to-end until source-only backup,
+restore, and managed exact-ID deletion are implemented. The fixed-role migration path is legacy
+and is not part of this workflow.
 
-## 1. Start from a clean baseline
+Normal work uses an installed profile selected with `--profile <alias>` or `ODS_PROFILE`.
+`--profile-path <directory>` is a development override that points directly at a profile directory
+for `migrate-legacy` development or local checkout testing; it is not an installed-profile alias.
 
-Before implementation:
+## 1. Baseline requirements
+
+The migration implementation must:
 
 - remove stale planning notes, delivery ledgers, and role-based migration gates;
 - discard path-specific migration exceptions;

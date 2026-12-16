@@ -5,19 +5,31 @@
 
 ## Current state
 
-The checked-in implementation predates the model below. It exposes a fixed `default`/`test` role
-pair and an experimental foreign-to-`default` migration path. **That path is not the target.** Do
-not extend it with more path-specific exceptions.
+The checked-in implementation carries both the named vertical slice described below and a legacy
+fixed `default`/`test` role pair with an experimental foreign-to-`default` migration path. **That
+legacy migration path is not the target.** Do not extend it with more path-specific exceptions.
 
-The target model requires a state-schema and CLI change before the migration runbook is usable.
 The historical gate scripts and progress ledgers were removed so this document is the single
-source of truth.
+source of truth. The named state and CLI vertical slice is implemented; the migration runbook is
+still blocked by source-only backup, restore, and managed exact-ID deletion.
 
 The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
-It supports zero, one, or many tier1 records and the milestone-4 named lifecycle commands:
-`list`, `show`, `create`, `rename`, `verify`, and `reconcile`. Schema-v1 host state is unsupported.
-The fixed-role plan, resume, delete, and migration commands remain legacy transition tools and are
-not used by the named model. Source-only backup and restore are not implemented yet.
+It supports zero, one, or many tier1 records and the named lifecycle commands `list`, `show`,
+`create`, `rename`, `verify`, and `reconcile`. Schema-v1 host state is unsupported. The fixed-role
+plan, resume, delete, and migration commands remain legacy transition tools and are not used by
+the named model. Source-only backup, restore, and managed exact-ID deletion are not implemented.
+
+## Profile selection
+
+Normal work selects an installed profile with `--profile <alias>` or `ODS_PROFILE`.
+`--profile-path <directory>` is a development override that points directly at a profile
+directory; use it for `migrate-legacy` development or local checkout testing. It is not an
+installed-profile alias, and it does not change the host state or gateway identity used for
+exact-instance safety checks.
+
+During the transition, a development profile may contain the checked-in schema-v1
+`ods.lock.yaml`; named commands roll that manifest up to one tier1 template. This manifest
+transition does not make schema-v1 host state acceptable.
 
 ## Core model
 
@@ -106,9 +118,9 @@ adopts or mutates that source. `delete` is available only for ODS-managed record
 requires the exact instance ID. Foreign sandboxes are retired with explicit operator-reviewed
 OpenShell commands after the managed replacement has been verified.
 
-`list`, `show`, and `rename` operate on host state and gateway summaries without loading a
-reviewed profile. `create`, `verify`, and `reconcile` require a selected profile because they
-validate or execute the reviewed template.
+All named lifecycle commands require an explicit profile selection. `list`, `show`, and `rename`
+operate on host state and gateway summaries; `create`, `verify`, and `reconcile` also validate or
+execute the reviewed template.
 
 ## Safety invariants
 
@@ -225,13 +237,12 @@ source sandbox.
 
 ## Implementation milestones
 
-1. **Clean baseline:** remove stale role-based migration gates, progress ledgers, and path-specific
-   exception work.
-2. **Schema v2:** add named sandbox records, uniqueness indexes, managed IDs, and migration from
-   the old fixed-role state.
-3. **Template profile:** replace fixed roles in the manifest with reusable tier1 templates.
-4. **Named lifecycle:** implement `list`, `show`, `create`, `rename`, `verify`, and `reconcile`
-   against arbitrary named records.
+1. **Complete: clean baseline** — remove stale role-based migration gates, progress ledgers, and
+   path-specific exception work.
+2. **Complete: schema v2** — add named sandbox records, uniqueness indexes, and managed IDs.
+3. **Complete: template profile** — add reusable tier1 templates and the legacy manifest roll-up.
+4. **Complete: named lifecycle** — implement `list`, `show`, `create`, `rename`, `verify`, and
+   `reconcile` against arbitrary named records.
 5. **Source-only backup:** decouple backup from any target and implement the stable-inventory
    contract.
 6. **Restore:** implement preflight, classified collision planning, plan-hash execution, and

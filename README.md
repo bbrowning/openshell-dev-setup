@@ -54,7 +54,7 @@ The base image is built by CI on every push to `main` that changes `images/base/
 
 ### 2. Tier 1: bring up a named managed sandbox
 
-Target runbook: [`docs/tier1-migration.md`](docs/tier1-migration.md). The current checked-in `ods` implementation still needs its named-sandbox and restore milestones completed before this workflow is runnable. The shape of it:
+Target runbook: [`docs/tier1-migration.md`](docs/tier1-migration.md). Named lifecycle is implemented; source-only backup and restore remain before the migration workflow is runnable end-to-end. The shape of it:
 
 1. Gateway up (one of the gateway guides above), then create the sandbox -- broad-HTTPS egress is baked in at creation time, and image + policy are fixed at this moment.
 2. Append the sandbox's SSH config block once, upload the userland config (`guest/`: mise manifest, bashrc, bash_profile, tmux.conf) plus the generated `.gitconfig`, and run `mise install` -- registries are already on the allowlist, so no policy change is needed.
