@@ -126,6 +126,38 @@ fn tier1_reconcile_unknown_name_prints_golden_stderr() {
 }
 
 #[test]
+fn profile_list_with_invalid_store_prints_golden_stderr() {
+    let home = tempfile::tempdir().expect("temporary home");
+    write_host_config(home.path());
+    write_invalid_profile_store(home.path());
+    let output = run_ods(home.path(), None, ["profile", "list"]);
+
+    assert!(!output.status.success());
+    assert_golden_stderr("profile_list_invalid_store.stderr", &output, home.path());
+}
+
+#[test]
+fn profile_validate_with_invalid_manifest_prints_golden_stderr() {
+    let home = tempfile::tempdir().expect("temporary home");
+    let profile_path = home.path().join("invalid-profile");
+    fs::create_dir(&profile_path).expect("profile directory");
+    fs::write(
+        profile_path.join("ods.lock.yaml"),
+        "schema_version: 1\nunknown_field: invalid\n",
+    )
+    .expect("invalid manifest");
+    let profile = profile_path.to_str().expect("profile path");
+    let output = run_ods(home.path(), None, ["profile", "validate", profile]);
+
+    assert!(!output.status.success());
+    assert_golden_stderr(
+        "profile_validate_invalid_manifest.stderr",
+        &output,
+        home.path(),
+    );
+}
+
+#[test]
 fn tier1_foreign_list_uses_a_mock_gateway() {
     let home = tempfile::tempdir().expect("temporary home");
     let gateway = tempfile::tempdir().expect("temporary gateway");
@@ -244,6 +276,17 @@ fn write_schema_v1_state(home: &Path) {
     fs::set_permissions(&state_path, PermissionsExt::from_mode(0o600)).expect("state file mode");
 }
 
+fn write_invalid_profile_store(home: &Path) {
+    let config_directory = home.join(".config/ods");
+    fs::create_dir_all(&config_directory).expect("config directory");
+    fs::set_permissions(&config_directory, PermissionsExt::from_mode(0o700))
+        .expect("config directory mode");
+    let store_path = config_directory.join("profiles.yaml");
+    fs::write(&store_path, "schema_version: 1\nunknown_field: invalid\n")
+        .expect("invalid profile store");
+    fs::set_permissions(&store_path, PermissionsExt::from_mode(0o600)).expect("profile store mode");
+}
+
 fn write_mock_gateway(directory: &Path, fail_inventory: bool) {
     let script = if fail_inventory {
         r#"#!/bin/sh
@@ -266,10 +309,10 @@ esac
     fs::set_permissions(&executable, PermissionsExt::from_mode(0o755)).expect("mock gateway mode");
 }
 
-fn run_ods(
+fn run_ods<'a>(
     home: &Path,
     gateway_path: Option<&Path>,
-    args: impl IntoIterator<Item = &'static str>,
+    args: impl IntoIterator<Item = &'a str>,
 ) -> Output {
     let working_directory = tempfile::tempdir().expect("working directory");
     let mut command = Command::new(env!("CARGO_BIN_EXE_ods"));

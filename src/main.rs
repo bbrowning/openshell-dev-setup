@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use ods::{
     host_state::HostStateError,
     lifecycle,
-    manifest::{Digest, Manifest, Role as ManifestRole},
+    manifest::{Digest, Manifest, ManifestError, Role as ManifestRole},
     migration, plan, profile, status, tier1,
     tier1::Tier1Error,
 };
@@ -238,6 +238,48 @@ fn host_config_error(home: &std::path::Path) -> String {
     )
 }
 
+fn profile_failure(
+    operation: &str,
+    path: &std::path::Path,
+    error: profile::ProfileError,
+) -> String {
+    let reason = match &error {
+        profile::ProfileError::Io(_) => {
+            "an I/O operation failed while reading, installing, or saving the profile".to_string()
+        }
+        profile::ProfileError::Store(_) => {
+            "profiles.yaml is missing, unreadable, or invalid".to_string()
+        }
+        profile::ProfileError::Manifest(ManifestError::Yaml(_)) => {
+            "the profile manifest is not valid YAML".to_string()
+        }
+        profile::ProfileError::Manifest(ManifestError::Json(_)) => {
+            "the profile manifest data is not valid JSON".to_string()
+        }
+        profile::ProfileError::Manifest(ManifestError::Io(_)) => {
+            "the profile manifest could not be read".to_string()
+        }
+        error => error.to_string(),
+    };
+    let fix = match &error {
+        profile::ProfileError::Store(_) => {
+            "fix profiles.yaml and rerun 'ods profile list'".to_string()
+        }
+        profile::ProfileError::Git { .. } => {
+            "correct --git-url or --git-ref and rerun 'ods profile install'".to_string()
+        }
+        _ => format!(
+            "run 'ods profile validate {}' and fix the reported profile issue",
+            path.display()
+        ),
+    };
+
+    format!(
+        "Failed to {operation}.\nPath: {}\nReason: {reason}\nFix: {fix}\n",
+        path.display()
+    )
+}
+
 fn home_directory_error() -> String {
     "Failed to locate the user home directory.\nReason: HOME is not set.\nFix: set HOME to the user's home directory and rerun the command.\n".to_string()
 }
@@ -361,8 +403,9 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
             alias,
         } => {
             let home = home_directory()?;
+            let store_path = home.join(".config/ods/profiles.yaml");
             let installed = profile::install(&home, &git_url, &git_ref, path.as_deref(), &alias)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| profile_failure("install the profile", &store_path, error))?;
             Ok(format!(
                 "Profile installed.\nAlias: {}\nManifest digest: {}\nRoot: {}\n",
                 installed.alias(),
@@ -372,7 +415,9 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
         }
         ProfileCommand::List => {
             let home = home_directory()?;
-            let store = profile::ProfileStore::load(&home).map_err(|error| error.to_string())?;
+            let store_path = home.join(".config/ods/profiles.yaml");
+            let store = profile::ProfileStore::load(&home)
+                .map_err(|error| profile_failure("list profiles", &store_path, error))?;
             let mut output = String::new();
             if store.records().next().is_none() {
                 output.push_str("No profiles installed.\n");
@@ -380,7 +425,7 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
             for (alias, record) in store.records() {
                 let profile = store
                     .resolve(&home, alias)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| profile_failure("list profiles", &store_path, error))?;
                 output.push_str(&format!(
                     "{}\n  source: {}\n  ref: {}\n  commit: {}\n  path: {}\n  manifest digest: {}\n  root: {}\n",
                     alias,
@@ -399,8 +444,8 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
                 Some(path) => path,
                 None => selected_profile_root(selection)?.root().to_path_buf(),
             };
-            let (_, digest) =
-                profile::validate_profile_path(&path).map_err(|error| error.to_string())?;
+            let (_, digest) = profile::validate_profile_path(&path)
+                .map_err(|error| profile_failure("validate the profile", &path, error))?;
             Ok(format!(
                 "Profile valid.\nPath: {}\nManifest digest: {digest}\n",
                 path.display()
