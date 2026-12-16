@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::{
     host_state::{HostStateError, Provenance, RoleState, Timestamp, TransactionPhase},
     journal::{JournalStore, ResumePoint},
-    manifest::{self, GuestPath, Manifest, ManifestError, Role},
+    manifest::{self, GuestFile, GuestPath, Manifest, ManifestError, Provider, Role},
     occupancy::{self, Occupancy},
     plan::{self, HostConfig, Plan, PlanCommand},
     status::{
@@ -430,7 +430,14 @@ pub fn run(
         },
     });
 
-    let expected_provider_names = expected_provider_names(manifest, role)?;
+    let role_config = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == role)
+        .ok_or_else(|| VerificationError::Validation {
+            message: format!("manifest is missing the {} role", role_name(role)),
+        })?;
+    let expected_provider_names = provider_names(&role_config.providers);
     let actual_provider_names = sandbox
         .attached_providers
         .iter()
@@ -586,17 +593,11 @@ fn verify_guest_files(
     checks: &mut Vec<VerificationCheck>,
 ) -> Vec<GuestFileCheck> {
     let mut results = Vec::new();
-    let mut all_files = vec![manifest.guest_adapter.clone()];
-    all_files.extend(manifest.guest_files.iter().cloned());
-
-    for file in all_files {
-        let is_adapter = file.source == manifest.guest_adapter.source;
-        let hash = adapter
-            .read_guest_file_hash(sandbox_name, &file.destination)
-            .and_then(|output| parse_sha256_output(&output, &file.destination));
-        let mode = adapter
-            .read_guest_file_mode(sandbox_name, &file.destination)
-            .and_then(|output| parse_mode_output(&output));
+    for probe in probe_guest_files(adapter, sandbox_name, manifest) {
+        let file = probe.file;
+        let hash = probe.hash;
+        let mode = probe.mode;
+        let is_adapter = probe.is_adapter;
 
         let status = match (&hash, &mode) {
             (Ok(actual_hash), Ok(actual_mode)) => {
@@ -650,39 +651,11 @@ fn verify_tools(
     manifest: &Manifest,
     checks: &mut Vec<VerificationCheck>,
 ) -> Result<Vec<ToolCheck>, VerificationError> {
-    let config_path = manifest
-        .guest_files
-        .iter()
-        .find(|file| file.destination.as_ref() == "/sandbox/.config/mise/config.toml")
-        .ok_or_else(|| VerificationError::Validation {
-            message: "manifest is missing the pinned mise configuration".to_string(),
-        })?;
-    let config_text = fs::read_to_string(
-        manifest
-            .guest_files
-            .iter()
-            .find(|file| file.destination == config_path.destination)
-            .expect("mise configuration")
-            .source
-            .as_ref()
-            .trim_start_matches("repo://"),
-    )?;
-    let config: MiseConfig = toml::from_str(&config_text)?;
-    let tool_output = adapter.read_tool_versions(sandbox_name);
+    let config = read_mise_config(manifest)?;
     let mut results = Vec::new();
 
-    let actual_tools = match tool_output {
-        Ok(output) => match parse_mise_output(&output) {
-            Ok(tools) => tools,
-            Err(error) => {
-                checks.push(unauditable_check(
-                    CheckCategory::Tool,
-                    "mise-json",
-                    error.to_string(),
-                ));
-                return Ok(results);
-            }
-        },
+    let actual_tools = match read_mise_tools(adapter, sandbox_name)? {
+        Ok(tools) => tools,
         Err(error) => {
             checks.push(unauditable_check(
                 CheckCategory::Tool,
@@ -734,20 +707,54 @@ fn verify_tools(
     Ok(results)
 }
 
+pub(crate) fn read_mise_config(manifest: &Manifest) -> Result<MiseConfig, VerificationError> {
+    let config_path = manifest
+        .guest_files
+        .iter()
+        .find(|file| file.destination.as_ref() == "/sandbox/.config/mise/config.toml")
+        .ok_or_else(|| VerificationError::Validation {
+            message: "manifest is missing the pinned mise configuration".to_string(),
+        })?;
+    let config_text = fs::read_to_string(
+        manifest
+            .guest_files
+            .iter()
+            .find(|file| file.destination == config_path.destination)
+            .expect("mise configuration")
+            .source
+            .as_ref()
+            .trim_start_matches("repo://"),
+    )?;
+    Ok(toml::from_str(&config_text)?)
+}
+
+pub(crate) fn read_mise_tools(
+    adapter: &dyn OpenShellAdapter,
+    sandbox_name: &str,
+) -> Result<Result<BTreeMap<String, MiseTool>, VerificationError>, VerificationError> {
+    let output = match adapter.read_tool_versions(sandbox_name) {
+        Ok(output) => output,
+        Err(error) => return Ok(Err(error.into())),
+    };
+    Ok(parse_mise_output(&output))
+}
+
 #[derive(Deserialize)]
-struct MiseConfig {
-    tools: BTreeMap<String, String>,
+pub(crate) struct MiseConfig {
+    pub(crate) tools: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-struct MiseTool {
-    version: String,
-    requested_version: String,
-    installed: bool,
-    active: bool,
+pub(crate) struct MiseTool {
+    pub(crate) version: String,
+    pub(crate) requested_version: String,
+    pub(crate) installed: bool,
+    pub(crate) active: bool,
 }
 
-fn parse_mise_output(output: &str) -> Result<BTreeMap<String, MiseTool>, VerificationError> {
+pub(crate) fn parse_mise_output(
+    output: &str,
+) -> Result<BTreeMap<String, MiseTool>, VerificationError> {
     let value: serde_json::Value = serde_json::from_str(output)?;
     let Some(object) = value.as_object() else {
         return invalid("mise JSON output must be an object");
@@ -812,7 +819,7 @@ pub(crate) fn parse_mode_output(output: &str) -> Result<u32, crate::status::Stat
     Ok(mode)
 }
 
-fn network_policy_names(policy: &str) -> Result<BTreeSet<String>, VerificationError> {
+pub(crate) fn network_policy_names(policy: &str) -> Result<BTreeSet<String>, VerificationError> {
     let value: serde_yaml::Value =
         serde_yaml::from_str(policy).map_err(|error| VerificationError::Validation {
             message: format!("policy is invalid YAML: {error}"),
@@ -853,28 +860,25 @@ fn network_policy_names(policy: &str) -> Result<BTreeSet<String>, VerificationEr
     Ok(names)
 }
 
-fn expected_provider_names(
-    manifest: &Manifest,
-    role: Role,
-) -> Result<BTreeSet<String>, VerificationError> {
-    Ok(manifest
-        .roles
-        .iter()
-        .find(|role_config| role_config.role == role)
-        .ok_or_else(|| VerificationError::Validation {
-            message: format!("manifest is missing the {} role", role_name(role)),
-        })?
-        .providers
+pub(crate) fn provider_names(providers: &[Provider]) -> BTreeSet<String> {
+    providers
         .iter()
         .map(|provider| provider.provider_name.clone())
-        .collect())
+        .collect()
 }
 
 fn expected_provider_policy_keys(
     manifest: &Manifest,
     role: Role,
 ) -> Result<BTreeSet<String>, VerificationError> {
-    Ok(expected_provider_names(manifest, role)?
+    let role_config = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == role)
+        .ok_or_else(|| VerificationError::Validation {
+            message: format!("manifest is missing the {} role", role_name(role)),
+        })?;
+    Ok(provider_names(&role_config.providers)
         .into_iter()
         .map(|provider_name| provider_policy_key(&provider_name))
         .collect())
@@ -894,7 +898,7 @@ fn sandbox_classification(role: Role) -> SandboxClassification {
     }
 }
 
-fn provider_policy_key(provider_name: &str) -> String {
+pub(crate) fn provider_policy_key(provider_name: &str) -> String {
     let sanitized = provider_name
         .chars()
         .map(|character| {
@@ -913,6 +917,41 @@ fn provider_policy_key(provider_name: &str) -> String {
     } else {
         format!("_provider_{sanitized}")
     }
+}
+
+pub(crate) struct GuestFileProbe {
+    pub(crate) file: GuestFile,
+    pub(crate) hash: Result<String, crate::status::StatusError>,
+    pub(crate) mode: Result<u32, crate::status::StatusError>,
+    pub(crate) is_adapter: bool,
+}
+
+pub(crate) fn probe_guest_files(
+    adapter: &dyn OpenShellAdapter,
+    sandbox_name: &str,
+    manifest: &Manifest,
+) -> Vec<GuestFileProbe> {
+    let mut all_files = vec![manifest.guest_adapter.clone()];
+    all_files.extend(manifest.guest_files.iter().cloned());
+
+    all_files
+        .into_iter()
+        .map(|file| {
+            let is_adapter = file.source == manifest.guest_adapter.source;
+            let hash = adapter
+                .read_guest_file_hash(sandbox_name, &file.destination)
+                .and_then(|output| parse_sha256_output(&output, &file.destination));
+            let mode = adapter
+                .read_guest_file_mode(sandbox_name, &file.destination)
+                .and_then(|output| parse_mode_output(&output));
+            GuestFileProbe {
+                file,
+                hash,
+                mode,
+                is_adapter,
+            }
+        })
+        .collect()
 }
 
 fn physical_name(rendered_plan: &Plan) -> Result<&str, VerificationError> {

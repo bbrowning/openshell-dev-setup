@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -22,7 +22,7 @@ use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
     expected_vm_image_identity, GatewaySandbox, OpenShellAdapter, StatusError, VmImageIdentity,
 };
-use crate::verify::{parse_mode_output, parse_sha256_output};
+use crate::verify::{self, parse_mode_output, parse_sha256_output, VerificationError};
 
 pub const TIER1_STATE_SCHEMA_VERSION: u32 = 2;
 pub const TIER1_MANIFEST_SCHEMA_VERSION: u32 = 2;
@@ -88,6 +88,21 @@ fn template_manifest_error(error: ManifestError) -> Tier1Error {
     match error {
         ManifestError::Validation { message } => Tier1Error::Template { message },
         error => Tier1Error::Manifest(error),
+    }
+}
+
+fn verification_error(error: VerificationError) -> Tier1Error {
+    match error {
+        VerificationError::Validation { message } => Tier1Error::Validation { message },
+        VerificationError::Json(error) => Tier1Error::Json(error),
+        VerificationError::Io(error) => Tier1Error::Io(error),
+        VerificationError::Toml(error) => Tier1Error::Toml(error),
+        VerificationError::Status(error) => Tier1Error::Status(error),
+        VerificationError::Manifest(error) => Tier1Error::Manifest(error),
+        VerificationError::Plan(error) => Tier1Error::Plan(error),
+        error => Tier1Error::Validation {
+            message: error.to_string(),
+        },
     }
 }
 
@@ -1191,11 +1206,7 @@ fn expected_provider_names(manifest: &LegacyManifest) -> Result<BTreeSet<String>
         .ok_or_else(|| Tier1Error::Validation {
             message: "template execution manifest has no role".to_string(),
         })?;
-    Ok(role
-        .providers
-        .iter()
-        .map(|provider| provider.provider_name.clone())
-        .collect())
+    Ok(verify::provider_names(&role.providers))
 }
 
 fn expected_provider_identities(
@@ -1534,7 +1545,7 @@ fn verify_policy(
     )?)?;
     let mut expected_effective_names = expected_names;
     for provider in provider_names {
-        expected_effective_names.insert(provider_policy_key(&provider));
+        expected_effective_names.insert(verify::provider_policy_key(&provider));
     }
     match adapter.read_effective_policy(gateway_name) {
         Ok(text) => {
@@ -1574,25 +1585,10 @@ fn verify_guest_files(
     gateway_name: &str,
     checks: &mut Vec<Tier1VerificationCheck>,
 ) {
-    let mut files = vec![manifest.guest_adapter.clone()];
-    files.extend(manifest.guest_files.iter().cloned());
-    for file in files {
-        let hash_result = adapter
-            .read_guest_file_hash(gateway_name, &file.destination)
-            .and_then(|output| {
-                parse_sha256_output(&output, &file.destination).map_err(|error| {
-                    StatusError::Validation {
-                        message: error.to_string(),
-                    }
-                })
-            });
-        let mode_result = adapter
-            .read_guest_file_mode(gateway_name, &file.destination)
-            .and_then(|output| {
-                parse_mode_output(&output).map_err(|error| StatusError::Validation {
-                    message: error.to_string(),
-                })
-            });
+    for probe in verify::probe_guest_files(adapter, gateway_name, manifest) {
+        let file = probe.file;
+        let hash_result = probe.hash;
+        let mode_result = probe.mode;
         let expected_mode = u32::from_str_radix(file.mode.as_ref(), 8).unwrap_or_default();
         let ok = matches!((&hash_result, &mode_result), (Ok(hash), Ok(mode)) if *hash == file.hash.to_string() && *mode == expected_mode);
         let detail = if ok {
@@ -1621,47 +1617,25 @@ fn verify_guest_files(
     }
 }
 
-#[derive(Deserialize)]
-struct MiseConfig {
-    tools: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-struct MiseTool {
-    version: String,
-    requested_version: String,
-    installed: bool,
-    active: bool,
-}
-
 fn verify_tools(
     adapter: &dyn OpenShellAdapter,
     manifest: &LegacyManifest,
     gateway_name: &str,
     checks: &mut Vec<Tier1VerificationCheck>,
 ) -> Result<(), Tier1Error> {
-    let config_file = manifest
-        .guest_files
-        .iter()
-        .find(|file| file.destination.as_ref() == "/sandbox/.config/mise/config.toml")
-        .ok_or_else(|| Tier1Error::Validation {
-            message: "tier1 template is missing the pinned mise configuration".to_string(),
-        })?;
-    let config_text =
-        fs::read_to_string(config_file.source.as_ref().trim_start_matches("repo://"))?;
-    let config: MiseConfig = toml::from_str(&config_text)?;
-    let output = adapter.read_tool_versions(gateway_name);
-    let actual_tools = match output {
-        Ok(output) => Some(parse_mise_output(&output)?),
-        Err(error) => {
-            checks.push(Tier1VerificationCheck {
-                name: "mise-tools".to_string(),
-                status: Tier1CheckStatus::Unauditable,
-                detail: error.to_string(),
-            });
-            return Ok(());
-        }
-    };
+    let config = verify::read_mise_config(manifest).map_err(verification_error)?;
+    let actual_tools =
+        match verify::read_mise_tools(adapter, gateway_name).map_err(verification_error)? {
+            Ok(tools) => Some(tools),
+            Err(error) => {
+                checks.push(Tier1VerificationCheck {
+                    name: "mise-tools".to_string(),
+                    status: Tier1CheckStatus::Unauditable,
+                    detail: error.to_string(),
+                });
+                return Ok(());
+            }
+        };
 
     for (name, expected) in config.tools {
         let ok = actual_tools
@@ -1683,82 +1657,8 @@ fn verify_tools(
     Ok(())
 }
 
-fn parse_mise_output(output: &str) -> Result<BTreeMap<String, MiseTool>, Tier1Error> {
-    let value: serde_json::Value = serde_json::from_str(output)?;
-    let Some(object) = value.as_object() else {
-        return invalid_lifecycle("mise JSON output must be an object");
-    };
-    let mut tools = BTreeMap::new();
-    for (name, entries) in object {
-        let Some(entries) = entries.as_array() else {
-            return invalid_lifecycle(format!("mise tool '{name}' must have an array of entries"));
-        };
-        let Some(entry) = entries.first() else {
-            return invalid_lifecycle(format!("mise tool '{name}' has no entries"));
-        };
-        let tool: MiseTool = serde_json::from_value(entry.clone())?;
-        tools.insert(name.clone(), tool);
-    }
-    Ok(tools)
-}
-
 fn network_policy_names(policy: &str) -> Result<BTreeSet<String>, Tier1Error> {
-    let value: serde_yaml::Value = serde_yaml::from_str(policy)?;
-    let Some(policies) = value.get("network_policies") else {
-        return invalid_lifecycle("policy has no network_policies section");
-    };
-    let mut names = BTreeSet::new();
-    match policies {
-        serde_yaml::Value::Sequence(policies) => {
-            for policy in policies {
-                let Some(name) = policy.get("name").and_then(serde_yaml::Value::as_str) else {
-                    return invalid_lifecycle("every network policy must have a string name");
-                };
-                if !names.insert(name.to_string()) {
-                    return invalid_lifecycle(format!("policy contains duplicate layer '{name}'"));
-                }
-            }
-        }
-        serde_yaml::Value::Mapping(policies) => {
-            for (key, policy) in policies {
-                let Some(key) = key.as_str() else {
-                    return invalid_lifecycle("every network policy key must be a string");
-                };
-                if !names.insert(key.to_string()) {
-                    return invalid_lifecycle(format!("policy contains duplicate layer '{key}'"));
-                }
-                if let Some(name) = policy.get("name").and_then(serde_yaml::Value::as_str) {
-                    if name != key && !names.insert(name.to_string()) {
-                        return invalid_lifecycle(format!(
-                            "policy contains duplicate layer '{name}'"
-                        ));
-                    }
-                }
-            }
-        }
-        _ => return invalid_lifecycle("policy network_policies must be an array or mapping"),
-    }
-    Ok(names)
-}
-
-fn provider_policy_key(provider_name: &str) -> String {
-    let sanitized = provider_name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('_')
-        .to_string();
-    if sanitized.is_empty() {
-        "_provider_unnamed".to_string()
-    } else {
-        format!("_provider_{sanitized}")
-    }
+    verify::network_policy_names(policy).map_err(verification_error)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
