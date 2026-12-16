@@ -398,6 +398,278 @@ fn quiesced_backup_rejects_a_symlink_archive_entry() {
 }
 
 #[test]
+fn checksummed_migration_plan_validates_backup_and_reports_blocking_collisions() {
+    let source = backup_source_pass();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+    let state_before =
+        fs::read_to_string(environment.home.path().join(".local/state/ods/state.yaml"))
+            .expect("state before planning");
+
+    let plan = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &backup.manifest.archive_sha256,
+        &adapter,
+    )
+    .expect("checksummed migration plan");
+
+    assert!(plan.read_only);
+    assert_eq!(plan.source_instance_id, SOURCE_INSTANCE_ID);
+    assert_eq!(plan.source_name, "tier1");
+    assert_eq!(plan.target_instance_id, TARGET_INSTANCE_ID);
+    assert_eq!(plan.target_name, "ods-tier1-default");
+    assert_eq!(plan.backup.archive_sha256, backup.manifest.archive_sha256);
+    assert_eq!(plan.backup.backup_hash, backup.manifest.backup_hash);
+    assert_eq!(
+        plan.counts,
+        migration::MigrationPlanCounts {
+            backup_files: 4,
+            backup_directories: 5,
+            backup_symlinks: 0,
+            backup_excluded: 2,
+            target_files: 2,
+            target_directories: 1,
+            target_excluded: 0,
+            collisions: 1,
+            commands: 2,
+        }
+    );
+    assert!(plan.blocking);
+    assert_eq!(plan.collisions.len(), 1);
+    assert_eq!(
+        plan.collisions[0].path.as_ref(),
+        "/sandbox/project/notes.txt"
+    );
+    assert!(plan.collisions[0].blocking);
+    assert!(matches!(
+        plan.collisions[0].source,
+        migration::BackupPlanRecord::File(_)
+    ));
+    assert!(matches!(
+        plan.collisions[0].target,
+        migration::TargetPlanRecord::File(_)
+    ));
+    assert_eq!(plan.commands.len(), 2);
+    assert_eq!(
+        plan.commands[0].argv(),
+        vec![
+            "ods".to_string(),
+            "t1".to_string(),
+            "migration-restore".to_string(),
+            "--instance".to_string(),
+            SOURCE_INSTANCE_ID.to_string(),
+            "--backup-sha256".to_string(),
+            backup.manifest.archive_sha256.to_string(),
+        ]
+    );
+    assert_eq!(
+        plan.commands[1].argv(),
+        vec![
+            "ods".to_string(),
+            "t1".to_string(),
+            "migration-verify".to_string(),
+            "--instance".to_string(),
+            TARGET_INSTANCE_ID.to_string(),
+            "--backup-sha256".to_string(),
+            backup.manifest.archive_sha256.to_string(),
+        ]
+    );
+    assert_eq!(plan.commands_executed, 0);
+    assert!(plan.backup.excluded.iter().any(|exclusion| exclusion.origin
+        == migration::ExclusionOrigin::Backup
+        && exclusion.path.as_ref() == "/sandbox/.ssh/id_rsa"));
+    let state_after =
+        fs::read_to_string(environment.home.path().join(".local/state/ods/state.yaml"))
+            .expect("state after planning");
+    assert_eq!(state_before, state_after);
+    assert!(adapter.executed_plan_commands().is_empty());
+    assert!(plan
+        .human_readable()
+        .contains("Mode: read-only planning; no commands executed"));
+    assert!(plan.human_readable().contains("Collision status: blocking"));
+    assert!(plan.human_readable().contains("Commands executed: 0"));
+}
+
+#[test]
+fn checksummed_migration_plan_rejects_an_unaccepted_backup_checksum() {
+    let source = backup_source_pass();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+
+    let error = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &digest("not the accepted backup"),
+        &adapter,
+    )
+    .expect_err("unaccepted backup checksum must fail");
+
+    assert!(
+        error
+            .to_string()
+            .contains("accepted backup directory is missing"),
+        "{error}"
+    );
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn checksummed_migration_plan_rejects_a_corrupt_accepted_archive_without_extraction() {
+    let source = backup_source_pass();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target_pass(), target_pass()],
+    );
+    let archive = backup_archive(&source);
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, archive.clone());
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+    let mut corrupted_archive = fs::read(&backup.archive_path).expect("archive contents");
+    let corrupt_index = corrupted_archive.len() / 2;
+    corrupted_archive[corrupt_index] ^= 0xff;
+    fs::write(&backup.archive_path, corrupted_archive).expect("corrupt archive");
+
+    let error = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &backup.manifest.archive_sha256,
+        &adapter,
+    )
+    .expect_err("corrupt accepted archive must fail");
+
+    assert!(
+        error
+            .to_string()
+            .contains("backup archive checksum does not match the manifest"),
+        "{error}"
+    );
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn checksummed_migration_plan_fails_closed_on_unsafe_target_state() {
+    let source = backup_source_pass();
+    let mut symlink_target = target_pass();
+    symlink_target
+        .metadata
+        .push(symlink("/sandbox/link", "target"));
+    let special_target = GuestInventory {
+        metadata: vec![directory("/sandbox"), special("/sandbox/pipe")],
+        checksums: Vec::new(),
+    };
+    let duplicate_target = GuestInventory {
+        metadata: vec![directory("/sandbox"), directory("/sandbox")],
+        checksums: Vec::new(),
+    };
+    let mut incomplete_target = target_pass();
+    incomplete_target
+        .metadata
+        .push(file("/sandbox/incomplete.txt", 1, 0o644, 1));
+
+    let cases = [
+        (
+            "symlink",
+            vec![symlink_target.clone(), symlink_target],
+            "managed target inventory rejects a symlink",
+        ),
+        (
+            "special file",
+            vec![special_target.clone(), special_target],
+            "guest inventory rejects a special file",
+        ),
+        (
+            "duplicate path",
+            vec![duplicate_target.clone(), duplicate_target],
+            "guest inventory contains a duplicate path",
+        ),
+        (
+            "incomplete checksum",
+            vec![incomplete_target.clone(), incomplete_target],
+            "mock OpenShell has no checksum",
+        ),
+    ];
+
+    for (name, target_inventories, expected_error) in cases {
+        let environment = environment(
+            vec![source.clone(), source.clone(), source.clone()],
+            target_inventories,
+        );
+        let adapter = adapter(&environment)
+            .with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+        let backup = migration::quiesced_backup(
+            &environment.repository_root,
+            &environment.manifest,
+            &environment.host_config,
+            environment.home.path(),
+            SOURCE_INSTANCE_ID,
+            &adapter,
+        )
+        .expect("accepted backup");
+
+        let error = migration::checksummed_migration_plan(
+            &environment.repository_root,
+            &environment.manifest,
+            &environment.host_config,
+            environment.home.path(),
+            SOURCE_INSTANCE_ID,
+            &backup.manifest.archive_sha256,
+            &adapter,
+        )
+        .expect_err(&format!("{name} target must fail"));
+
+        assert!(
+            error.to_string().contains(expected_error),
+            "{name}: {error}"
+        );
+        assert!(adapter.executed_plan_commands().is_empty());
+    }
+}
+
+#[test]
 fn quiesced_backup_rejects_physical_name_and_managed_default_selectors() {
     let source = backup_source_pass();
     let environment = environment(

@@ -610,6 +610,55 @@ preserves the complete log. It does not run the older drift-inducing `scripts/ma
 Do not run the gate while the foreign source is in active use. A source that changes between
 inventory passes must fail closed; quiescence is a prerequisite, not an optional retry behavior.
 
+### `ods t1 migration-plan`
+
+Render a read-only, checksum-bound migration plan:
+
+```sh
+ods t1 migration-plan \
+  --instance <exact-foreign-instance-id> \
+  --backup-sha256 <sha256:accepted-backup-archive-checksum>
+```
+
+For the accepted M5.3 backup, the exact command is:
+
+```sh
+ods t1 migration-plan \
+  --instance 4071fa3f-2a21-4108-8d50-d122eafac2c8 \
+  --backup-sha256 sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d
+```
+
+The command locates the backup only at the fixed ODS backup root using the exact source instance ID
+and accepted archive checksum. It verifies the backup manifest's canonical hash, archive size,
+archive checksum, file modes, file sizes, file checksums, directory set, exclusions, and archive
+membership without extracting the archive. It also verifies that the backup binds to the exact
+foreign source ID, the exact managed-default target ID and name, the reviewed manifest digest, and
+the creation plan hash.
+
+The source is selected only by its exact gateway instance ID. M5.4 never inventories or reads guest
+content from the foreign source, so it does not assume that the live source is quiescent. The
+managed default is resolved only from complete ODS state plus exact occupancy checks.
+
+The command performs two complete managed-target metadata-and-checksum passes. Both passes must
+match, and the target fails closed on unsafe paths, nested directory mount points, symlinks,
+special files, zero hard-link counts, duplicate paths, missing checksums, malformed records, or
+inventory output above the reviewed 250,000-record or 64 MiB limits. Target files and directories
+are recorded with paths, sizes, modes, classifications where applicable, checksums for eligible
+files, credential-shaped exclusions, and Tier1-managed exclusions.
+
+Any backup content path that collides with an incompatible existing target path is reported as a
+blocking collision. Identical backup and target directory paths are not collisions because the
+future restore can populate the existing directory. Collisions do not prevent M5.4 from emitting a
+plan, but every future migration executor must treat a blocking collision as a precondition
+failure.
+
+The output is a canonical typed plan containing the exact source and target identities, reviewed
+and creation hashes, accepted archive and backup hashes, backup counts, target counts, backup and
+target exclusions, blocking collisions, exact future restore and verification commands, and a
+canonical plan hash. M5.4 executes zero commands. It does not extract, restore, copy, upload,
+adopt, reconcile, mutate, stop, or delete either sandbox, and it does not make `default` deletable.
+The planned `migration-restore` and `migration-verify` commands are unimplemented future commands.
+
 ### `ods t1 verify`
 
 Compare live tier1 state against the reviewed manifest.

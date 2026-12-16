@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use ods::{
     lifecycle,
-    manifest::{Manifest, Role as ManifestRole},
+    manifest::{Digest, Manifest, Role as ManifestRole},
     migration, plan, profile, status, verify,
 };
 use std::path::PathBuf;
@@ -118,6 +118,15 @@ enum Tier1Command {
         #[arg(long)]
         instance: String,
     },
+    /// Render a read-only checksummed migration plan
+    MigrationPlan {
+        /// Exact foreign gateway sandbox instance ID
+        #[arg(long)]
+        instance: String,
+        /// Accepted backup archive SHA-256
+        #[arg(long)]
+        backup_sha256: String,
+    },
     /// Create and verify a quiesced foreign-to-managed default backup
     Backup {
         /// Exact foreign gateway sandbox instance ID
@@ -184,6 +193,11 @@ fn run(cli: Cli) -> Result<(), String> {
             Tier1Command::MigrationPreflight { instance } => {
                 run_migration_preflight(&selection, &instance).map(|output| print!("{output}"))
             }
+            Tier1Command::MigrationPlan {
+                instance,
+                backup_sha256,
+            } => run_migration_plan(&selection, &instance, &backup_sha256)
+                .map(|output| print!("{output}")),
             Tier1Command::Backup { instance } => {
                 run_backup(&selection, &instance).map(|output| print!("{output}"))
             }
@@ -436,6 +450,33 @@ fn run_backup(selection: &ProfileSelection, instance_id: &str) -> Result<String,
     Ok(backup.manifest.human_readable(&backup.archive_path))
 }
 
+fn run_migration_plan(
+    selection: &ProfileSelection,
+    instance_id: &str,
+    backup_sha256: &str,
+) -> Result<String, String> {
+    let backup_sha256 =
+        Digest::try_from(backup_sha256.to_string()).map_err(|error| error.to_string())?;
+    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let plan = migration::checksummed_migration_plan(
+        &repository_root,
+        &manifest,
+        &host_config,
+        &home,
+        instance_id,
+        &backup_sha256,
+        &adapter,
+    )
+    .map_err(|error| error.to_string())?;
+
+    Ok(plan.human_readable())
+}
+
 fn ensure_test_role(role: Role) -> Result<(), String> {
     if role == Role::Test {
         Ok(())
@@ -613,6 +654,36 @@ mod tests {
         };
 
         assert_eq!(instance, "foreign-instance");
+    }
+
+    #[test]
+    fn migration_plan_accepts_exact_instance_and_accepted_backup_checksum() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "migration-plan",
+            "--instance",
+            "4071fa3f-2a21-4108-8d50-d122eafac2c8",
+            "--backup-sha256",
+            "sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d",
+        ])
+        .expect("migration plan command should parse");
+        let Command::T1 {
+            command:
+                Tier1Command::MigrationPlan {
+                    instance,
+                    backup_sha256,
+                },
+        } = cli.command
+        else {
+            panic!("expected tier1 migration-plan command");
+        };
+
+        assert_eq!(instance, "4071fa3f-2a21-4108-8d50-d122eafac2c8");
+        assert_eq!(
+            backup_sha256,
+            "sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d"
+        );
     }
 
     #[test]

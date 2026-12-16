@@ -176,6 +176,130 @@ pub struct QuiescedBackup {
     pub manifest_path: std::path::PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChecksummedMigrationPlan {
+    pub schema_version: u32,
+    pub read_only: bool,
+    pub source_instance_id: String,
+    pub source_name: String,
+    pub target_instance_id: String,
+    pub target_name: String,
+    pub manifest_digest: Digest,
+    pub creation_plan_hash: Option<Digest>,
+    pub backup: MigrationBackupPlan,
+    pub target: MigrationTargetPlan,
+    pub collisions: Vec<ChecksummedMigrationCollision>,
+    pub commands: Vec<ChecksummedMigrationCommand>,
+    pub counts: MigrationPlanCounts,
+    pub commands_executed: u32,
+    pub blocking: bool,
+    pub plan_hash: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigrationBackupPlan {
+    pub archive_path: std::path::PathBuf,
+    pub manifest_path: std::path::PathBuf,
+    pub backup_id: String,
+    pub archive_sha256: Digest,
+    pub archive_size: u64,
+    pub backup_hash: Digest,
+    pub files: Vec<BackupFileRecord>,
+    pub directories: Vec<BackupDirectoryRecord>,
+    pub symlinks: Vec<BackupSymlinkRecord>,
+    pub excluded: Vec<MigrationExclusion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigrationTargetPlan {
+    pub inventory_passes: u32,
+    pub records: Vec<TargetPlanRecord>,
+    pub excluded: Vec<MigrationExclusion>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExclusionOrigin {
+    Backup,
+    Target,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigrationExclusion {
+    pub origin: ExclusionOrigin,
+    pub path: GuestPath,
+    pub reason: ExclusionReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MigrationPlanCounts {
+    pub backup_files: usize,
+    pub backup_directories: usize,
+    pub backup_symlinks: usize,
+    pub backup_excluded: usize,
+    pub target_files: usize,
+    pub target_directories: usize,
+    pub target_excluded: usize,
+    pub collisions: usize,
+    pub commands: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum BackupPlanRecord {
+    File(BackupFileRecord),
+    Directory(BackupDirectoryRecord),
+    Symlink(BackupSymlinkRecord),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum TargetPlanRecord {
+    File(TargetFileRecord),
+    Directory(TargetDirectoryRecord),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TargetFileRecord {
+    pub path: GuestPath,
+    pub size: u64,
+    pub mode: String,
+    pub sha256: Option<Digest>,
+    pub classification: ContentClassification,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TargetDirectoryRecord {
+    pub path: GuestPath,
+    pub size: u64,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ChecksummedMigrationCollision {
+    pub path: GuestPath,
+    pub source: BackupPlanRecord,
+    pub target: TargetPlanRecord,
+    pub blocking: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum ChecksummedMigrationCommand {
+    RestoreBackup {
+        source_instance_id: String,
+        target_instance_id: String,
+        backup_sha256: Digest,
+        archive_path: std::path::PathBuf,
+        manifest_path: std::path::PathBuf,
+    },
+    VerifyMigration {
+        source_instance_id: String,
+        target_instance_id: String,
+        backup_sha256: Digest,
+        archive_path: std::path::PathBuf,
+        manifest_path: std::path::PathBuf,
+    },
+}
+
 pub fn preflight(
     repository_root: &Path,
     manifest: &Manifest,
@@ -280,6 +404,165 @@ pub fn preflight(
         excluded,
         collisions,
         commands: Vec::new(),
+        plan_hash,
+    })
+}
+
+pub fn checksummed_migration_plan(
+    repository_root: &Path,
+    manifest: &Manifest,
+    host_config: &plan::HostConfig,
+    home: &Path,
+    source_instance_id: &str,
+    accepted_backup_sha256: &Digest,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<ChecksummedMigrationPlan, MigrationError> {
+    validate_instance_id(source_instance_id)?;
+    let rendered_plan = plan::render(repository_root, manifest, Role::Default, host_config)?;
+    let target_name = physical_name(&rendered_plan)?;
+    let host_state = crate::host_state::HostStateStore::for_home(home)
+        .read()?
+        .ok_or_else(|| MigrationError::Validation {
+            message: "managed default target is absent from ODS state".to_string(),
+        })?;
+    let target_state = validate_target_state(&host_state, manifest, &rendered_plan)?;
+    let target_instance_id = target_state.instance_id.clone();
+
+    let initial_sandboxes = adapter.list_sandbox_summaries()?;
+    let source = require_exact_sandbox(&initial_sandboxes, source_instance_id)?;
+    let target = require_exact_sandbox(&initial_sandboxes, &target_instance_id)?;
+    ensure_target_occupancy(
+        &host_state,
+        &initial_sandboxes,
+        &target,
+        target_name,
+        &target_instance_id,
+    )?;
+    ensure_foreign_source(&host_state, &source, &target_instance_id)?;
+
+    let (archive_path, manifest_path) =
+        accepted_backup_paths(home, source_instance_id, accepted_backup_sha256)?;
+    let backup_manifest = verify_backup(&archive_path, &manifest_path)?;
+    validate_backup_binding(
+        &backup_manifest,
+        source_instance_id,
+        &target_instance_id,
+        target_name,
+        &rendered_plan.manifest_digest,
+        target_state.plan_hash.as_ref(),
+        accepted_backup_sha256,
+    )?;
+
+    let first_target_pass =
+        read_target_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
+    let second_target_pass =
+        read_target_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
+    if first_target_pass != second_target_pass {
+        return invalid(format!(
+            "managed target inventory changed between the two required passes: {}",
+            inventory_drift_summary(&first_target_pass, &second_target_pass)
+        ));
+    }
+
+    let final_sandboxes = adapter.list_sandbox_summaries()?;
+    let final_source = require_exact_sandbox(&final_sandboxes, source_instance_id)?;
+    let final_target = require_exact_sandbox(&final_sandboxes, &target_instance_id)?;
+    if final_source != source || final_target != target {
+        return invalid("gateway identity changed during checksummed migration planning");
+    }
+
+    let target_records = target_plan_records(&second_target_pass, &rendered_plan)?;
+    let target_excluded = migration_exclusions(
+        &excluded_entries(&second_target_pass, &rendered_plan)?,
+        ExclusionOrigin::Target,
+    );
+    let backup_excluded = migration_exclusions(&backup_manifest.excluded, ExclusionOrigin::Backup);
+    let collisions = migration_collisions(&backup_manifest, &target_records);
+    let commands = vec![
+        ChecksummedMigrationCommand::RestoreBackup {
+            source_instance_id: source_instance_id.to_string(),
+            target_instance_id: target_instance_id.clone(),
+            backup_sha256: backup_manifest.archive_sha256.clone(),
+            archive_path: archive_path.clone(),
+            manifest_path: manifest_path.clone(),
+        },
+        ChecksummedMigrationCommand::VerifyMigration {
+            source_instance_id: source_instance_id.to_string(),
+            target_instance_id: target_instance_id.clone(),
+            backup_sha256: backup_manifest.archive_sha256.clone(),
+            archive_path: archive_path.clone(),
+            manifest_path: manifest_path.clone(),
+        },
+    ];
+    let counts = MigrationPlanCounts {
+        backup_files: backup_manifest.files.len(),
+        backup_directories: backup_manifest.directories.len(),
+        backup_symlinks: backup_manifest.symlinks.len(),
+        backup_excluded: backup_manifest.excluded.len(),
+        target_files: target_records
+            .iter()
+            .filter(|record| matches!(record, TargetPlanRecord::File(_)))
+            .count(),
+        target_directories: target_records
+            .iter()
+            .filter(|record| matches!(record, TargetPlanRecord::Directory(_)))
+            .count(),
+        target_excluded: target_excluded.len(),
+        collisions: collisions.len(),
+        commands: commands.len(),
+    };
+    let backup_plan = MigrationBackupPlan {
+        archive_path,
+        manifest_path,
+        backup_id: backup_manifest.backup_id.clone(),
+        archive_sha256: backup_manifest.archive_sha256.clone(),
+        archive_size: backup_manifest.archive_size,
+        backup_hash: backup_manifest.backup_hash.clone(),
+        files: backup_manifest.files.clone(),
+        directories: backup_manifest.directories.clone(),
+        symlinks: backup_manifest.symlinks.clone(),
+        excluded: backup_excluded,
+    };
+    let target_plan = MigrationTargetPlan {
+        inventory_passes: 2,
+        records: target_records,
+        excluded: target_excluded,
+    };
+    let blocking = !collisions.is_empty();
+    let plan_hash = canonical_migration_plan_hash(MigrationPlanHashInput {
+        schema_version: 1,
+        read_only: true,
+        source_instance_id,
+        source_name: &backup_manifest.source_name,
+        target_instance_id: &target_instance_id,
+        target_name,
+        manifest_digest: &rendered_plan.manifest_digest,
+        creation_plan_hash: target_state.plan_hash.as_ref(),
+        backup: &backup_plan,
+        target: &target_plan,
+        collisions: &collisions,
+        commands: &commands,
+        counts: &counts,
+        commands_executed: 0,
+        blocking,
+    });
+
+    Ok(ChecksummedMigrationPlan {
+        schema_version: 1,
+        read_only: true,
+        source_instance_id: source_instance_id.to_string(),
+        source_name: backup_manifest.source_name,
+        target_instance_id,
+        target_name: target.name.clone(),
+        manifest_digest: rendered_plan.manifest_digest,
+        creation_plan_hash: target_state.plan_hash.clone(),
+        backup: backup_plan,
+        target: target_plan,
+        collisions,
+        commands,
+        counts,
+        commands_executed: 0,
+        blocking,
         plan_hash,
     })
 }
@@ -465,6 +748,142 @@ pub fn verify_backup(
     Ok(manifest)
 }
 
+impl ChecksummedMigrationCommand {
+    pub fn argv(&self) -> Vec<String> {
+        match self {
+            Self::RestoreBackup {
+                source_instance_id,
+                backup_sha256,
+                ..
+            } => vec![
+                "ods".to_string(),
+                "t1".to_string(),
+                "migration-restore".to_string(),
+                "--instance".to_string(),
+                source_instance_id.clone(),
+                "--backup-sha256".to_string(),
+                backup_sha256.to_string(),
+            ],
+            Self::VerifyMigration {
+                target_instance_id,
+                backup_sha256,
+                ..
+            } => vec![
+                "ods".to_string(),
+                "t1".to_string(),
+                "migration-verify".to_string(),
+                "--instance".to_string(),
+                target_instance_id.clone(),
+                "--backup-sha256".to_string(),
+                backup_sha256.to_string(),
+            ],
+        }
+    }
+}
+
+impl ChecksummedMigrationPlan {
+    pub fn human_readable(&self) -> String {
+        let mut output = String::from("ods tier1 checksummed migration plan\n");
+        output.push_str("Mode: read-only planning; no commands executed\n");
+        output.push_str(&format!(
+            "Source instance ID: {}\n",
+            self.source_instance_id
+        ));
+        output.push_str(&format!("Source physical name: {}\n", self.source_name));
+        output.push_str(&format!(
+            "Target instance ID: {}\n",
+            self.target_instance_id
+        ));
+        output.push_str(&format!("Target physical name: {}\n", self.target_name));
+        output.push_str(&format!("Manifest digest: {}\n", self.manifest_digest));
+        output.push_str(&format!(
+            "Creation plan hash: {}\n",
+            self.creation_plan_hash
+                .as_ref()
+                .map(Digest::to_string)
+                .unwrap_or_else(|| "none".to_string())
+        ));
+        output.push_str(&format!(
+            "Backup archive: {} [{}]\n",
+            self.backup.archive_path.display(),
+            self.backup.archive_sha256
+        ));
+        output.push_str(&format!(
+            "Backup manifest: {} [{}]\n",
+            self.backup.manifest_path.display(),
+            self.backup.backup_hash
+        ));
+        output.push_str(&format!("Backup ID: {}\n", self.backup.backup_id));
+        output.push_str(&format!(
+            "Archive size: {} bytes\n",
+            self.backup.archive_size
+        ));
+        output.push_str("Counts:\n");
+        output.push_str(&format!("  Backup files: {}\n", self.counts.backup_files));
+        output.push_str(&format!(
+            "  Backup directories: {}\n",
+            self.counts.backup_directories
+        ));
+        output.push_str(&format!(
+            "  Backup symlinks: {}\n",
+            self.counts.backup_symlinks
+        ));
+        output.push_str(&format!(
+            "  Backup excluded: {}\n",
+            self.counts.backup_excluded
+        ));
+        output.push_str(&format!("  Target files: {}\n", self.counts.target_files));
+        output.push_str(&format!(
+            "  Target directories: {}\n",
+            self.counts.target_directories
+        ));
+        output.push_str(&format!(
+            "  Target excluded: {}\n",
+            self.counts.target_excluded
+        ));
+        output.push_str(&format!(
+            "  Target inventory passes: {}\n",
+            self.target.inventory_passes
+        ));
+        output.push_str(&format!("  Collisions: {}\n", self.counts.collisions));
+        output.push_str(&format!("  Planned commands: {}\n", self.counts.commands));
+        output.push_str("Exclusions:\n");
+        for exclusion in self
+            .backup
+            .excluded
+            .iter()
+            .chain(self.target.excluded.iter())
+        {
+            output.push_str(&format!(
+                "  {:?} {:?} {:?}\n",
+                exclusion.origin, exclusion.path, exclusion.reason
+            ));
+        }
+        output.push_str("Collisions:\n");
+        for collision in &self.collisions {
+            output.push_str(&format!("  {} (blocking)\n", collision.path.as_ref()));
+        }
+        output.push_str("Commands:\n");
+        for (index, command) in self.commands.iter().enumerate() {
+            let argv = serde_json::to_string(&command.argv()).expect("argv is serializable");
+            output.push_str(&format!("{}. argv: {}\n", index + 1, argv));
+        }
+        output.push_str(&format!("Commands executed: {}\n", self.commands_executed));
+        output.push_str(&format!(
+            "Collision status: {}\n",
+            if self.blocking { "blocking" } else { "none" }
+        ));
+        output.push_str(&format!("Migration plan hash: {}\n", self.plan_hash));
+        output.push_str(if self.blocking {
+            "Next action: resolve every collision before migration execution; ODS has executed zero commands.\n"
+        } else {
+            "Next action: migration execution is not implemented; preserve this backup and both sandboxes.\n"
+        });
+
+        output
+    }
+}
+
 impl MigrationPreflightPlan {
     pub fn human_readable(&self) -> String {
         let mut output = String::from("ods tier1 migration preflight plan\n");
@@ -600,6 +1019,113 @@ fn ensure_fixed_backup_root(home: &Path) -> Result<std::path::PathBuf, Migration
     }
 
     Ok(current)
+}
+
+fn accepted_backup_paths(
+    home: &Path,
+    source_instance_id: &str,
+    accepted_backup_sha256: &Digest,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), MigrationError> {
+    let home_metadata = fs::symlink_metadata(home)?;
+    if home_metadata.file_type().is_symlink() || !home_metadata.is_dir() {
+        return invalid("HOME must be a directory, not a symlink");
+    }
+
+    let checksum = accepted_backup_sha256
+        .as_ref()
+        .strip_prefix("sha256:")
+        .unwrap_or_default();
+    let mut current = home.to_path_buf();
+    for component in [
+        ".local",
+        "state",
+        "ods",
+        "backups",
+        "tier1",
+        source_instance_id,
+        checksum,
+    ] {
+        current.push(component);
+        let metadata = fs::symlink_metadata(&current).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                MigrationError::Validation {
+                    message: format!(
+                        "accepted backup directory is missing: {}",
+                        current.display()
+                    ),
+                }
+            } else {
+                MigrationError::Io(error)
+            }
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return invalid(format!(
+                "accepted backup path '{}' must be a directory, not a symlink",
+                current.display()
+            ));
+        }
+    }
+    if permission_mode(&current)? != 0o700 {
+        return invalid(format!(
+            "accepted backup directory '{}' must use mode 0700",
+            current.display()
+        ));
+    }
+
+    let archive_path = current.join(BACKUP_ARCHIVE_NAME);
+    let manifest_path = current.join(BACKUP_MANIFEST_NAME);
+    for (path, name) in [
+        (archive_path.clone(), "archive"),
+        (manifest_path.clone(), "manifest"),
+    ] {
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                MigrationError::Validation {
+                    message: format!("accepted backup {name} is missing: {}", path.display()),
+                }
+            } else {
+                MigrationError::Io(error)
+            }
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return invalid(format!(
+                "accepted backup {name} must be a regular file, not a symlink: {}",
+                path.display()
+            ));
+        }
+        if permission_mode(&path)? != 0o600 {
+            return invalid(format!(
+                "accepted backup {name} must use mode 0600: {}",
+                path.display()
+            ));
+        }
+    }
+
+    Ok((archive_path, manifest_path))
+}
+
+fn validate_backup_binding(
+    backup_manifest: &QuiescedBackupManifest,
+    source_instance_id: &str,
+    target_instance_id: &str,
+    target_name: &str,
+    manifest_digest: &Digest,
+    creation_plan_hash: Option<&Digest>,
+    accepted_backup_sha256: &Digest,
+) -> Result<(), MigrationError> {
+    if backup_manifest.source_instance_id != source_instance_id
+        || backup_manifest.target_instance_id != target_instance_id
+        || backup_manifest.target_name != target_name
+        || backup_manifest.manifest_digest != *manifest_digest
+        || backup_manifest.creation_plan_hash.as_ref() != creation_plan_hash
+        || backup_manifest.archive_sha256 != *accepted_backup_sha256
+    {
+        return invalid(
+            "accepted backup does not match the exact source, managed target, and profile",
+        );
+    }
+
+    Ok(())
 }
 
 fn ensure_backup_directory(
@@ -1379,6 +1905,163 @@ fn read_inventory_pass(
     })
 }
 
+fn read_target_inventory_pass(
+    adapter: &dyn OpenShellAdapter,
+    target_instance_id: &str,
+    rendered_plan: &plan::Plan,
+) -> Result<InventoryPass, MigrationError> {
+    let pass = read_inventory_pass(adapter, target_instance_id, rendered_plan)?;
+    if pass.metadata.iter().any(|entry| entry.file_type == 'l') {
+        return invalid(format!(
+            "managed target inventory rejects a symlink: {}",
+            pass.metadata
+                .iter()
+                .find(|entry| entry.file_type == 'l')
+                .map(|entry| entry.path.as_str())
+                .unwrap_or_default()
+        ));
+    }
+
+    Ok(pass)
+}
+
+fn target_plan_records(
+    pass: &InventoryPass,
+    rendered_plan: &plan::Plan,
+) -> Result<Vec<TargetPlanRecord>, MigrationError> {
+    let checksums = pass
+        .checksums
+        .iter()
+        .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
+        .collect::<BTreeMap<_, _>>();
+    let mut records = Vec::new();
+    for entry in &pass.metadata {
+        if entry.path == BACKUP_SOURCE_ROOT {
+            continue;
+        }
+        let path = GuestPath::try_from(entry.path.clone())?;
+        match entry.file_type {
+            'f' => {
+                let sha256 = if exclusion_reason(&entry.path, rendered_plan).is_some() {
+                    None
+                } else {
+                    Some(
+                        checksums
+                            .get(entry.path.as_str())
+                            .map(|digest| (*digest).clone())
+                            .ok_or_else(|| MigrationError::Validation {
+                                message: format!(
+                                    "eligible managed target file has no checksum: {}",
+                                    entry.path
+                                ),
+                            })?,
+                    )
+                };
+                records.push(TargetPlanRecord::File(TargetFileRecord {
+                    path,
+                    size: entry.size,
+                    mode: format!("{:04o}", entry.mode),
+                    sha256,
+                    classification: classify_path(entry.path.as_str()),
+                }));
+            }
+            'd' => records.push(TargetPlanRecord::Directory(TargetDirectoryRecord {
+                path,
+                size: entry.size,
+                mode: format!("{:04o}", entry.mode),
+            })),
+            _ => {}
+        }
+    }
+    records.sort_by(|left, right| target_record_path(left).cmp(target_record_path(right)));
+
+    Ok(records)
+}
+
+fn target_record_path(record: &TargetPlanRecord) -> &str {
+    match record {
+        TargetPlanRecord::File(record) => record.path.as_ref(),
+        TargetPlanRecord::Directory(record) => record.path.as_ref(),
+    }
+}
+
+fn migration_exclusions(
+    excluded: &[ExcludedEntry],
+    origin: ExclusionOrigin,
+) -> Vec<MigrationExclusion> {
+    excluded
+        .iter()
+        .map(|entry| MigrationExclusion {
+            origin,
+            path: entry.path.clone(),
+            reason: entry.reason,
+        })
+        .collect()
+}
+
+fn migration_collisions(
+    backup_manifest: &QuiescedBackupManifest,
+    target_records: &[TargetPlanRecord],
+) -> Vec<ChecksummedMigrationCollision> {
+    let target_by_path = target_records
+        .iter()
+        .map(|record| (target_record_path(record), record))
+        .collect::<BTreeMap<_, _>>();
+    let mut collisions = Vec::new();
+    for source in backup_plan_records(backup_manifest) {
+        let source_path = backup_record_path(&source);
+        let Some(target) = target_by_path.get(source_path) else {
+            continue;
+        };
+        if matches!(source, BackupPlanRecord::Directory(_))
+            && matches!(target, TargetPlanRecord::Directory(_))
+        {
+            continue;
+        }
+        collisions.push(ChecksummedMigrationCollision {
+            path: GuestPath::try_from(source_path.to_string()).expect("backup paths are validated"),
+            source,
+            target: (*target).clone(),
+            blocking: true,
+        });
+    }
+    collisions.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
+
+    collisions
+}
+
+fn backup_plan_records(
+    backup_manifest: &QuiescedBackupManifest,
+) -> impl Iterator<Item = BackupPlanRecord> + '_ {
+    backup_manifest
+        .files
+        .iter()
+        .cloned()
+        .map(BackupPlanRecord::File)
+        .chain(
+            backup_manifest
+                .directories
+                .iter()
+                .cloned()
+                .map(BackupPlanRecord::Directory),
+        )
+        .chain(
+            backup_manifest
+                .symlinks
+                .iter()
+                .cloned()
+                .map(BackupPlanRecord::Symlink),
+        )
+}
+
+fn backup_record_path(record: &BackupPlanRecord) -> &str {
+    match record {
+        BackupPlanRecord::File(record) => record.path.as_ref(),
+        BackupPlanRecord::Directory(record) => record.path.as_ref(),
+        BackupPlanRecord::Symlink(record) => record.path.as_ref(),
+    }
+}
+
 fn inventory_drift_summary(before: &InventoryPass, after: &InventoryPass) -> String {
     let before_metadata = before
         .metadata
@@ -1813,5 +2496,29 @@ struct PlanHashInput<'a> {
 
 fn canonical_plan_hash(input: PlanHashInput<'_>) -> Digest {
     let canonical = serde_json::to_vec(&input).expect("plan hash input is serializable");
+    Digest::from_sha256_bytes(&canonical)
+}
+
+#[derive(Serialize)]
+struct MigrationPlanHashInput<'a> {
+    schema_version: u32,
+    read_only: bool,
+    source_instance_id: &'a str,
+    source_name: &'a str,
+    target_instance_id: &'a str,
+    target_name: &'a str,
+    manifest_digest: &'a Digest,
+    creation_plan_hash: Option<&'a Digest>,
+    backup: &'a MigrationBackupPlan,
+    target: &'a MigrationTargetPlan,
+    collisions: &'a [ChecksummedMigrationCollision],
+    commands: &'a [ChecksummedMigrationCommand],
+    counts: &'a MigrationPlanCounts,
+    commands_executed: u32,
+    blocking: bool,
+}
+
+fn canonical_migration_plan_hash(input: MigrationPlanHashInput<'_>) -> Digest {
+    let canonical = serde_json::to_vec(&input).expect("migration plan hash input is serializable");
     Digest::from_sha256_bytes(&canonical)
 }
