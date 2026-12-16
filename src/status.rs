@@ -99,6 +99,9 @@ mod tests {
             ("foo-token.txt", "secret"),
             ("certificate.pem", "secret"),
             ("UPPERCASE.PEM", "secret"),
+            ("public.crt", "certificate"),
+            ("public.cer", "certificate"),
+            ("public.der", "certificate"),
             (".ENV.PRODUCTION", "secret"),
         ] {
             fs::write(root_path.join(path), contents).expect("test file");
@@ -132,13 +135,12 @@ mod tests {
         assert!(paths.contains(Path::new("./added_tokens.json")));
         assert!(paths.contains(Path::new("./minimum_tokens.md")));
         assert!(paths.contains(Path::new("./foo-token.txt")));
-        for excluded in [
-            "./.ssh/id_rsa",
-            "./.env",
-            "./certificate.pem",
-            "./UPPERCASE.PEM",
-            "./.ENV.PRODUCTION",
-        ] {
+        assert!(paths.contains(Path::new("./certificate.pem")));
+        assert!(paths.contains(Path::new("./UPPERCASE.PEM")));
+        assert!(paths.contains(Path::new("./public.crt")));
+        assert!(paths.contains(Path::new("./public.cer")));
+        assert!(paths.contains(Path::new("./public.der")));
+        for excluded in ["./.ssh/id_rsa", "./.env", "./.ENV.PRODUCTION"] {
             assert!(!paths.contains(Path::new(excluded)), "{excluded} archived");
         }
     }
@@ -207,6 +209,8 @@ mod tests {
                 root_path.join("cloud_credentials.py").display().to_string(),
                 root_path.join("added_tokens.json").display().to_string(),
                 root_path.join("foo-token.txt").display().to_string(),
+                root_path.join("certificate.pem").display().to_string(),
+                root_path.join("UPPERCASE.PEM").display().to_string(),
             ])
         );
     }
@@ -508,9 +512,9 @@ pub fn is_credential_shaped_guest_path(path: &str) -> bool {
         "token.json",
         "token.txt",
     ];
-    let credential_extensions = [".pem", ".key", ".p12", ".pfx", ".der", ".crt", ".cer"];
+    let private_key_extensions = [".key", ".p12", ".pfx"];
     if credential_file_names.contains(&file_name)
-        || credential_extensions
+        || private_key_extensions
             .iter()
             .any(|extension| file_name.ends_with(extension))
         || file_name.starts_with(".env.")
@@ -2609,13 +2613,9 @@ fn guest_find_exclusions(managed_exclusions: &[String]) -> Vec<String> {
         "-iname 'id_rsa'".to_string(),
         "-iname 'token.json'".to_string(),
         "-iname 'token.txt'".to_string(),
-        "-iname '*.pem'".to_string(),
         "-iname '*.key'".to_string(),
         "-iname '*.p12'".to_string(),
         "-iname '*.pfx'".to_string(),
-        "-iname '*.der'".to_string(),
-        "-iname '*.crt'".to_string(),
-        "-iname '*.cer'".to_string(),
         "-iname '.env.*'".to_string(),
     ];
     for path in managed_exclusions {

@@ -201,9 +201,10 @@ sort capacity, and time rather than an inventory-entry limit.
 Credential-shaped source files and symlinks are recorded in `excluded.jsonl`, are absent from
 `backup.tar`, and will not be restored. Credential-shaped means a known credential directory
 (such as `.ssh`), an exact credential-container filename (such as `.env` or `auth.json`), or a
-key/certificate extension (such as `.pem` or `.key`). Source code, tests, documentation, tokenizer
-metadata, and model-cache files whose names merely contain `token`, `secret`, `credential`,
-`password`, `apikey`, or `api_key` are preserved. Backup preserves all other source files,
+private-key container extension (`.key`, `.p12`, or `.pfx`). Public certificate and key files
+(`.pem`, `.der`, `.crt`, and `.cer`) and source code, tests, documentation, tokenizer metadata, and
+model-cache files whose names merely contain `token`, `secret`, `credential`, `password`, `apikey`,
+or `api_key` are preserved. Backup preserves all other source files,
 including files that a future target profile considers manifest-managed. Restore preflight performs
 profile-aware classification and preserves target-managed files; backup does not make that policy
 decision.

@@ -64,8 +64,9 @@ Save the backup ID. The source remains running and unchanged.
 Credential-shaped files and symlinks are listed in `excluded.jsonl`, are absent from `backup.tar`,
 and are permanently absent from the target unless you handle them outside ODS. Credential-shaped
 means a known credential directory (such as `.ssh`), an exact credential-container filename (such
-as `.env` or `auth.json`), or a key/certificate extension (such as `.pem` or `.key`). Source code,
-tests, documentation, tokenizer metadata, and model-cache files whose names merely contain `token`,
+as `.env` or `auth.json`), or a private-key container extension (`.key`, `.p12`, or `.pfx`).
+Public certificate and key files (`.pem`, `.der`, `.crt`, and `.cer`) and source code, tests,
+documentation, tokenizer metadata, and model-cache files whose names merely contain `token`,
 `secret`, `credential`, `password`, `apikey`, or `api_key` are preserved; review the excluded
 manifest before any future restore.
 
