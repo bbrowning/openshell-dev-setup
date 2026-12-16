@@ -95,6 +95,11 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
                 entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
                     && entry.reason == migration::ExclusionReason::CredentialShaped
             }));
+        assert_eq!(backup.backup.manifest.excluded_count, 2);
+        assert!(excluded_records(&backup.backup.excluded_path)
+            .iter()
+            .any(|entry| entry.path.as_ref()
+                == "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs"));
         assert_eq!(
             backup.backup.archive_path.parent(),
             Some(
@@ -469,11 +474,21 @@ fn inventory_pass() -> GuestInventory {
             directory("/sandbox/.ssh"),
             file("/sandbox/project/notes.txt", 12, 0o644, 1),
             file("/sandbox/.bashrc", 12, 0o644, 1),
+            file(
+                "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs",
+                16,
+                0o644,
+                1,
+            ),
             file("/sandbox/.ssh/id_rsa", 16, 0o600, 1),
         ],
         checksums: vec![
             checksum("/sandbox/project/notes.txt", "user content"),
             checksum("/sandbox/.bashrc", "managed file"),
+            checksum(
+                "/sandbox/.cargo/git/checkouts/smg-0c7d87cb6bfe2b37/f23bf08/crates/auth/tests/api_key_allocation_pins.rs",
+                "source code",
+            ),
             checksum("/sandbox/.ssh/id_rsa", "credential"),
         ],
     }

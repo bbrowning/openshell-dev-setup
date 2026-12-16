@@ -98,6 +98,8 @@ mod tests {
         fs::create_dir_all(root_path.join(".ssh")).expect("ssh directory");
         fs::write(root_path.join("normal.txt"), "normal").expect("normal file");
         fs::write(root_path.join("Tokenized.txt"), "not exact token").expect("non-token file");
+        fs::write(root_path.join("api_key_allocation_pins.rs"), "source code")
+            .expect("api-key-shaped source file");
         fs::write(root_path.join(".ssh/id_rsa"), "secret").expect("ssh key");
         fs::write(root_path.join(".env"), "secret").expect("environment file");
         fs::write(root_path.join("foo-token.txt"), "secret").expect("token file");
@@ -351,20 +353,39 @@ pub fn is_credential_shaped_guest_path(path: &str) -> bool {
         return true;
     }
 
-    lower.split(&['/', '-', '_', '.', ' ']).any(|component| {
-        matches!(
-            component,
-            "token"
-                | "tokens"
-                | "secret"
-                | "secrets"
-                | "credential"
-                | "credentials"
-                | "password"
-                | "apikey"
-                | "api_key"
-        )
-    })
+    [
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "password",
+        "apikey",
+        "api_key",
+    ]
+    .iter()
+    .any(|token| contains_delimited_token(&lower, token))
+}
+
+fn contains_delimited_token(value: &str, token: &str) -> bool {
+    fn delimiter(byte: u8) -> bool {
+        matches!(byte, b'/' | b'-' | b'_' | b'.' | b' ')
+    }
+
+    let mut search_start = 0;
+    while let Some(offset) = value[search_start..].find(token) {
+        let start = search_start + offset;
+        let end = start + token.len();
+        let before_is_boundary = start == 0 || delimiter(value.as_bytes()[start - 1]);
+        let after_is_boundary = end == value.len() || delimiter(value.as_bytes()[end]);
+        if before_is_boundary && after_is_boundary {
+            return true;
+        }
+        search_start = start + 1;
+    }
+
+    false
 }
 
 fn write_inventory_metadata(
