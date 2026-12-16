@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use ods::{
+    execution,
     host_state::HostStateError,
     lifecycle,
     manifest::{Digest, Manifest, ManifestError, Role as ManifestRole},
@@ -301,6 +302,27 @@ fn tier1_failure(
         Tier1Error::HostState(HostStateError::Yaml(_)) => {
             "the tier1 state file is not valid YAML".to_string()
         }
+        Tier1Error::HostState(HostStateError::Json(_)) => {
+            "the tier1 state data is not valid JSON".to_string()
+        }
+        Tier1Error::Status(status::StatusError::Manifest(_)) => {
+            "the tier1 template manifest is invalid".to_string()
+        }
+        Tier1Error::Status(status::StatusError::Plan(_)) => {
+            "the tier1 creation plan is invalid".to_string()
+        }
+        Tier1Error::Status(status::StatusError::HostState(HostStateError::Yaml(_))) => {
+            "the tier1 state file is not valid YAML".to_string()
+        }
+        Tier1Error::Status(status::StatusError::HostState(HostStateError::Json(_))) => {
+            "the tier1 state data is not valid JSON".to_string()
+        }
+        Tier1Error::Execution(execution::ExecutionError::Plan(_)) => {
+            "the tier1 execution plan is invalid".to_string()
+        }
+        Tier1Error::Execution(execution::ExecutionError::Json(_)) => {
+            "the tier1 execution data is not valid JSON".to_string()
+        }
         Tier1Error::Yaml(_) => "the tier1 template manifest is not valid YAML".to_string(),
         Tier1Error::Json(_) => "the tier1 template or plan data is not valid JSON".to_string(),
         Tier1Error::Toml(_) => "the tier1 pinned mise configuration is not valid TOML".to_string(),
@@ -317,6 +339,18 @@ fn tier1_failure(
         }
         Tier1Error::HostState(HostStateError::Yaml(_)) => {
             format!("inspect {}; remove it only if it has no surviving managed records, then rerun 'ods t1 list --profile <alias>'", state_path.display())
+        }
+        Tier1Error::Status(status::StatusError::HostState(HostStateError::Yaml(_)))
+        | Tier1Error::Status(status::StatusError::HostState(HostStateError::Json(_))) => {
+            format!("inspect {}; remove it only if it has no surviving managed records, then rerun 'ods t1 list --profile <alias>'", state_path.display())
+        }
+        Tier1Error::Status(status::StatusError::Manifest(_))
+        | Tier1Error::Status(status::StatusError::Plan(_)) => {
+            format!("run 'ods profile validate {}' and fix the tier1 template manifest", repository_root.display())
+        }
+        Tier1Error::Execution(execution::ExecutionError::Plan(_))
+        | Tier1Error::Execution(execution::ExecutionError::Json(_)) => {
+            format!("run 'ods profile validate {}' and fix the tier1 execution data", repository_root.display())
         }
         Tier1Error::Yaml(_) => format!(
             "run 'ods profile validate {}' and fix the tier1 template manifest",
