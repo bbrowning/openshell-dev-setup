@@ -14,13 +14,20 @@ use ods::{
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 #[test]
-fn tier1_list_without_a_profile_prints_golden_stderr() {
+fn tier1_list_without_a_profile_prints_golden_output() {
     let home = tempfile::tempdir().expect("temporary home");
+    let gateway = tempfile::tempdir().expect("temporary gateway");
     write_host_config(home.path());
-    let output = run_ods(home.path(), None, ["t1", "list"]);
+    write_mock_gateway(gateway.path(), false);
+    let output = run_ods(home.path(), Some(gateway.path()), ["t1", "list"]);
 
-    assert!(!output.status.success());
-    assert_golden_stderr("tier1_list_no_profile.stderr", &output, home.path());
+    assert!(output.status.success(), "{output:?}");
+    assert_golden_output(
+        "tier1_list_no_profile.stdout",
+        "tier1_list_no_profile.stderr",
+        &output,
+        home.path(),
+    );
 }
 
 #[test]
@@ -126,6 +133,63 @@ fn tier1_reconcile_unknown_name_prints_golden_stderr() {
 }
 
 #[test]
+fn tier1_show_without_a_profile_prints_golden_output() {
+    let home = tempfile::tempdir().expect("temporary home");
+    let gateway = tempfile::tempdir().expect("temporary gateway");
+    write_host_config(home.path());
+    write_state(
+        home.path(),
+        Tier1State {
+            schema_version: TIER1_STATE_SCHEMA_VERSION,
+            sandboxes: vec![managed_sandbox_with_gateway(
+                "known",
+                "foreign-instance",
+                "foreign-sandbox",
+            )],
+        },
+    );
+    write_mock_gateway(gateway.path(), false);
+    let output = run_ods(
+        home.path(),
+        Some(gateway.path()),
+        ["t1", "show", "--name", "known"],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_golden_output(
+        "tier1_show_no_profile.stdout",
+        "tier1_show_no_profile.stderr",
+        &output,
+        home.path(),
+    );
+}
+
+#[test]
+fn tier1_rename_without_a_profile_prints_golden_output() {
+    let home = tempfile::tempdir().expect("temporary home");
+    write_state(
+        home.path(),
+        Tier1State {
+            schema_version: TIER1_STATE_SCHEMA_VERSION,
+            sandboxes: vec![managed_sandbox("known", "instance-known")],
+        },
+    );
+    let output = run_ods(
+        home.path(),
+        None,
+        ["t1", "rename", "--name", "known", "--to", "renamed"],
+    );
+
+    assert!(output.status.success(), "{output:?}");
+    assert_golden_output(
+        "tier1_rename_no_profile.stdout",
+        "tier1_rename_no_profile.stderr",
+        &output,
+        home.path(),
+    );
+}
+
+#[test]
 fn profile_list_with_invalid_store_prints_golden_stderr() {
     let home = tempfile::tempdir().expect("temporary home");
     write_host_config(home.path());
@@ -202,6 +266,10 @@ fn tier1_foreign_list_prints_golden_stderr_when_the_mock_gateway_fails() {
 }
 
 fn managed_sandbox(name: &str, instance_id: &str) -> Tier1Sandbox {
+    managed_sandbox_with_gateway(name, instance_id, &format!("gateway-{instance_id}"))
+}
+
+fn managed_sandbox_with_gateway(name: &str, instance_id: &str, gateway_name: &str) -> Tier1Sandbox {
     let digest = Digest::try_from(
         "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_string(),
     )
@@ -213,7 +281,7 @@ fn managed_sandbox(name: &str, instance_id: &str) -> Tier1Sandbox {
     Tier1Sandbox {
         managed_id: format!("t1_{}", sha256_hex(instance_id)),
         name: name.to_string(),
-        gateway_name: format!("gateway-{instance_id}"),
+        gateway_name: gateway_name.to_string(),
         instance_id: instance_id.to_string(),
         provenance: Provenance::OdsCreated,
         transaction_phase: TransactionPhase::Complete,
@@ -342,6 +410,25 @@ fn assert_golden_stderr(file_name: &str, output: &Output, home: &Path) {
         return;
     }
     assert_eq!(actual, golden(file_name));
+}
+
+fn assert_golden_output(
+    stdout_file_name: &str,
+    stderr_file_name: &str,
+    output: &Output,
+    home: &Path,
+) {
+    let stdout = String::from_utf8(output.stdout.clone()).expect("ods stdout");
+    let stderr = String::from_utf8(output.stderr.clone()).expect("ods stderr");
+    let stdout = normalize_paths(&stdout, home);
+    let stderr = normalize_paths(&stderr, home);
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::write(golden_path(stdout_file_name), stdout).expect("update stdout golden");
+        fs::write(golden_path(stderr_file_name), stderr).expect("update stderr golden");
+        return;
+    }
+    assert_eq!(stdout, golden(stdout_file_name));
+    assert_eq!(stderr, golden(stderr_file_name));
 }
 
 fn golden(file_name: &str) -> String {

@@ -399,7 +399,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     .map(|output| print!("{output}"))
             }
             Tier1Command::Rename { name, to } => {
-                run_tier1_rename(&selection, &name, &to).map(|output| print!("{output}"))
+                run_tier1_rename(&name, &to).map(|output| print!("{output}"))
             }
             Tier1Command::Resume { role } => {
                 run_resume(&selection, role).map(|output| print!("{output}"))
@@ -493,7 +493,7 @@ fn run_tier1_list(
     managed: bool,
     foreign: bool,
 ) -> Result<String, String> {
-    let (repository_root, _templates, home, host_config) = named_context(selection)?;
+    let (repository_root, home, host_config) = runtime_context(selection)?;
     let store = tier1::Tier1StateStore::for_home(&home);
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
@@ -535,7 +535,7 @@ fn run_tier1_list(
 }
 
 fn run_tier1_show(selection: &ProfileSelection, name: &str) -> Result<String, String> {
-    let (repository_root, _templates, home, host_config) = named_context(selection)?;
+    let (repository_root, home, host_config) = runtime_context(selection)?;
     let store = tier1::Tier1StateStore::for_home(&home);
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
@@ -601,12 +601,11 @@ fn run_tier1_create(
     ))
 }
 
-fn run_tier1_rename(
-    selection: &ProfileSelection,
-    name: &str,
-    new_name: &str,
-) -> Result<String, String> {
-    let (repository_root, _templates, home, _host_config) = named_context(selection)?;
+fn run_tier1_rename(name: &str, new_name: &str) -> Result<String, String> {
+    let repository_root = std::env::current_dir().map_err(|_| {
+        "Failed to rename the tier1 sandbox.\nReason: the current working directory is unavailable.\nFix: rerun the command from an accessible working directory.\n".to_string()
+    })?;
+    let home = home_directory()?;
     let store = tier1::Tier1StateStore::for_home(&home);
     let sandbox = tier1::rename(&store, name, new_name).map_err(|error| {
         tier1_failure("rename the tier1 sandbox", &repository_root, &home, error)
@@ -863,6 +862,22 @@ fn named_context(
         .map_err(|error| tier1_failure("load the tier1 profile", &repository_root, &home, error))?;
 
     Ok((repository_root, templates, home, host_config))
+}
+
+fn runtime_context(
+    selection: &ProfileSelection,
+) -> Result<(PathBuf, PathBuf, plan::HostConfig), String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let repository_root = if selection.profile.is_some() || selection.profile_path.is_some() {
+        selected_profile_root(selection)?.root().to_path_buf()
+    } else {
+        std::env::current_dir().map_err(|_| {
+            "Failed to run the tier1 command.\nReason: the current working directory is unavailable.\nFix: rerun the command from an accessible working directory.\n".to_string()
+        })?
+    };
+
+    Ok((repository_root, home, host_config))
 }
 
 fn run_status(selection: &ProfileSelection) -> Result<String, String> {

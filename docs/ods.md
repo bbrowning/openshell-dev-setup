@@ -118,9 +118,9 @@ adopts or mutates that source. `delete` is available only for ODS-managed record
 requires the exact instance ID. Foreign sandboxes are retired with explicit operator-reviewed
 OpenShell commands after the managed replacement has been verified.
 
-All named lifecycle commands require an explicit profile selection. `list`, `show`, and `rename`
-operate on host state and gateway summaries; `create`, `verify`, and `reconcile` also validate or
-execute the reviewed template.
+`list`, `show`, and `rename` remain profile-free: they operate on host state and gateway summaries
+without loading a reviewed profile. `create`, `verify`, and `reconcile` require an explicit profile
+selection because they validate or execute the reviewed template.
 
 ## Safety invariants
 
