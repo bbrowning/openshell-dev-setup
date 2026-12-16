@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
 };
@@ -115,11 +115,35 @@ struct InventoryPass {
     eligible_paths: Vec<GuestPath>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourcePassFiles {
+    metadata_path: PathBuf,
+    checksums_path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourcePassSummary {
+    entry_count: u64,
+    file_count: u64,
+    directory_count: u64,
+    symlink_count: u64,
+    excluded_count: u64,
+    metadata_sha256: Digest,
+    metadata_size: u64,
+    checksums_sha256: Digest,
+    checksums_size: u64,
+    excluded_sha256: Option<Digest>,
+    excluded_size: Option<u64>,
+}
+
 pub const BACKUP_SOURCE_ROOT: &str = "/sandbox";
 const BACKUP_SCHEMA_VERSION: u32 = 1;
-const SOURCE_BACKUP_SCHEMA_VERSION: u32 = 2;
+const SOURCE_BACKUP_SCHEMA_VERSION: u32 = 3;
 const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
+const SOURCE_INVENTORY_NAME: &str = "inventory.bin";
+const SOURCE_CHECKSUMS_NAME: &str = "checksums.bin";
+const SOURCE_EXCLUDED_NAME: &str = "excluded.jsonl";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
 const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
 const MAX_HUMAN_ROOTS: usize = 10;
@@ -173,6 +197,16 @@ pub struct BackupSymlinkRecord {
     pub target: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceBackup {
+    pub manifest: SourceBackupManifest,
+    pub archive_path: PathBuf,
+    pub manifest_path: PathBuf,
+    pub inventory_path: PathBuf,
+    pub checksums_path: PathBuf,
+    pub excluded_path: PathBuf,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceBackupManifest {
@@ -184,29 +218,22 @@ pub struct SourceBackupManifest {
     pub archive_name: String,
     pub archive_sha256: Digest,
     pub archive_size: u64,
-    pub files: Vec<SourceBackupFileRecord>,
-    pub directories: Vec<BackupDirectoryRecord>,
-    pub symlinks: Vec<BackupSymlinkRecord>,
-    pub excluded: Vec<ExcludedEntry>,
+    pub inventory_name: String,
+    pub inventory_sha256: Digest,
+    pub inventory_size: u64,
+    pub checksums_name: String,
+    pub checksums_sha256: Digest,
+    pub checksums_size: u64,
+    pub excluded_name: String,
+    pub excluded_sha256: Digest,
+    pub excluded_size: u64,
+    pub entry_count: u64,
+    pub file_count: u64,
+    pub directory_count: u64,
+    pub symlink_count: u64,
+    pub excluded_count: u64,
     pub quiescence_passes: u32,
     pub backup_hash: Digest,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceBackupFileRecord {
-    pub path: GuestPath,
-    pub size: u64,
-    pub mode: String,
-    pub hard_link_count: u32,
-    pub sha256: Digest,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceBackup {
-    pub manifest: SourceBackupManifest,
-    pub archive_path: PathBuf,
-    pub manifest_path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -950,7 +977,6 @@ pub fn source_backup(
     adapter: &dyn OpenShellAdapter,
 ) -> Result<SourceBackup, MigrationError> {
     validate_instance_id(source_instance_id)?;
-    let managed_paths = BTreeSet::new();
 
     let initial_summaries = adapter.list_sandbox_summaries()?;
     crate::status::validate_gateway_summaries(&initial_summaries).map_err(|_| {
@@ -962,43 +988,61 @@ pub fn source_backup(
     let source = require_exact_sandbox(&initial_summaries, source_instance_id)?.clone();
     adapter.sync_guest(source_instance_id)?;
 
-    let first_pass = read_inventory_pass(adapter, source_instance_id, &managed_paths)?;
-    let second_pass = read_inventory_pass(adapter, source_instance_id, &managed_paths)?;
-    if first_pass != second_pass {
-        return invalid(format!(
-            "source inventory changed before the backup stream: {}",
-            inventory_drift_summary(&first_pass, &second_pass)
-        ));
-    }
-
-    let symlinks = backup_symlink_records(&second_pass)?;
     let backup_root = ensure_fixed_backup_root(home)?;
     let staging = tempfile::tempdir_in(&backup_root)?;
+    let first_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 1)?;
+    let second_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 2)?;
+    validate_inventory_pass(&first_pass.metadata_path, &first_pass.checksums_path, None)?;
+    validate_inventory_pass(
+        &second_pass.metadata_path,
+        &second_pass.checksums_path,
+        None,
+    )?;
+    if !source_pass_files_equal(&first_pass, &second_pass)? {
+        return invalid(format!(
+            "source inventory changed before the backup stream: {}",
+            "metadata or checksum streams differ"
+        ));
+    }
+    remove_source_pass_files(&first_pass)?;
+
     let archive_path = staging.path().join(BACKUP_ARCHIVE_NAME);
     let mut archive_file = tempfile::Builder::new()
         .prefix(".ods-backup-")
         .suffix(".tar")
         .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
         .tempfile_in(staging.path())?;
-    let managed_exclusions = managed_exclusions(&second_pass, &managed_paths)?;
-    adapter.stream_guest_backup(
-        source_instance_id,
-        &managed_exclusions,
-        archive_file.as_file_mut(),
-    )?;
+    adapter.stream_guest_backup(source_instance_id, &[], archive_file.as_file_mut())?;
     archive_file.flush()?;
     archive_file.as_file().sync_all()?;
     archive_file
         .persist(&archive_path)
         .map_err(|error| MigrationError::Io(error.error))?;
 
-    let third_pass = read_inventory_pass(adapter, source_instance_id, &managed_paths)?;
-    if second_pass != third_pass {
+    let inventory_path = staging.path().join(SOURCE_INVENTORY_NAME);
+    let checksums_path = staging.path().join(SOURCE_CHECKSUMS_NAME);
+    let excluded_path = staging.path().join(SOURCE_EXCLUDED_NAME);
+    stream_guest_inventory(
+        adapter,
+        source_instance_id,
+        &inventory_path,
+        &checksums_path,
+    )?;
+    let excluded_file = create_restricted_file(&excluded_path)?;
+    drop(excluded_file);
+    let third_summary =
+        validate_inventory_pass(&inventory_path, &checksums_path, Some(&excluded_path))?;
+    let third_pass = SourcePassFiles {
+        metadata_path: inventory_path.clone(),
+        checksums_path: checksums_path.clone(),
+    };
+    if !source_pass_files_equal(&second_pass, &third_pass)? {
         return invalid(format!(
             "source inventory changed during the backup stream: {}",
-            inventory_drift_summary(&second_pass, &third_pass)
+            "metadata or checksum streams differ"
         ));
     }
+    remove_source_pass_files(&second_pass)?;
 
     let final_summaries = adapter.list_sandbox_summaries()?;
     crate::status::validate_gateway_summaries(&final_summaries).map_err(|_| {
@@ -1012,11 +1056,15 @@ pub fn source_backup(
         return invalid("gateway source identity changed during the backup");
     }
 
+    let excluded_sha256 = third_summary
+        .excluded_sha256
+        .clone()
+        .expect("the published pass writes an excluded sidecar");
+    let excluded_size = third_summary
+        .excluded_size
+        .expect("the published pass writes an excluded sidecar");
     let archive_sha256 = file_sha256(&archive_path)?;
     let archive_size = fs::metadata(&archive_path)?.len();
-    let files = source_backup_file_records(&third_pass, &managed_paths)?;
-    let directories = backup_directory_records(&third_pass)?;
-    let excluded = excluded_entries(&third_pass, &managed_paths)?;
     let checksum = archive_sha256
         .as_ref()
         .strip_prefix("sha256:")
@@ -1031,10 +1079,20 @@ pub fn source_backup(
         archive_name: BACKUP_ARCHIVE_NAME,
         archive_sha256: &archive_sha256,
         archive_size,
-        files: &files,
-        directories: &directories,
-        symlinks: &symlinks,
-        excluded: &excluded,
+        inventory_name: SOURCE_INVENTORY_NAME,
+        inventory_sha256: &third_summary.metadata_sha256,
+        inventory_size: third_summary.metadata_size,
+        checksums_name: SOURCE_CHECKSUMS_NAME,
+        checksums_sha256: &third_summary.checksums_sha256,
+        checksums_size: third_summary.checksums_size,
+        excluded_name: SOURCE_EXCLUDED_NAME,
+        excluded_sha256: &excluded_sha256,
+        excluded_size,
+        entry_count: third_summary.entry_count,
+        file_count: third_summary.file_count,
+        directory_count: third_summary.directory_count,
+        symlink_count: third_summary.symlink_count,
+        excluded_count: third_summary.excluded_count,
         quiescence_passes: BACKUP_QUIESCENCE_PASSES,
     });
     let backup_manifest = SourceBackupManifest {
@@ -1046,15 +1104,25 @@ pub fn source_backup(
         archive_name: BACKUP_ARCHIVE_NAME.to_string(),
         archive_sha256,
         archive_size,
-        files,
-        directories,
-        symlinks,
-        excluded,
+        inventory_name: SOURCE_INVENTORY_NAME.to_string(),
+        inventory_sha256: third_summary.metadata_sha256,
+        inventory_size: third_summary.metadata_size,
+        checksums_name: SOURCE_CHECKSUMS_NAME.to_string(),
+        checksums_sha256: third_summary.checksums_sha256,
+        checksums_size: third_summary.checksums_size,
+        excluded_name: SOURCE_EXCLUDED_NAME.to_string(),
+        excluded_sha256,
+        excluded_size,
+        entry_count: third_summary.entry_count,
+        file_count: third_summary.file_count,
+        directory_count: third_summary.directory_count,
+        symlink_count: third_summary.symlink_count,
+        excluded_count: third_summary.excluded_count,
         quiescence_passes: BACKUP_QUIESCENCE_PASSES,
         backup_hash,
     };
 
-    verify_source_backup_archive(&archive_path, &backup_manifest, Some(&third_pass))?;
+    verify_source_backup_file(&archive_path, &backup_manifest)?;
     let manifest_path = staging.path().join(BACKUP_MANIFEST_NAME);
     write_source_backup_manifest(&manifest_path, &backup_manifest)?;
 
@@ -1080,6 +1148,9 @@ pub fn source_backup(
                 manifest: existing_manifest,
                 archive_path: existing_archive,
                 manifest_path: existing_manifest_path,
+                inventory_path: final_directory.join(SOURCE_INVENTORY_NAME),
+                checksums_path: final_directory.join(SOURCE_CHECKSUMS_NAME),
+                excluded_path: final_directory.join(SOURCE_EXCLUDED_NAME),
             });
         }
     }
@@ -1087,6 +1158,9 @@ pub fn source_backup(
     set_mode(staging.path(), 0o700)?;
     set_mode(&archive_path, 0o600)?;
     set_mode(&manifest_path, 0o600)?;
+    set_mode(&inventory_path, 0o600)?;
+    set_mode(&checksums_path, 0o600)?;
+    set_mode(&excluded_path, 0o600)?;
     fs::rename(staging.path(), &final_directory)?;
     File::open(&backup_root)?.sync_all()?;
 
@@ -1094,6 +1168,9 @@ pub fn source_backup(
         manifest: backup_manifest,
         archive_path: final_directory.join(BACKUP_ARCHIVE_NAME),
         manifest_path: final_directory.join(BACKUP_MANIFEST_NAME),
+        inventory_path: final_directory.join(SOURCE_INVENTORY_NAME),
+        checksums_path: final_directory.join(SOURCE_CHECKSUMS_NAME),
+        excluded_path: final_directory.join(SOURCE_EXCLUDED_NAME),
     })
 }
 
@@ -1456,13 +1533,16 @@ impl SourceBackupManifest {
         output.push_str(&format!("Archive size: {}\n", self.archive_size));
         output.push_str(&format!("Archive SHA-256: {}\n", self.archive_sha256));
         output.push_str(&format!("Backup hash: {}\n", self.backup_hash));
-        output.push_str(&format!("Files: {}\n", self.files.len()));
-        output.push_str(&format!("Directories: {}\n", self.directories.len()));
+        output.push_str(&format!("Inventory records: {}\n", self.entry_count));
+        output.push_str(&format!("Files: {}\n", self.file_count));
+        output.push_str(&format!("Directories: {}\n", self.directory_count));
         output.push_str(&format!(
             "Recorded non-archived symlinks: {}\n",
-            self.symlinks.len()
+            self.symlink_count
         ));
-        output.push_str(&format!("Excluded entries: {}\n", self.excluded.len()));
+        output.push_str(&format!("Excluded entries: {}\n", self.excluded_count));
+        output.push_str(&format!("Inventory: {}\n", self.inventory_name));
+        output.push_str(&format!("Inventory SHA-256: {}\n", self.inventory_sha256));
         output.push_str(&format!("Quiescence passes: {}\n", self.quiescence_passes));
         output.push_str("Commands: 0\n");
         output.push_str(
@@ -1628,6 +1708,366 @@ fn ensure_backup_directory(
     Ok(directory)
 }
 
+fn create_restricted_file(path: &Path) -> Result<File, MigrationError> {
+    let file = File::create(path)?;
+    set_mode(path, 0o600)?;
+    Ok(file)
+}
+
+fn stream_inventory_pass(
+    adapter: &dyn OpenShellAdapter,
+    instance_id: &str,
+    root: &Path,
+    pass: u32,
+) -> Result<SourcePassFiles, MigrationError> {
+    let metadata_path = root.join(format!(".metadata-pass-{pass}"));
+    let checksums_path = root.join(format!(".checksums-pass-{pass}"));
+    stream_guest_inventory(adapter, instance_id, &metadata_path, &checksums_path)?;
+
+    Ok(SourcePassFiles {
+        metadata_path,
+        checksums_path,
+    })
+}
+
+fn stream_guest_inventory(
+    adapter: &dyn OpenShellAdapter,
+    instance_id: &str,
+    metadata_path: &Path,
+    checksums_path: &Path,
+) -> Result<(), MigrationError> {
+    let mut metadata_file = create_restricted_file(metadata_path)?;
+    adapter.stream_guest_inventory_metadata(instance_id, &mut metadata_file)?;
+    metadata_file.sync_all()?;
+    drop(metadata_file);
+
+    let mut checksums_file = create_restricted_file(checksums_path)?;
+    adapter.stream_guest_file_checksums(instance_id, &[], &mut checksums_file)?;
+    checksums_file.sync_all()?;
+
+    Ok(())
+}
+
+fn source_pass_files_equal(
+    left: &SourcePassFiles,
+    right: &SourcePassFiles,
+) -> Result<bool, MigrationError> {
+    Ok(files_equal(&left.metadata_path, &right.metadata_path)?
+        && files_equal(&left.checksums_path, &right.checksums_path)?)
+}
+
+fn files_equal(left: &Path, right: &Path) -> Result<bool, MigrationError> {
+    let mut left = BufReader::new(File::open(left)?);
+    let mut right = BufReader::new(File::open(right)?);
+    let mut left_buffer = [0_u8; 64 * 1024];
+    let mut right_buffer = [0_u8; 64 * 1024];
+
+    loop {
+        let left_count = left.read(&mut left_buffer)?;
+        let right_count = right.read(&mut right_buffer)?;
+        if left_count != right_count || left_buffer[..left_count] != right_buffer[..right_count] {
+            return Ok(false);
+        }
+        if left_count == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn remove_source_pass_files(pass: &SourcePassFiles) -> Result<(), MigrationError> {
+    fs::remove_file(&pass.metadata_path)?;
+    fs::remove_file(&pass.checksums_path)?;
+    Ok(())
+}
+
+fn validate_inventory_pass(
+    metadata_path: &Path,
+    checksums_path: &Path,
+    excluded_path: Option<&Path>,
+) -> Result<SourcePassSummary, MigrationError> {
+    let metadata_file = File::open(metadata_path)?;
+    let mut metadata = BufReader::new(metadata_file);
+    let checksums_file = File::open(checksums_path)?;
+    let mut checksums = BufReader::new(checksums_file);
+    let mut excluded = excluded_path
+        .map(|path| create_restricted_file(path))
+        .transpose()?;
+    let mut previous_metadata_path = Option::<String>::None;
+    let mut previous_checksum_path = Option::<String>::None;
+    let mut current_checksum = read_checksum_record(&mut checksums, &mut previous_checksum_path)?;
+    let mut root_device = Option::<u64>::None;
+    let mut entry_count = 0_u64;
+    let mut file_count = 0_u64;
+    let mut directory_count = 0_u64;
+    let mut symlink_count = 0_u64;
+    let mut excluded_count = 0_u64;
+    let managed_paths = BTreeSet::new();
+
+    while let Some(entry) = read_metadata_record(&mut metadata, &mut previous_metadata_path)? {
+        entry_count += 1;
+        if entry.path == BACKUP_SOURCE_ROOT {
+            if entry.file_type != 'd' {
+                return invalid("guest inventory root is not a directory");
+            }
+            root_device = Some(entry.device_id);
+        } else if root_device.is_none() {
+            return invalid("guest inventory is not sorted with /sandbox first");
+        }
+        if entry.file_type == 'd' && entry.device_id != root_device.unwrap_or_default() {
+            return invalid(format!(
+                "guest inventory rejects a nested directory mount point: {}",
+                entry.path
+            ));
+        }
+
+        let excluded_reason = exclusion_reason(&entry.path, &managed_paths);
+        if entry.file_type == 'f' && excluded_reason.is_none() {
+            file_count += 1;
+        }
+        if entry.file_type == 'd' && entry.path != BACKUP_SOURCE_ROOT {
+            directory_count += 1;
+        }
+        if entry.file_type == 'l' {
+            symlink_count += 1;
+        }
+        if matches!(entry.file_type, 'f' | 'l') && excluded_reason.is_some() {
+            excluded_count += 1;
+            if let Some(writer) = excluded.as_mut() {
+                let record = ExcludedEntry {
+                    path: GuestPath::try_from(entry.path.clone())?,
+                    reason: excluded_reason.expect("checked for an exclusion reason"),
+                };
+                serde_json::to_writer(&mut *writer, &record)?;
+                writer.write_all(b"\n")?;
+            }
+        }
+
+        if let Some(checksum) = current_checksum.as_ref() {
+            if checksum.path < entry.path {
+                return invalid(format!(
+                    "guest checksum stream has an unexpected path: {}",
+                    checksum.path
+                ));
+            }
+        }
+        if entry.file_type == 'f' && excluded_reason.is_none() {
+            let Some(checksum) = current_checksum.take() else {
+                return invalid(format!("backup file has no checksum: {}", entry.path));
+            };
+            if checksum.path != entry.path {
+                return invalid(format!("backup file has no checksum: {}", entry.path));
+            }
+            current_checksum = read_checksum_record(&mut checksums, &mut previous_checksum_path)?;
+        } else if current_checksum
+            .as_ref()
+            .is_some_and(|checksum| checksum.path == entry.path)
+        {
+            return invalid(format!(
+                "guest checksum stream has a checksum for an excluded path: {}",
+                entry.path
+            ));
+        }
+    }
+
+    if root_device.is_none() {
+        return invalid("guest inventory is missing the /sandbox root");
+    }
+    if current_checksum.is_some() {
+        return invalid("guest checksum stream contains an unexpected trailing record");
+    }
+    if let Some(mut writer) = excluded {
+        writer.flush()?;
+        writer.sync_all()?;
+    }
+    let metadata_sha256 = file_sha256(metadata_path)?;
+    let checksums_sha256 = file_sha256(checksums_path)?;
+    let excluded = excluded_path
+        .map(|path| Ok::<_, MigrationError>((file_sha256(path)?, fs::metadata(path)?.len())))
+        .transpose()?;
+    let (excluded_sha256, excluded_size) = excluded
+        .map(|(digest, size)| (Some(digest), Some(size)))
+        .unwrap_or((None, None));
+
+    Ok(SourcePassSummary {
+        entry_count,
+        file_count,
+        directory_count,
+        symlink_count,
+        excluded_count,
+        metadata_sha256,
+        metadata_size: fs::metadata(metadata_path)?.len(),
+        checksums_sha256,
+        checksums_size: fs::metadata(checksums_path)?.len(),
+        excluded_sha256,
+        excluded_size,
+    })
+}
+
+fn read_metadata_record(
+    reader: &mut BufReader<File>,
+    previous_path: &mut Option<String>,
+) -> Result<Option<GuestInventoryMetadata>, MigrationError> {
+    let mut record = Vec::new();
+    if reader.read_until(0, &mut record)? == 0 {
+        return Ok(None);
+    }
+    if record.last() != Some(&0) {
+        return invalid("guest inventory metadata stream is not NUL-terminated");
+    }
+    record.pop();
+    let text = String::from_utf8(record).map_err(|error| MigrationError::Validation {
+        message: format!("guest inventory metadata is not valid UTF-8: {error}"),
+    })?;
+    let fields = text.split('\u{1e}').collect::<Vec<_>>();
+    let [path, file_type, size, mode, hard_link_count, device_id, link_target] = fields.as_slice()
+    else {
+        return invalid("guest inventory metadata record is incomplete");
+    };
+    let file_type = file_type
+        .chars()
+        .next()
+        .ok_or_else(|| MigrationError::Validation {
+            message: "guest inventory file type is empty".to_string(),
+        })?;
+    let entry = GuestInventoryMetadata {
+        path: path.to_string(),
+        file_type,
+        size: size
+            .parse::<u64>()
+            .map_err(|error| MigrationError::Validation {
+                message: format!("guest inventory size is invalid: {error}"),
+            })?,
+        mode: u32::from_str_radix(mode, 8).map_err(|error| MigrationError::Validation {
+            message: format!("guest inventory mode is invalid: {error}"),
+        })?,
+        hard_link_count: hard_link_count.parse::<u32>().map_err(|error| {
+            MigrationError::Validation {
+                message: format!("guest inventory hard-link count is invalid: {error}"),
+            }
+        })?,
+        device_id: device_id
+            .parse::<u64>()
+            .map_err(|error| MigrationError::Validation {
+                message: format!("guest inventory device ID is invalid: {error}"),
+            })?,
+        link_target: link_target.to_string(),
+    };
+    validate_inventory_path(&entry.path)?;
+    if previous_path
+        .as_ref()
+        .is_some_and(|previous| entry.path <= *previous)
+    {
+        return invalid(format!(
+            "guest inventory metadata stream is not canonically sorted: {}",
+            entry.path
+        ));
+    }
+    if entry.mode > 0o7777 {
+        return invalid(format!(
+            "guest inventory mode is out of range: {}",
+            entry.path
+        ));
+    }
+    if entry.hard_link_count == 0 {
+        return invalid(format!(
+            "guest inventory has an invalid hard-link count: {}",
+            entry.path
+        ));
+    }
+    match entry.file_type {
+        'f' | 'd' => validate_non_symlink_target(&entry)?,
+        'l' => validate_symlink_target(&entry)?,
+        'p' | 's' | 'b' | 'c' => {
+            validate_non_symlink_target(&entry)?;
+            return invalid(format!(
+                "guest inventory rejects a special file: {}",
+                entry.path
+            ));
+        }
+        _ => {
+            return invalid(format!(
+                "guest inventory contains an unsupported file type: {}",
+                entry.path
+            ))
+        }
+    }
+    *previous_path = Some(entry.path.clone());
+
+    Ok(Some(entry))
+}
+
+fn read_checksum_record(
+    reader: &mut BufReader<File>,
+    previous_path: &mut Option<String>,
+) -> Result<Option<GuestChecksum>, MigrationError> {
+    let mut record = Vec::new();
+    if reader.read_until(0, &mut record)? == 0 {
+        return Ok(None);
+    }
+    if record.last() != Some(&0) {
+        return invalid("guest checksum stream is not NUL-terminated");
+    }
+    record.pop();
+    let text = String::from_utf8(record).map_err(|error| MigrationError::Validation {
+        message: format!("guest checksum stream is not valid UTF-8: {error}"),
+    })?;
+    let Some((digest, path)) = text.split_once("  ") else {
+        return invalid("guest checksum record is malformed");
+    };
+    let checksum = GuestChecksum {
+        path: path.to_string(),
+        sha256: Digest::try_from(format!("sha256:{digest}"))?,
+    };
+    validate_inventory_path(&checksum.path)?;
+    if previous_path
+        .as_ref()
+        .is_some_and(|previous| checksum.path <= *previous)
+    {
+        return invalid(format!(
+            "guest checksum stream is not canonically sorted: {}",
+            checksum.path
+        ));
+    }
+    *previous_path = Some(checksum.path.clone());
+
+    Ok(Some(checksum))
+}
+
+#[cfg(test)]
+mod source_backup_tests {
+    use super::*;
+
+    #[test]
+    fn streaming_source_inventory_has_no_entry_cap() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let metadata_path = directory.path().join("inventory.bin");
+        let checksums_path = directory.path().join("checksums.bin");
+        let mut metadata = create_restricted_file(&metadata_path).expect("metadata file");
+        write!(
+            metadata,
+            "/sandbox\u{1e}d\u{1e}0\u{1e}755\u{1e}2\u{1e}64768\u{1e}\0"
+        )
+        .expect("root record");
+        for index in 0..250_000 {
+            write!(
+                metadata,
+                "/sandbox/{index:06}\u{1e}d\u{1e}0\u{1e}755\u{1e}2\u{1e}64768\u{1e}\0"
+            )
+            .expect("inventory record");
+        }
+        metadata.sync_all().expect("metadata sync");
+        drop(metadata);
+        create_restricted_file(&checksums_path).expect("empty checksum file");
+
+        let counts = validate_inventory_pass(&metadata_path, &checksums_path, None)
+            .expect("streaming inventory validation");
+
+        assert_eq!(counts.entry_count, 250_001);
+        assert_eq!(counts.file_count, 0);
+        assert_eq!(counts.directory_count, 250_000);
+    }
+}
+
 fn set_mode(path: &Path, mode: u32) -> Result<(), MigrationError> {
     fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))?;
     Ok(())
@@ -1721,35 +2161,6 @@ fn backup_symlink_records(
     Ok(symlinks)
 }
 
-fn source_backup_file_records(
-    pass: &InventoryPass,
-    managed_paths: &BTreeSet<String>,
-) -> Result<Vec<SourceBackupFileRecord>, MigrationError> {
-    let checksums = pass
-        .checksums
-        .iter()
-        .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
-        .collect::<BTreeMap<_, _>>();
-    let mut files = Vec::new();
-    for entry in &pass.metadata {
-        if entry.file_type != 'f' || exclusion_reason(&entry.path, managed_paths).is_some() {
-            continue;
-        }
-        let Some(sha256) = checksums.get(entry.path.as_str()) else {
-            return invalid(format!("backup file has no checksum: {}", entry.path));
-        };
-        files.push(SourceBackupFileRecord {
-            path: GuestPath::try_from(entry.path.clone())?,
-            size: entry.size,
-            mode: format!("{:04o}", entry.mode),
-            hard_link_count: entry.hard_link_count,
-            sha256: (*sha256).clone(),
-        });
-    }
-    files.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
-    Ok(files)
-}
-
 fn write_source_backup_manifest(
     path: &Path,
     manifest: &SourceBackupManifest,
@@ -1791,6 +2202,9 @@ fn validate_source_backup_manifest(manifest: &SourceBackupManifest) -> Result<()
     if manifest.schema_version != SOURCE_BACKUP_SCHEMA_VERSION
         || manifest.source_root != BACKUP_SOURCE_ROOT
         || manifest.archive_name != BACKUP_ARCHIVE_NAME
+        || manifest.inventory_name != SOURCE_INVENTORY_NAME
+        || manifest.checksums_name != SOURCE_CHECKSUMS_NAME
+        || manifest.excluded_name != SOURCE_EXCLUDED_NAME
         || manifest.quiescence_passes != BACKUP_QUIESCENCE_PASSES
     {
         return invalid("source backup manifest has unsupported fixed-state values");
@@ -1808,36 +2222,20 @@ fn validate_source_backup_manifest(manifest: &SourceBackupManifest) -> Result<()
     if manifest.backup_id != expected_backup_id {
         return invalid("backup ID does not match the source and archive checksum");
     }
-    if has_duplicate_paths(&manifest.files)
-        || has_duplicate_paths(&manifest.directories)
-        || has_duplicate_paths(&manifest.symlinks)
-        || has_duplicate_paths(&manifest.excluded)
+    if manifest.entry_count == 0
+        || manifest.file_count > manifest.entry_count
+        || manifest.directory_count > manifest.entry_count
+        || manifest.symlink_count > manifest.entry_count
+        || manifest.excluded_count > manifest.entry_count
+        || manifest.inventory_size == 0
     {
-        return invalid("source backup manifest contains duplicate records");
-    }
-    if !is_sorted(&manifest.files)
-        || !is_sorted(&manifest.directories)
-        || !is_sorted(&manifest.symlinks)
-        || !is_sorted(&manifest.excluded)
-    {
-        return invalid("source backup manifest records are not canonical");
+        return invalid("source backup manifest has invalid inventory counts");
     }
     if canonical_source_backup_hash(SourceBackupHashInput::from_manifest(manifest))
         != manifest.backup_hash
     {
         return invalid("source backup hash does not match the manifest contents");
     }
-    if manifest
-        .files
-        .iter()
-        .any(|record| record.hard_link_count == 0)
-    {
-        return invalid("source backup file hard-link count must be positive");
-    }
-    for symlink in &manifest.symlinks {
-        validate_recorded_symlink(symlink)?;
-    }
-
     Ok(())
 }
 
@@ -1954,22 +2352,13 @@ fn validate_recorded_symlink(symlink: &BackupSymlinkRecord) -> Result<(), Migrat
 }
 
 mod backup_record_path {
-    use super::{
-        BackupDirectoryRecord, BackupFileRecord, BackupSymlinkRecord, ExcludedEntry,
-        SourceBackupFileRecord,
-    };
+    use super::{BackupDirectoryRecord, BackupFileRecord, BackupSymlinkRecord, ExcludedEntry};
 
     pub trait BackupRecordPath {
         fn path(&self) -> &crate::manifest::GuestPath;
     }
 
     impl BackupRecordPath for BackupFileRecord {
-        fn path(&self) -> &crate::manifest::GuestPath {
-            &self.path
-        }
-    }
-
-    impl BackupRecordPath for SourceBackupFileRecord {
         fn path(&self) -> &crate::manifest::GuestPath {
             &self.path
         }
@@ -2250,217 +2639,189 @@ fn verify_source_backup_file(
     if file_sha256(archive_path)? != manifest.archive_sha256 {
         return invalid("source backup archive checksum does not match the manifest");
     }
-    verify_source_backup_archive(archive_path, manifest, None)
+    let parent = archive_path
+        .parent()
+        .ok_or_else(|| MigrationError::Validation {
+            message: "source backup archive has no parent directory".to_string(),
+        })?;
+    let inventory_path = parent.join(&manifest.inventory_name);
+    let checksums_path = parent.join(&manifest.checksums_name);
+    let excluded_path = parent.join(&manifest.excluded_name);
+    verify_source_sidecar(
+        &inventory_path,
+        &manifest.inventory_sha256,
+        manifest.inventory_size,
+    )?;
+    verify_source_sidecar(
+        &checksums_path,
+        &manifest.checksums_sha256,
+        manifest.checksums_size,
+    )?;
+    verify_source_sidecar(
+        &excluded_path,
+        &manifest.excluded_sha256,
+        manifest.excluded_size,
+    )?;
+    verify_source_backup_archive(archive_path, manifest, &inventory_path, &checksums_path)
 }
 
 fn verify_source_backup_archive(
     archive_path: &Path,
     manifest: &SourceBackupManifest,
-    source_pass: Option<&InventoryPass>,
+    inventory_path: &Path,
+    checksums_path: &Path,
 ) -> Result<(), MigrationError> {
     validate_source_backup_manifest(manifest)?;
-    if let Some(source_pass) = source_pass {
-        let source_files = source_pass
-            .eligible_paths
-            .iter()
-            .map(|path| path.as_ref())
-            .collect::<BTreeSet<_>>();
-        let metadata = source_pass
-            .metadata
-            .iter()
-            .map(|entry| (entry.path.as_str(), entry))
-            .collect::<BTreeMap<_, _>>();
-        let checksums = source_pass
-            .checksums
-            .iter()
-            .map(|checksum| (checksum.path.as_str(), &checksum.sha256))
-            .collect::<BTreeMap<_, _>>();
-        let recorded_files = manifest
-            .files
-            .iter()
-            .map(|record| record.path.as_ref())
-            .collect::<BTreeSet<_>>();
-        if recorded_files != source_files {
-            return invalid("source backup manifest does not match the quiesced file set");
-        }
-        for record in &manifest.files {
-            let entry =
-                metadata
-                    .get(record.path.as_ref())
-                    .ok_or_else(|| MigrationError::Validation {
-                        message: format!("quiesced source is missing {}", record.path.as_ref()),
-                    })?;
-            if entry.file_type != 'f'
-                || entry.size != record.size
-                || format!("{:04o}", entry.mode) != record.mode
-                || entry.hard_link_count != record.hard_link_count
-                || checksums.get(record.path.as_ref()) != Some(&&record.sha256)
-            {
-                return invalid(format!(
-                    "source backup manifest does not match the quiesced source: {}",
-                    record.path.as_ref()
-                ));
-            }
-        }
-
-        let source_directories = source_pass
-            .metadata
-            .iter()
-            .filter(|entry| entry.file_type == 'd')
-            .filter(|entry| entry.path != BACKUP_SOURCE_ROOT)
-            .map(|entry| (entry.path.as_str(), entry))
-            .collect::<BTreeMap<_, _>>();
-        let recorded_directories = manifest
-            .directories
-            .iter()
-            .map(|record| record.path.as_ref())
-            .collect::<BTreeSet<_>>();
-        if recorded_directories.len() != source_directories.len() {
-            return invalid("source backup manifest does not match the quiesced directory set");
-        }
-        for record in &manifest.directories {
-            let entry = source_directories
-                .get(record.path.as_ref())
-                .ok_or_else(|| MigrationError::Validation {
-                    message: format!("quiesced source is missing {}", record.path.as_ref()),
-                })?;
-            if format!("{:04o}", entry.mode) != record.mode {
-                return invalid(format!(
-                    "source backup manifest does not match the quiesced source: {}",
-                    record.path.as_ref()
-                ));
-            }
-        }
-
-        let source_symlinks = source_pass
-            .metadata
-            .iter()
-            .filter(|entry| entry.file_type == 'l')
-            .map(|entry| (entry.path.as_str(), entry))
-            .collect::<BTreeMap<_, _>>();
-        let recorded_symlinks = manifest
-            .symlinks
-            .iter()
-            .map(|record| record.path.as_ref())
-            .collect::<BTreeSet<_>>();
-        if recorded_symlinks.len() != source_symlinks.len() {
-            return invalid("source backup manifest does not match the quiesced symlink set");
-        }
-        for record in &manifest.symlinks {
-            let entry = source_symlinks.get(record.path.as_ref()).ok_or_else(|| {
-                MigrationError::Validation {
-                    message: format!("quiesced source is missing {}", record.path.as_ref()),
-                }
-            })?;
-            if entry.size != record.size
-                || format!("{:04o}", entry.mode) != record.mode
-                || entry.link_target != record.target
-            {
-                return invalid(format!(
-                    "source backup manifest does not match the quiesced source: {}",
-                    record.path.as_ref()
-                ));
-            }
-        }
+    let counts = validate_inventory_pass(inventory_path, checksums_path, None)?;
+    if counts.entry_count != manifest.entry_count
+        || counts.file_count != manifest.file_count
+        || counts.directory_count != manifest.directory_count
+        || counts.symlink_count != manifest.symlink_count
+        || counts.excluded_count != manifest.excluded_count
+    {
+        return invalid("source backup manifest counts do not match the inventory sidecars");
     }
 
+    let metadata_file = File::open(inventory_path)?;
+    let mut metadata = BufReader::new(metadata_file);
+    let checksums_file = File::open(checksums_path)?;
+    let mut checksums = BufReader::new(checksums_file);
+    let mut metadata_previous_path = Option::<String>::None;
+    let mut checksum_previous_path = Option::<String>::None;
+    let mut expected = next_expected_archive_record(&mut metadata, &mut metadata_previous_path)?;
+    let mut previous_archive_path = Option::<String>::None;
     let file = File::open(archive_path)?;
     let mut archive = tar::Archive::new(file);
     let entries = archive.entries()?;
-    let mut seen = BTreeSet::new();
-    let mut files = manifest
-        .files
-        .iter()
-        .map(|record| (record.path.as_ref().to_string(), record))
-        .collect::<BTreeMap<_, _>>();
-    let mut directories = manifest
-        .directories
-        .iter()
-        .map(|record| (record.path.as_ref().to_string(), record))
-        .collect::<BTreeMap<_, _>>();
 
     for entry in entries {
         let mut entry = entry?;
         let path_string = archive_guest_path(&entry.path()?)?;
-        if path_string == BACKUP_SOURCE_ROOT {
-            if entry.header().entry_type() != tar::EntryType::Directory {
-                return invalid("source backup archive has a non-directory source root");
-            }
-            continue;
-        }
-        let path = GuestPath::try_from(path_string.clone())?;
-        if !seen.insert(path.as_ref().to_string()) {
+        if previous_archive_path
+            .as_ref()
+            .is_some_and(|previous| path_string <= *previous)
+        {
             return invalid(format!(
-                "source backup archive contains a duplicate path: {}",
-                path.as_ref()
+                "source backup archive is not canonically sorted or contains a duplicate: {}",
+                path_string
+            ));
+        }
+        previous_archive_path = Some(path_string.clone());
+        let Some(source) = expected.take() else {
+            return invalid(format!(
+                "source backup archive has an unexpected entry: {path_string}"
+            ));
+        };
+        if source.path < path_string {
+            return invalid(format!(
+                "source backup archive is missing an entry: {}",
+                source.path
+            ));
+        }
+        if source.path > path_string {
+            return invalid(format!(
+                "source backup archive has an unexpected entry: {path_string}"
             ));
         }
         let mode = entry.header().mode()? & 0o777;
         match entry.header().entry_type() {
             tar::EntryType::Directory => {
-                let record = directories.remove(path.as_ref()).ok_or_else(|| {
-                    MigrationError::Validation {
-                        message: format!(
-                            "source backup archive has an unexpected directory: {}",
-                            path.as_ref()
-                        ),
-                    }
-                })?;
-                if format!("{mode:04o}") != record.mode {
+                if format!("{mode:04o}") != format!("{:04o}", source.mode) {
                     return invalid(format!(
                         "source backup archive directory mode differs: {}",
-                        path.as_ref()
+                        source.path
                     ));
                 }
             }
             tar::EntryType::Regular => {
-                let record =
-                    files
-                        .remove(path.as_ref())
-                        .ok_or_else(|| MigrationError::Validation {
-                            message: format!(
-                                "source backup archive has an unexpected file: {}",
-                                path.as_ref()
-                            ),
-                        })?;
-                let size = entry.header().size()?;
-                if size != record.size {
+                if source.file_type != 'f' {
                     return invalid(format!(
-                        "source backup archive file size differs: {}",
-                        path.as_ref()
+                        "source backup archive has an unexpected regular file: {}",
+                        source.path
                     ));
                 }
-                if format!("{mode:04o}") != record.mode {
+                let size = entry.header().size()?;
+                if size != source.size {
+                    return invalid(format!(
+                        "source backup archive file size differs: {}",
+                        source.path
+                    ));
+                }
+                if format!("{mode:04o}") != format!("{:04o}", source.mode) {
                     return invalid(format!(
                         "source backup archive file mode differs: {}",
-                        path.as_ref()
+                        source.path
                     ));
                 }
                 let digest = entry_sha256(&mut entry, size)?;
-                if digest != record.sha256 {
+                let Some(checksum) =
+                    read_checksum_record(&mut checksums, &mut checksum_previous_path)?
+                else {
                     return invalid(format!(
-                        "source backup archive file checksum differs: {} (expected {}, computed {digest})",
-                        path.as_ref(),
-                        record.sha256
+                        "source backup inventory is missing a checksum: {}",
+                        source.path
+                    ));
+                };
+                if checksum.path != source.path || digest != checksum.sha256 {
+                    return invalid(format!(
+                        "source backup archive file checksum differs: {}",
+                        source.path
                     ));
                 }
             }
             _ => {
                 return invalid(format!(
                     "source backup archive contains a non-regular entry: {}",
-                    path.as_ref()
+                    source.path
                 ))
             }
         }
+        expected = next_expected_archive_record(&mut metadata, &mut metadata_previous_path)?;
     }
-    if !files.is_empty() {
-        return invalid("source backup archive does not contain every recorded file");
+    if expected.is_some() {
+        return invalid("source backup archive does not contain every recorded entry");
     }
-    if !directories.is_empty() {
-        return invalid("source backup archive does not contain every recorded directory");
+    if read_checksum_record(&mut checksums, &mut checksum_previous_path)?.is_some() {
+        return invalid("source backup inventory contains an unexpected trailing checksum");
     }
 
     Ok(())
+}
+
+fn verify_source_sidecar(
+    path: &Path,
+    expected_sha256: &Digest,
+    expected_size: u64,
+) -> Result<(), MigrationError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return invalid("source backup sidecar must be a regular file, not a symlink");
+    }
+    if permission_mode(path)? != 0o600 {
+        return invalid("source backup sidecar must use mode 0600");
+    }
+    if metadata.len() != expected_size {
+        return invalid("source backup sidecar size does not match the manifest");
+    }
+    if file_sha256(path)? != *expected_sha256 {
+        return invalid("source backup sidecar checksum does not match the manifest");
+    }
+
+    Ok(())
+}
+
+fn next_expected_archive_record(
+    reader: &mut BufReader<File>,
+    previous_path: &mut Option<String>,
+) -> Result<Option<GuestInventoryMetadata>, MigrationError> {
+    while let Some(entry) = read_metadata_record(reader, previous_path)? {
+        if entry.file_type == 'd' || (entry.file_type == 'f' && !is_credential_shaped(&entry.path))
+        {
+            return Ok(Some(entry));
+        }
+    }
+
+    Ok(None)
 }
 
 fn entry_sha256<R: Read>(
@@ -2573,10 +2934,20 @@ struct SourceBackupHashInput<'a> {
     archive_name: &'a str,
     archive_sha256: &'a Digest,
     archive_size: u64,
-    files: &'a [SourceBackupFileRecord],
-    directories: &'a [BackupDirectoryRecord],
-    symlinks: &'a [BackupSymlinkRecord],
-    excluded: &'a [ExcludedEntry],
+    inventory_name: &'a str,
+    inventory_sha256: &'a Digest,
+    inventory_size: u64,
+    checksums_name: &'a str,
+    checksums_sha256: &'a Digest,
+    checksums_size: u64,
+    excluded_name: &'a str,
+    excluded_sha256: &'a Digest,
+    excluded_size: u64,
+    entry_count: u64,
+    file_count: u64,
+    directory_count: u64,
+    symlink_count: u64,
+    excluded_count: u64,
     quiescence_passes: u32,
 }
 
@@ -2591,10 +2962,20 @@ impl<'a> SourceBackupHashInput<'a> {
             archive_name: &manifest.archive_name,
             archive_sha256: &manifest.archive_sha256,
             archive_size: manifest.archive_size,
-            files: &manifest.files,
-            directories: &manifest.directories,
-            symlinks: &manifest.symlinks,
-            excluded: &manifest.excluded,
+            inventory_name: &manifest.inventory_name,
+            inventory_sha256: &manifest.inventory_sha256,
+            inventory_size: manifest.inventory_size,
+            checksums_name: &manifest.checksums_name,
+            checksums_sha256: &manifest.checksums_sha256,
+            checksums_size: manifest.checksums_size,
+            excluded_name: &manifest.excluded_name,
+            excluded_sha256: &manifest.excluded_sha256,
+            excluded_size: manifest.excluded_size,
+            entry_count: manifest.entry_count,
+            file_count: manifest.file_count,
+            directory_count: manifest.directory_count,
+            symlink_count: manifest.symlink_count,
+            excluded_count: manifest.excluded_count,
             quiescence_passes: manifest.quiescence_passes,
         }
     }
@@ -3499,59 +3880,7 @@ fn exclusion_reason(path: &str, managed_paths: &BTreeSet<String>) -> Option<Excl
 }
 
 fn is_credential_shaped(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let file_name = lower.rsplit('/').next().unwrap_or_default();
-    let components = lower.split('/').collect::<Vec<_>>();
-    let credential_directories = [
-        ".ssh", ".gnupg", ".aws", ".azure", ".gcloud", ".docker", ".kube",
-    ];
-    if components
-        .iter()
-        .any(|component| credential_directories.contains(component))
-    {
-        return true;
-    }
-
-    let credential_file_names = [
-        ".env",
-        ".git-credentials",
-        ".llm.env",
-        ".netrc",
-        ".npmrc",
-        ".pypirc",
-        "auth.json",
-        "credentials",
-        "credentials.json",
-        "id_ecdsa",
-        "id_ed25519",
-        "id_rsa",
-        "token.json",
-        "token.txt",
-    ];
-    let credential_extensions = [".pem", ".key", ".p12", ".pfx", ".der", ".crt", ".cer"];
-    if credential_file_names.contains(&file_name)
-        || credential_extensions
-            .iter()
-            .any(|extension| file_name.ends_with(extension))
-        || file_name.starts_with(".env.")
-    {
-        return true;
-    }
-
-    lower.split(&['/', '-', '_', '.', ' ']).any(|component| {
-        matches!(
-            component,
-            "token"
-                | "tokens"
-                | "secret"
-                | "secrets"
-                | "credential"
-                | "credentials"
-                | "password"
-                | "apikey"
-                | "api_key"
-        )
-    })
+    crate::status::is_credential_shaped_guest_path(path)
 }
 
 fn classify_path(path: &str) -> ContentClassification {

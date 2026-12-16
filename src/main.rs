@@ -785,10 +785,24 @@ fn run_backup(name: Option<&str>, instance_id: Option<&str>) -> Result<String, S
         &repository_root,
     );
     let backup = tier1::backup(&home, selector, &adapter).map_err(|error| {
-        tier1_failure("create the tier1 backup", &repository_root, &home, error)
+        backup_failure("create the tier1 backup", &repository_root, &home, error)
     })?;
 
     Ok(backup.human_readable())
+}
+
+fn backup_failure(
+    operation: &str,
+    repository_root: &std::path::Path,
+    home: &std::path::Path,
+    error: Tier1Error,
+) -> String {
+    format!(
+        "Failed to {operation}.\nRepository: {}\nState: {}\nReason: {}\nFix: resolve the reported source or gateway issue; backup does not use an ODS profile.\n",
+        repository_root.display(),
+        home.join(".local/state/ods/state.yaml").display(),
+        error
+    )
 }
 
 fn run_migration_plan(

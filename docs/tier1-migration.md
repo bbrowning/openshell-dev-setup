@@ -48,15 +48,20 @@ ods t1 backup --instance <source-instance-id>
 ```
 
 ODS runs `sync`, performs two stable inventory passes, streams `/sandbox`, performs a third pass,
-verifies the archive, and prints:
+streams the inventory into sidecars, verifies the archive, and prints:
 
 ```text
 Backup ID: <backup-id>
 Archive: ~/.local/state/ods/backups/tier1/<backup-id>/backup.tar
 Archive SHA-256: sha256:...
+Inventory: inventory.bin
+Inventory SHA-256: sha256:...
 ```
 
 Save the backup ID. The source remains running and unchanged.
+
+The source backup has no file-count cap; large inventories stream to sidecars and are verified one
+record at a time.
 
 No `ODS_PROFILE`, `--profile`, or `--profile-path` option is required for this step.
 

@@ -72,7 +72,7 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
         assert_eq!(backup.logical_name, None);
         assert_eq!(backup.gateway_name, "tier1");
         assert_eq!(backup.instance_id, FOREIGN_INSTANCE_ID);
-        assert_eq!(backup.backup.manifest.schema_version, 2);
+        assert_eq!(backup.backup.manifest.schema_version, 3);
         assert_eq!(
             backup.backup.manifest.source_instance_id,
             FOREIGN_INSTANCE_ID
@@ -80,26 +80,21 @@ fn foreign_backup_supports_zero_and_multiple_managed_records() {
         assert_eq!(backup.backup.manifest.source_name, "tier1");
         assert_eq!(backup.backup.manifest.quiescence_passes, 3);
         assert_eq!(
-            backup.backup.manifest.files.len(),
-            2,
+            backup.backup.manifest.file_count, 2,
             "managed_count {managed_count}"
         );
-        assert!(backup
-            .backup
-            .manifest
-            .files
+        assert!(
+            inventory_records(&backup.backup.inventory_path)
+                .iter()
+                .any(|record| record[0] == "/sandbox/.bashrc"
+                    && record[4].parse::<u32>().unwrap() > 0)
+        );
+        assert!(excluded_records(&backup.backup.excluded_path)
             .iter()
-            .any(|record| record.path.as_ref() == "/sandbox/.bashrc"));
-        assert!(backup
-            .backup
-            .manifest
-            .files
-            .iter()
-            .all(|record| record.hard_link_count > 0));
-        assert!(backup.backup.manifest.excluded.iter().any(|entry| {
-            entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
-                && entry.reason == migration::ExclusionReason::CredentialShaped
-        }));
+            .any(|entry| {
+                entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
+                    && entry.reason == migration::ExclusionReason::CredentialShaped
+            }));
         assert_eq!(
             backup.backup.archive_path.parent(),
             Some(
@@ -266,7 +261,10 @@ fn source_inventory_drift_fails_closed_without_publishing_a_backup() {
             .contains("source inventory changed before the backup stream"),
         "{error}"
     );
-    assert!(!backup_root(environment.home.path()).exists());
+    let backup_entries = fs::read_dir(backup_root(environment.home.path()))
+        .expect("backup root")
+        .count();
+    assert_eq!(backup_entries, 0);
     assert_eq!(adapter.guest_sync_calls(), vec![FOREIGN_INSTANCE_ID]);
     assert!(adapter.executed_plan_commands().is_empty());
 }
@@ -432,6 +430,28 @@ fn backup_root(home: &Path) -> PathBuf {
     home.join(".local/state/ods/backups/tier1")
 }
 
+fn inventory_records(path: &Path) -> Vec<Vec<String>> {
+    fs::read_to_string(path)
+        .expect("inventory sidecar")
+        .split('\0')
+        .filter(|record| !record.is_empty())
+        .map(|record| {
+            record
+                .split('\u{1e}')
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn excluded_records(path: &Path) -> Vec<migration::ExcludedEntry> {
+    fs::read_to_string(path)
+        .expect("excluded sidecar")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("excluded record"))
+        .collect()
+}
+
 fn gateway(instance_id: &str, name: &str) -> GatewaySandbox {
     GatewaySandbox {
         id: instance_id.to_string(),
@@ -495,34 +515,37 @@ fn digest(contents: &str) -> Digest {
         .expect("valid SHA-256 digest")
 }
 
-fn backup_archive(inventory: &GuestInventory) -> Vec<u8> {
+fn backup_archive(_inventory: &GuestInventory) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
-    for entry in &inventory.metadata {
-        if entry.file_type != 'd' {
-            continue;
-        }
-        append_archive_entry(
-            &mut builder,
-            entry,
-            if entry.path == "/sandbox" {
-                ".".to_string()
-            } else {
-                format!("./{}", entry.path.trim_start_matches("/sandbox/"))
-            },
-            Vec::new(),
-        );
-    }
     append_archive_entry(
         &mut builder,
-        &file("/sandbox/project/notes.txt", 12, 0o644, 1),
-        "./project/notes.txt".to_string(),
-        b"user content".to_vec(),
+        &directory("/sandbox"),
+        ".".to_string(),
+        Vec::new(),
     );
     append_archive_entry(
         &mut builder,
         &file("/sandbox/.bashrc", 12, 0o644, 1),
         "./.bashrc".to_string(),
         b"managed file".to_vec(),
+    );
+    append_archive_entry(
+        &mut builder,
+        &directory("/sandbox/.ssh"),
+        "./.ssh".to_string(),
+        Vec::new(),
+    );
+    append_archive_entry(
+        &mut builder,
+        &directory("/sandbox/project"),
+        "./project".to_string(),
+        Vec::new(),
+    );
+    append_archive_entry(
+        &mut builder,
+        &file("/sandbox/project/notes.txt", 12, 0o644, 1),
+        "./project/notes.txt".to_string(),
+        b"user content".to_vec(),
     );
     builder.into_inner().expect("backup archive")
 }

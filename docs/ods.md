@@ -156,19 +156,24 @@ Backups live in a content-addressed directory:
 ~/.local/state/ods/backups/tier1/<backup-id>/
   backup.tar
   backup.json
+  inventory.bin
+  checksums.bin
+  excluded.jsonl
 ```
 
 A backup records:
 
 - exact source instance ID and physical name,
-- source inventory with regular-file checksums, modes, hard-link counts, and exact symlink targets,
+- streamed source inventory with regular-file checksums, modes, hard-link counts, and exact symlink
+  targets,
 - the backup tar checksum and byte size,
 - excluded paths and exclusion reasons,
 - the quiescence protocol and pass hashes.
 
-The source backup manifest is schema v2. It is profile-independent and contains no target
-instance ID, target name, creation-plan hash, template digest, or profile manifest digest. The
-backup ID is the exact source instance ID plus the archive SHA-256.
+The source backup manifest is schema v3. It is profile-independent, stores compact counts and
+sidecar checksums, and contains no target instance ID, target name, creation-plan hash, template
+digest, or profile manifest digest. The backup ID is the exact source instance ID plus the archive
+SHA-256.
 
 The source root is `/sandbox`. Regular files, directories, and symlinks are preserved. Devices,
 sockets, FIFOs, unreadable files, unsafe tar paths, and credential-shaped paths are blockers or
@@ -179,15 +184,19 @@ The consistency protocol is:
 1. Ask the operator to stop agents and save interactive sessions.
 2. Resolve and revalidate the exact source instance ID.
 3. Run `sync` in the source.
-4. Perform two complete metadata-and-checksum inventory passes.
+4. Perform two complete streaming metadata-and-checksum inventory passes.
 5. Stream a deterministic tar archive while the second inventory remains valid.
 6. Perform a third complete inventory pass and fail if either boundary changed.
 7. Verify archive entries against the manifest and SHA-256 checksum.
-8. Atomically publish `backup.tar` and `backup.json`.
+8. Atomically publish `backup.tar`, `backup.json`, and the three sidecars.
 
 This is a stable-inventory backup, not a filesystem snapshot. A source that keeps writing can make
 it fail; it cannot make it silently succeed. If OpenShell later exposes a stopped-sandbox snapshot
 API, it can replace steps 4–6 without changing the backup format.
+
+Source backup has no file-count cap. Metadata, checksums, archive creation, archive verification,
+and drift comparison stream one record at a time; growth is bounded by available host disk, guest
+sort capacity, and time rather than an inventory-entry limit.
 
 Backup preserves all non-credential source files, including files that a future target profile
 considers manifest-managed. Restore preflight performs profile-aware classification and preserves

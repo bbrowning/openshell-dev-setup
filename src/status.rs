@@ -280,6 +280,17 @@ pub trait OpenShellAdapter {
         paths: &[GuestPath],
         managed_exclusions: &[GuestPath],
     ) -> Result<Vec<GuestChecksum>, StatusError>;
+    fn stream_guest_inventory_metadata(
+        &self,
+        instance_id: &str,
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError>;
+    fn stream_guest_file_checksums(
+        &self,
+        instance_id: &str,
+        managed_exclusions: &[GuestPath],
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError>;
     fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError>;
     fn stream_guest_backup(
         &self,
@@ -299,6 +310,83 @@ pub fn expected_vm_image_identity(
         "sandbox-prepared-rootfs-ext4-umoci-v4:openshell-{openshell_version}:{image_account}:{:x}",
         Sha256::digest(image_digest.as_ref().as_bytes())
     )
+}
+
+pub fn is_credential_shaped_guest_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or_default();
+    let credential_directories = [
+        ".ssh", ".gnupg", ".aws", ".azure", ".gcloud", ".docker", ".kube",
+    ];
+    if lower
+        .split('/')
+        .any(|component| credential_directories.contains(&component))
+    {
+        return true;
+    }
+
+    let credential_file_names = [
+        ".env",
+        ".git-credentials",
+        ".llm.env",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        "auth.json",
+        "credentials",
+        "credentials.json",
+        "id_ecdsa",
+        "id_ed25519",
+        "id_rsa",
+        "token.json",
+        "token.txt",
+    ];
+    let credential_extensions = [".pem", ".key", ".p12", ".pfx", ".der", ".crt", ".cer"];
+    if credential_file_names.contains(&file_name)
+        || credential_extensions
+            .iter()
+            .any(|extension| file_name.ends_with(extension))
+        || file_name.starts_with(".env.")
+    {
+        return true;
+    }
+
+    lower.split(&['/', '-', '_', '.', ' ']).any(|component| {
+        matches!(
+            component,
+            "token"
+                | "tokens"
+                | "secret"
+                | "secrets"
+                | "credential"
+                | "credentials"
+                | "password"
+                | "apikey"
+                | "api_key"
+        )
+    })
+}
+
+fn write_inventory_metadata(
+    entry: &GuestInventoryMetadata,
+    writer: &mut dyn Write,
+) -> Result<(), StatusError> {
+    writer.write_all(
+        format!(
+            "{}\u{1e}{}\u{1e}{}\u{1e}{:o}\u{1e}{}\u{1e}{}\u{1e}{}\0",
+            entry.path,
+            entry.file_type,
+            entry.size,
+            entry.mode,
+            entry.hard_link_count,
+            entry.device_id,
+            entry.link_target
+        )
+        .as_bytes(),
+    )?;
+    writer.flush()?;
+
+    Ok(())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -1010,6 +1098,62 @@ impl OpenShellAdapter for MockOpenShell {
             .collect()
     }
 
+    fn stream_guest_inventory_metadata(
+        &self,
+        instance_id: &str,
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError> {
+        let mut passes = self.guest_inventory_passes.borrow_mut();
+        let inventory = passes
+            .get_mut(instance_id)
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no inventory pass for '{instance_id}'"),
+            })?;
+        self.current_guest_inventory
+            .borrow_mut()
+            .insert(instance_id.to_string(), inventory.clone());
+        let mut metadata = inventory.metadata;
+        metadata.sort_by(|left, right| left.path.cmp(&right.path));
+        for entry in metadata {
+            write_inventory_metadata(&entry, writer)?;
+        }
+
+        Ok(())
+    }
+
+    fn stream_guest_file_checksums(
+        &self,
+        instance_id: &str,
+        managed_exclusions: &[GuestPath],
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError> {
+        let _ = managed_exclusions;
+        let inventories = self.current_guest_inventory.borrow();
+        let inventory = inventories
+            .get(instance_id)
+            .ok_or_else(|| StatusError::Validation {
+                message: format!("mock OpenShell has no current inventory for '{instance_id}'"),
+            })?;
+        let mut checksums = inventory
+            .checksums
+            .iter()
+            .filter(|checksum| !is_credential_shaped_guest_path(&checksum.path))
+            .cloned()
+            .collect::<Vec<_>>();
+        checksums.sort_by(|left, right| left.path.cmp(&right.path));
+        for checksum in checksums {
+            let digest = checksum
+                .sha256
+                .as_ref()
+                .strip_prefix("sha256:")
+                .unwrap_or_default();
+            writer.write_all(format!("{digest}  {}\0", checksum.path).as_bytes())?;
+        }
+
+        Ok(())
+    }
+
     fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError> {
         self.guest_sync_calls
             .borrow_mut()
@@ -1564,6 +1708,109 @@ impl RealOpenShell {
 
         Ok(output)
     }
+
+    fn run_guest_stream_for_exact_id(
+        &self,
+        instance_id: &str,
+        guest_args: Vec<String>,
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot stream from an unsafe sandbox instance ID");
+        }
+
+        let before = self.read_sandbox_summaries()?;
+        let matching_before = before
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching_before.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        let sandbox = matching_before[0];
+        if sandbox.phase != "Ready" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                sandbox.phase
+            ));
+        }
+
+        let name = sandbox.name.clone();
+        let mut args = vec![
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            name.clone(),
+            "--no-tty".to_string(),
+            "--no-login-shell".to_string(),
+            "--".to_string(),
+        ];
+        args.extend(guest_args);
+        let mut child = Command::new(&self.executable)
+            .args(&args)
+            .current_dir(&self.root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| StatusError::OpenShell {
+                message: format!("failed to start '{}': {error}", self.executable),
+            })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| StatusError::OpenShell {
+            message: "OpenShell did not provide a stderr pipe".to_string(),
+        })?;
+        let stderr_thread = std::thread::spawn(move || {
+            let mut message = String::new();
+            let _ = stderr.read_to_string(&mut message);
+            message
+        });
+        let mut stdout = child.stdout.take().ok_or_else(|| StatusError::OpenShell {
+            message: "OpenShell did not provide a stdout pipe".to_string(),
+        })?;
+        if let Err(error) = std::io::copy(&mut stdout, writer) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.into());
+        }
+        let status = child.wait()?;
+        let stderr = stderr_thread.join().map_err(|_| StatusError::OpenShell {
+            message: "OpenShell stderr reader failed".to_string(),
+        })?;
+        if !status.success() {
+            return Err(StatusError::OpenShell {
+                message: format!(
+                    "'{} sandbox exec' stream failed with status {}: {}",
+                    self.executable,
+                    status.code().unwrap_or(-1),
+                    if stderr.trim().is_empty() {
+                        "no stderr".to_string()
+                    } else {
+                        stderr.trim().to_string()
+                    }
+                ),
+            });
+        }
+
+        let after = self.read_sandbox_summaries()?;
+        let matching_after = after
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching_after.len() != 1 {
+            return invalid(format!(
+                "gateway identity for '{instance_id}' changed during the guest stream"
+            ));
+        }
+        let after_sandbox = matching_after[0];
+        if after_sandbox.name != name || after_sandbox.phase != sandbox.phase {
+            return invalid(format!(
+                "sandbox '{instance_id}' changed name or phase during the guest stream"
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -1881,6 +2128,42 @@ impl OpenShellAdapter for RealOpenShell {
         parse_guest_checksums(&output)
     }
 
+    fn stream_guest_inventory_metadata(
+        &self,
+        instance_id: &str,
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError> {
+        self.run_guest_stream_for_exact_id(
+            instance_id,
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "/usr/bin/find /sandbox -xdev -printf '%p\\036%y\\036%s\\036%m\\036%n\\036%D\\036%l\\0' | /usr/bin/sort -z -S 64M".to_string(),
+            ],
+            writer,
+        )
+    }
+
+    fn stream_guest_file_checksums(
+        &self,
+        instance_id: &str,
+        managed_exclusions: &[GuestPath],
+        writer: &mut dyn Write,
+    ) -> Result<(), StatusError> {
+        let script = guest_checksum_stream_script(
+            "/sandbox",
+            &managed_exclusions
+                .iter()
+                .map(|path| path.as_ref().to_string())
+                .collect::<Vec<_>>(),
+        );
+        self.run_guest_stream_for_exact_id(
+            instance_id,
+            vec!["/bin/sh".to_string(), "-c".to_string(), script],
+            writer,
+        )
+    }
+
     fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError> {
         if !is_safe_sandbox_id(instance_id) {
             return invalid("cannot sync an unsafe sandbox instance ID");
@@ -2108,6 +2391,16 @@ fn guest_checksum_script(root: &str, managed_exclusions: &[String]) -> String {
     )
 }
 
+fn guest_checksum_stream_script(root: &str, managed_exclusions: &[String]) -> String {
+    let quoted_root = shell_single_quote(root);
+    let exclusions = guest_find_exclusions(managed_exclusions);
+
+    format!(
+        "/usr/bin/find {quoted_root} -xdev -type f -regextype posix-extended ! \\( {} \\) -print0 | /usr/bin/sort -z -S 64M | /usr/bin/xargs -0 -r /usr/bin/sha256sum --zero",
+        exclusions.join(" -o ")
+    )
+}
+
 fn guest_backup_script(root: &str, managed_exclusions: &[String]) -> String {
     let quoted_root = shell_single_quote(root);
     let exclusions = guest_find_exclusions(
@@ -2122,7 +2415,7 @@ fn guest_backup_script(root: &str, managed_exclusions: &[String]) -> String {
     );
 
     format!(
-        "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
+        "cd {quoted_root} && /usr/bin/find . -xdev -regextype posix-extended \\( -type d -o \\( -type f ! \\( {} \\) \\) \\) -print0 | /usr/bin/sort -z -S 64M | /usr/bin/tar --create --hard-dereference --null --no-recursion --files-from=- --format=posix --file=-",
         exclusions.join(" -o ")
     )
 }
