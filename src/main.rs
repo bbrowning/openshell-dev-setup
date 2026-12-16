@@ -607,7 +607,14 @@ fn run_tier1_reconcile(selection: &ProfileSelection, name: &str) -> Result<Strin
         &adapter,
         name,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| {
+        tier1_failure(
+            "reconcile the tier1 sandbox",
+            &repository_root,
+            &home,
+            error,
+        )
+    })?;
 
     Ok(format!(
         "ods tier1 reconcile\nStatus: healthy\nNext action: No action required.\nLogical name: {}\nInstance ID: {}\nPhysical name: {}\nReconciliation plan hash: {}\nCommands: {}\n\n{}",

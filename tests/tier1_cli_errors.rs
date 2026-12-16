@@ -98,6 +98,34 @@ fn tier1_show_ambiguous_name_prints_golden_stderr() {
 }
 
 #[test]
+fn tier1_reconcile_unknown_name_prints_golden_stderr() {
+    let home = tempfile::tempdir().expect("temporary home");
+    write_host_config(home.path());
+    write_state(
+        home.path(),
+        Tier1State {
+            schema_version: TIER1_STATE_SCHEMA_VERSION,
+            sandboxes: vec![managed_sandbox("known", "instance-known")],
+        },
+    );
+    let output = run_ods(
+        home.path(),
+        None,
+        [
+            "--profile-path",
+            REPOSITORY_ROOT,
+            "t1",
+            "reconcile",
+            "--name",
+            "missing",
+        ],
+    );
+
+    assert!(!output.status.success());
+    assert_golden_stderr("tier1_reconcile_unknown_name.stderr", &output, home.path());
+}
+
+#[test]
 fn tier1_foreign_list_uses_a_mock_gateway() {
     let home = tempfile::tempdir().expect("temporary home");
     let gateway = tempfile::tempdir().expect("temporary gateway");
