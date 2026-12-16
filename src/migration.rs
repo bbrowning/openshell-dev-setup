@@ -16,6 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha256Digest, Sha256};
+use toml::Value as TomlValue;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -33,6 +34,8 @@ pub enum MigrationError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Toml(#[from] toml::de::Error),
     #[error("tier1 migration preflight is invalid: {message}")]
     Validation { message: String },
 }
@@ -120,66 +123,27 @@ const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
 const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
-const MANAGED_TOOLCHAIN_SYMLINK_ALLOWLIST: &[ManagedToolchainSymlink] = &[
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/cargo",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/cargo-clippy",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/cargo-fmt",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/cargo-miri",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/clippy-driver",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rls",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rust-analyzer",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rust-gdb",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rust-gdbgui",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rust-lldb",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rustc",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rustdoc",
-        target: "rustup",
-    },
-    ManagedToolchainSymlink {
-        path: "/sandbox/.cargo/bin/rustfmt",
-        target: "rustup",
-    },
+const RUSTUP_PROXY_NAMES: &[&str] = &[
+    "cargo",
+    "cargo-clippy",
+    "cargo-fmt",
+    "cargo-miri",
+    "clippy-driver",
+    "rls",
+    "rust-analyzer",
+    "rust-gdb",
+    "rust-gdbgui",
+    "rust-lldb",
+    "rustc",
+    "rustdoc",
+    "rustfmt",
 ];
-
-#[derive(Clone, Copy)]
-struct ManagedToolchainSymlink {
-    path: &'static str,
-    target: &'static str,
-}
+const MISE_INSTALLS_ROOT: &str = "/sandbox/.local/share/mise/installs/";
+const MISE_SHIMS_ROOT: &str = "/sandbox/.local/share/mise/shims/";
+const CODEX_STANDALONE_ROOT: &str = "/sandbox/.codex/packages/standalone/";
+const CLAUDE_VERSIONS_ROOT: &str = "/sandbox/.local/share/claude/versions/";
+const REVIEWED_MISE_LAUNCHERS: &[&str] = &["/usr/local/bin/mise", "/usr/local/sbin/mise"];
+const MAX_SYMLINK_CHAIN_DEPTH: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -524,10 +488,19 @@ pub fn checksummed_migration_plan(
         accepted_backup_sha256,
     )?;
 
-    let first_target_pass =
-        read_target_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
-    let second_target_pass =
-        read_target_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
+    let reviewed_mise_tools = reviewed_mise_tools(repository_root)?;
+    let first_target_pass = read_target_inventory_pass(
+        adapter,
+        &target_instance_id,
+        &rendered_plan,
+        &reviewed_mise_tools,
+    )?;
+    let second_target_pass = read_target_inventory_pass(
+        adapter,
+        &target_instance_id,
+        &rendered_plan,
+        &reviewed_mise_tools,
+    )?;
     if first_target_pass != second_target_pass {
         return invalid(format!(
             "managed target inventory changed between the two required passes: {}",
@@ -2006,14 +1979,18 @@ fn read_target_inventory_pass(
     adapter: &dyn OpenShellAdapter,
     target_instance_id: &str,
     rendered_plan: &plan::Plan,
+    reviewed_mise_tools: &BTreeSet<String>,
 ) -> Result<InventoryPass, MigrationError> {
     let pass = read_inventory_pass(adapter, target_instance_id, rendered_plan)?;
-    validate_target_symlinks(&pass)?;
+    validate_target_symlinks(&pass, reviewed_mise_tools)?;
 
     Ok(pass)
 }
 
-fn validate_target_symlinks(pass: &InventoryPass) -> Result<(), MigrationError> {
+fn validate_target_symlinks(
+    pass: &InventoryPass,
+    reviewed_mise_tools: &BTreeSet<String>,
+) -> Result<(), MigrationError> {
     let metadata_by_path = pass
         .metadata
         .iter()
@@ -2021,33 +1998,21 @@ fn validate_target_symlinks(pass: &InventoryPass) -> Result<(), MigrationError> 
         .collect::<BTreeMap<_, _>>();
     for entry in pass.metadata.iter().filter(|entry| entry.file_type == 'l') {
         validate_symlink_target(entry)?;
-        let resolved_target = resolve_symlink_target(entry)?;
-        if resolved_target != Path::new("/sandbox") && !resolved_target.starts_with("/sandbox/") {
+        if is_reviewed_mise_shim(entry) {
+            continue;
+        }
+        let allowed_target_roots = reviewed_target_roots(entry, reviewed_mise_tools)?;
+        let resolved_target_file_type =
+            resolve_inventory_target(entry, &metadata_by_path, &allowed_target_roots)?;
+        if is_rustup_proxy(entry) && entry.link_target != "rustup" {
             return invalid(format!(
-                "managed target symlink target is external: {} -> {}",
+                "managed target Rustup proxy has an unexpected target: {} -> {}",
                 entry.path, entry.link_target
             ));
         }
-        if !MANAGED_TOOLCHAIN_SYMLINK_ALLOWLIST
-            .iter()
-            .any(|allowlist| allowlist.path == entry.path && allowlist.target == entry.link_target)
-        {
+        if resolved_target_file_type != 'f' && resolved_target_file_type != 'd' {
             return invalid(format!(
-                "managed target symlink is not on the reviewed toolchain allowlist: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        }
-        let target_entry = metadata_by_path
-            .get(resolved_target.to_str().unwrap_or_default())
-            .ok_or_else(|| MigrationError::Validation {
-                message: format!(
-                    "managed target symlink target is missing or is not a regular file: {} -> {}",
-                    entry.path, entry.link_target
-                ),
-            })?;
-        if target_entry.file_type != 'f' {
-            return invalid(format!(
-                "managed target symlink target is missing or is not a regular file: {} -> {}",
+                "managed target symlink resolves to a special file: {} -> {}",
                 entry.path, entry.link_target
             ));
         }
@@ -2056,12 +2021,242 @@ fn validate_target_symlinks(pass: &InventoryPass) -> Result<(), MigrationError> 
     Ok(())
 }
 
+fn reviewed_mise_tools(repository_root: &Path) -> Result<BTreeSet<String>, MigrationError> {
+    let config_path = repository_root.join("guest/mise/config.toml");
+    let metadata = fs::symlink_metadata(&config_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return invalid("reviewed Mise configuration must be a regular file, not a symlink");
+    }
+    let contents = fs::read_to_string(&config_path)?;
+    let configuration: BTreeMap<String, TomlValue> = toml::from_str(&contents)?;
+    let tools = configuration
+        .get("tools")
+        .and_then(TomlValue::as_table)
+        .ok_or_else(|| MigrationError::Validation {
+            message: "reviewed Mise configuration has no tools table".to_string(),
+        })?;
+    let mut reviewed_tools = BTreeSet::new();
+    for tool in tools.keys() {
+        if !is_safe_mise_tool_name(tool) {
+            return invalid(format!("reviewed Mise tool name is unsafe: {tool}"));
+        }
+        reviewed_tools.insert(tool.clone());
+    }
+    if reviewed_tools.is_empty() {
+        return invalid("reviewed Mise configuration has no tools");
+    }
+
+    Ok(reviewed_tools)
+}
+
+fn is_safe_mise_tool_name(tool: &str) -> bool {
+    !tool.is_empty()
+        && tool.len() <= 128
+        && tool.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '+')
+        })
+}
+
+fn is_reviewed_mise_shim(entry: &GuestInventoryMetadata) -> bool {
+    let Some(relative) = entry.path.strip_prefix(MISE_SHIMS_ROOT) else {
+        return false;
+    };
+    !relative.is_empty()
+        && !relative.contains('/')
+        && REVIEWED_MISE_LAUNCHERS.contains(&entry.link_target.as_str())
+}
+
+fn is_rustup_proxy(entry: &GuestInventoryMetadata) -> bool {
+    entry
+        .path
+        .strip_prefix("/sandbox/.cargo/bin/")
+        .is_some_and(|name| RUSTUP_PROXY_NAMES.contains(&name))
+}
+
+fn reviewed_target_roots(
+    entry: &GuestInventoryMetadata,
+    reviewed_mise_tools: &BTreeSet<String>,
+) -> Result<Vec<String>, MigrationError> {
+    if is_rustup_proxy(entry) {
+        return Ok(vec!["/sandbox/.cargo/bin/".to_string()]);
+    }
+
+    if let Some(relative) = entry.path.strip_prefix(MISE_INSTALLS_ROOT) {
+        let mut components = relative.split('/');
+        let Some(tool) = components.next() else {
+            return invalid(format!(
+                "managed target Mise symlink has no tool: {}",
+                entry.path
+            ));
+        };
+        if components.next().is_none() || !reviewed_mise_tools.contains(tool) {
+            return invalid(format!(
+                "managed target Mise symlink is outside the reviewed tool set: {}",
+                entry.path
+            ));
+        }
+        let component_count = relative.split('/').count();
+        if tool == "rust" && entry.link_target == "/sandbox/.cargo/bin" && component_count == 2 {
+            return Ok(vec!["/sandbox/.cargo/bin/".to_string()]);
+        }
+        let tool_root = format!("{MISE_INSTALLS_ROOT}{tool}/");
+        if tool == "rust" {
+            return Ok(vec![tool_root, "/sandbox/.cargo/bin/".to_string()]);
+        }
+        return Ok(vec![tool_root]);
+    }
+
+    if entry.path.starts_with(CODEX_STANDALONE_ROOT)
+        || (entry.path == "/sandbox/.local/bin/codex"
+            && entry
+                .link_target
+                .starts_with("/sandbox/.codex/packages/standalone/"))
+    {
+        return Ok(vec![CODEX_STANDALONE_ROOT.to_string()]);
+    }
+    if entry.path == "/sandbox/.local/bin/claude"
+        && entry
+            .link_target
+            .starts_with("/sandbox/.local/share/claude/versions/")
+    {
+        return Ok(vec![CLAUDE_VERSIONS_ROOT.to_string()]);
+    }
+
+    invalid(format!(
+        "managed target symlink is not on the reviewed toolchain allowlist: {} -> {}",
+        entry.path, entry.link_target
+    ))
+}
+
+fn resolve_inventory_target<'a>(
+    entry: &GuestInventoryMetadata,
+    metadata_by_path: &BTreeMap<&'a str, &'a GuestInventoryMetadata>,
+    allowed_target_roots: &[String],
+) -> Result<char, MigrationError> {
+    let mut current = resolve_symlink_target(entry)?;
+    let mut seen = BTreeSet::<String>::new();
+    for _ in 0..MAX_SYMLINK_CHAIN_DEPTH {
+        let Some(current_path) = current.to_str() else {
+            return invalid(format!(
+                "managed target symlink target is unsafe: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        };
+        if !seen.insert(current_path.to_string()) {
+            return invalid(format!(
+                "managed target symlink chain contains a cycle: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        }
+        if current != Path::new("/sandbox") && !current.starts_with("/sandbox/") {
+            return invalid(format!(
+                "managed target symlink target is external: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        }
+        let Some((inventory_path, target_entry)) =
+            deepest_inventory_entry(current_path, metadata_by_path)
+        else {
+            return invalid(format!(
+                "managed target symlink target is missing from the complete inventory: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        };
+        let remainder = current_path
+            .strip_prefix(inventory_path)
+            .unwrap_or_default();
+        match target_entry.file_type {
+            'f' => {
+                if !remainder.is_empty() {
+                    return invalid(format!(
+                        "managed target symlink path traverses a regular file: {} -> {}",
+                        entry.path, entry.link_target
+                    ));
+                }
+                if !allowed_target_roots
+                    .iter()
+                    .any(|root| current.starts_with(root.as_str()))
+                {
+                    return invalid(format!(
+                        "managed target symlink resolves outside its reviewed toolchain root: {} -> {}",
+                        entry.path, entry.link_target
+                    ));
+                }
+                return Ok(target_entry.file_type);
+            }
+            'd' => {
+                if !remainder.is_empty() {
+                    return invalid(format!(
+                        "managed target symlink target is missing from the complete inventory: {} -> {}",
+                        entry.path, entry.link_target
+                    ));
+                }
+                if !allowed_target_roots
+                    .iter()
+                    .any(|root| current.starts_with(root.as_str()))
+                {
+                    return invalid(format!(
+                        "managed target symlink resolves outside its reviewed toolchain root: {} -> {}",
+                        entry.path, entry.link_target
+                    ));
+                }
+                return Ok(target_entry.file_type);
+            }
+            'l' => {
+                let resolved_prefix =
+                    resolve_symlink_target_for_path(inventory_path, &target_entry.link_target)?;
+                current = if remainder.is_empty() {
+                    resolved_prefix
+                } else {
+                    resolved_prefix.join(remainder.trim_start_matches('/'))
+                };
+            }
+            _ => {
+                return invalid(format!(
+                    "managed target symlink resolves to a special file: {} -> {}",
+                    entry.path, entry.link_target
+                ));
+            }
+        }
+    }
+
+    invalid(format!(
+        "managed target symlink chain exceeds the reviewed depth: {} -> {}",
+        entry.path, entry.link_target
+    ))
+}
+
+fn deepest_inventory_entry<'a>(
+    path: &str,
+    metadata_by_path: &BTreeMap<&'a str, &'a GuestInventoryMetadata>,
+) -> Option<(&'a str, &'a GuestInventoryMetadata)> {
+    let mut current = Path::new(path);
+    loop {
+        if let Some((inventory_path, entry)) =
+            metadata_by_path.get_key_value(current.to_str().unwrap_or_default())
+        {
+            return Some((inventory_path, entry));
+        }
+        if current == Path::new("/") {
+            return None;
+        }
+        current = current.parent()?;
+    }
+}
+
 fn resolve_symlink_target(entry: &GuestInventoryMetadata) -> Result<PathBuf, MigrationError> {
-    let target = Path::new(&entry.link_target);
+    resolve_symlink_target_for_path(&entry.path, &entry.link_target)
+}
+
+fn resolve_symlink_target_for_path(
+    path: &str,
+    link_target: &str,
+) -> Result<PathBuf, MigrationError> {
+    let target = Path::new(link_target);
     let joined = if target.is_absolute() {
         target.to_path_buf()
     } else {
-        Path::new(&entry.path)
+        Path::new(path)
             .parent()
             .unwrap_or_else(|| Path::new("/"))
             .join(target)
@@ -2079,8 +2274,7 @@ fn resolve_symlink_target(entry: &GuestInventoryMetadata) -> Result<PathBuf, Mig
     }
     if normalized.as_os_str().is_empty() {
         return invalid(format!(
-            "managed target symlink target is unsafe: {}",
-            entry.path
+            "managed target symlink target is unsafe: {path} -> {link_target}"
         ));
     }
 

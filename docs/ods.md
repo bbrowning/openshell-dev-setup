@@ -646,28 +646,24 @@ above the reviewed 250,000-record or 64 MiB limits. Target files, directories, a
 recorded with paths, sizes, modes, classifications where applicable, checksums for eligible files,
 exact targets for symlinks, credential-shaped exclusions, and Tier1-managed exclusions.
 
-Target symlinks are eligible only when the exact path and target match the closed reviewed
-managed-toolchain allowlist:
+Target symlinks are eligible only when their path and target match one of these closed reviewed
+managed-toolchain families:
 
-```text
-/sandbox/.cargo/bin/cargo -> rustup
-/sandbox/.cargo/bin/cargo-clippy -> rustup
-/sandbox/.cargo/bin/cargo-fmt -> rustup
-/sandbox/.cargo/bin/cargo-miri -> rustup
-/sandbox/.cargo/bin/clippy-driver -> rustup
-/sandbox/.cargo/bin/rls -> rustup
-/sandbox/.cargo/bin/rust-analyzer -> rustup
-/sandbox/.cargo/bin/rust-gdb -> rustup
-/sandbox/.cargo/bin/rust-gdbgui -> rustup
-/sandbox/.cargo/bin/rust-lldb -> rustup
-/sandbox/.cargo/bin/rustc -> rustup
-/sandbox/.cargo/bin/rustdoc -> rustup
-/sandbox/.cargo/bin/rustfmt -> rustup
-```
+- the standard Rustup proxies under `/sandbox/.cargo/bin/`, each with target `rustup`;
+- installations of the tools declared by the reviewed `guest/mise/config.toml`, where a link must
+  resolve within that tool's `/sandbox/.local/share/mise/installs/<tool>/` root; a Rust version
+  directory may instead resolve to `/sandbox/.cargo/bin`;
+- Mise shims under `/sandbox/.local/share/mise/shims/`, each with the exact reviewed base-image
+  launcher target `/usr/local/bin/mise` or `/usr/local/sbin/mise`;
+- Codex standalone-package links under `/sandbox/.codex/packages/standalone/` or
+  `/sandbox/.local/bin/codex`, resolving within the standalone package root; and
+- the `/sandbox/.local/bin/claude` launcher, resolving within
+  `/sandbox/.local/share/claude/versions/`.
 
-A target link must also resolve lexically inside `/sandbox`, and its resolved target must be
-present in the complete inventory as a regular file. Unsafe, external, unknown, special,
-duplicate, incomplete, or oversized target state fails closed.
+An internal target link must recursively resolve through complete inventory state to an existing
+regular file or directory, remain inside its family root, and avoid cycles and special files.
+External targets are rejected except for the exact reviewed Mise launcher pair above. Unsafe,
+unknown, external, special, duplicate, incomplete, or oversized target state fails closed.
 
 Any backup content path that collides with an incompatible existing target path is reported as a
 blocking collision. Identical backup and target directory paths are not collisions because the

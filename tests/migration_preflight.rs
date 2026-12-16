@@ -588,6 +588,105 @@ fn checksummed_migration_plan_records_allowlisted_target_toolchain_symlinks() {
 }
 
 #[test]
+fn checksummed_migration_plan_accepts_reviewed_mise_symlink_families() {
+    let source = backup_source_pass();
+    let target = target_with_mise_links();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target.clone(), target],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+
+    let plan = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &backup.manifest.archive_sha256,
+        &adapter,
+    )
+    .expect("checksummed migration plan");
+
+    assert_eq!(plan.counts.target_symlinks, 4);
+    let symlinks_by_path = plan
+        .target
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            migration::TargetPlanRecord::Symlink(record) => {
+                Some((record.path.as_ref().to_string(), record.clone()))
+            }
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let alias = &symlinks_by_path["/sandbox/.local/share/mise/installs/ast-grep/0"];
+    assert_eq!(alias.target, "./0.51.4");
+    assert_eq!(
+        alias.classification,
+        migration::ContentClassification::ToolCache
+    );
+    let shim = &symlinks_by_path["/sandbox/.local/share/mise/shims/ast-grep"];
+    assert_eq!(shim.target, "/usr/local/bin/mise");
+    assert_eq!(
+        symlinks_by_path["/sandbox/.local/share/mise/installs/rust/1.100.1"].target,
+        "/sandbox/.cargo/bin"
+    );
+    assert_eq!(
+        symlinks_by_path["/sandbox/.local/share/mise/installs/rust/global"].target,
+        "./1.100.1"
+    );
+    assert_eq!(plan.commands_executed, 0);
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn checksummed_migration_plan_accepts_reviewed_agent_launcher_chains() {
+    let source = backup_source_pass();
+    let target = target_with_agent_launcher_links();
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target.clone(), target],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+
+    let plan = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &backup.manifest.archive_sha256,
+        &adapter,
+    )
+    .expect("checksummed migration plan");
+
+    assert_eq!(plan.counts.target_symlinks, 4);
+    assert_eq!(plan.commands_executed, 0);
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
 fn checksummed_migration_plan_reports_blocking_symlink_remediation() {
     let mut source = backup_source_pass();
     source.metadata.extend([
@@ -867,7 +966,7 @@ fn checksummed_migration_plan_fails_closed_on_target_symlink_state() {
         (
             "missing target",
             vec![missing_target_target.clone(), missing_target_target],
-            "managed target symlink target is missing or is not a regular file",
+            "managed target symlink target is missing from the complete inventory",
         ),
     ];
 
@@ -1457,6 +1556,10 @@ fn content_for_checksum(checksum: &GuestChecksum) -> Vec<u8> {
         "state"
     } else if checksum.path == "/sandbox/.cargo/bin/rustup" {
         "rustup"
+    } else if checksum.path == "/sandbox/.codex/packages/standalone/releases/0.1.0/bin/codex" {
+        "codex"
+    } else if checksum.path == "/sandbox/.local/share/claude/versions/1.0.0" {
+        "claude"
     } else {
         panic!("unexpected backup checksum path: {}", checksum.path);
     };
@@ -1511,6 +1614,100 @@ fn target_with_cargo_symlink(target: &str) -> GuestInventory {
     inventory
         .checksums
         .push(checksum("/sandbox/.cargo/bin/rustup", "rustup"));
+    inventory
+}
+
+fn target_with_mise_links() -> GuestInventory {
+    let mut inventory = target_pass();
+    inventory.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+        directory("/sandbox/.local/share/mise"),
+        directory("/sandbox/.local/share/mise/installs"),
+        directory("/sandbox/.local/share/mise/installs/ast-grep"),
+        directory("/sandbox/.local/share/mise/installs/ast-grep/0.51.4"),
+        directory("/sandbox/.local/share/mise/installs/rust"),
+        directory("/sandbox/.local/share/mise/shims"),
+    ]);
+    inventory.metadata.push(file(
+        "/sandbox/.cargo/bin/rustup",
+        "rustup".len() as u64,
+        0o755,
+        1,
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/share/mise/installs/ast-grep/0",
+        "./0.51.4",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/share/mise/shims/ast-grep",
+        "/usr/local/bin/mise",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/share/mise/installs/rust/1.100.1",
+        "/sandbox/.cargo/bin",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/share/mise/installs/rust/global",
+        "./1.100.1",
+    ));
+    inventory
+        .checksums
+        .push(checksum("/sandbox/.cargo/bin/rustup", "rustup"));
+    inventory
+}
+
+fn target_with_agent_launcher_links() -> GuestInventory {
+    let mut inventory = target_pass();
+    inventory.metadata.extend([
+        directory("/sandbox/.local"),
+        directory("/sandbox/.local/bin"),
+        directory("/sandbox/.local/share"),
+        directory("/sandbox/.local/share/claude"),
+        directory("/sandbox/.local/share/claude/versions"),
+        directory("/sandbox/.codex"),
+        directory("/sandbox/.codex/packages"),
+        directory("/sandbox/.codex/packages/standalone"),
+        directory("/sandbox/.codex/packages/standalone/releases"),
+        directory("/sandbox/.codex/packages/standalone/releases/0.1.0"),
+        directory("/sandbox/.codex/packages/standalone/releases/0.1.0/bin"),
+    ]);
+    inventory.metadata.push(symlink(
+        "/sandbox/.codex/packages/standalone/current",
+        "/sandbox/.codex/packages/standalone/releases/0.1.0",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.codex/packages/standalone/releases/0.1.0/codex",
+        "bin/codex",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/bin/codex",
+        "/sandbox/.codex/packages/standalone/current/bin/codex",
+    ));
+    inventory.metadata.push(symlink(
+        "/sandbox/.local/bin/claude",
+        "/sandbox/.local/share/claude/versions/1.0.0",
+    ));
+    inventory.metadata.push(file(
+        "/sandbox/.codex/packages/standalone/releases/0.1.0/bin/codex",
+        5,
+        0o755,
+        1,
+    ));
+    inventory.metadata.push(file(
+        "/sandbox/.local/share/claude/versions/1.0.0",
+        6,
+        0o755,
+        1,
+    ));
+    inventory.checksums.push(checksum(
+        "/sandbox/.codex/packages/standalone/releases/0.1.0/bin/codex",
+        "codex",
+    ));
+    inventory.checksums.push(checksum(
+        "/sandbox/.local/share/claude/versions/1.0.0",
+        "claude",
+    ));
     inventory
 }
 
