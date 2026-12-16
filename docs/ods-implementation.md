@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: M5.4 complete; M5.3 remains Mac-accepted.**
+> **Status: M5.5 complete; M5.3 remains Mac-accepted.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -17,7 +17,7 @@
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
 - The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256
-  `6c3eb0c755e2d9a30b42c88c3eed67ee5df855a4c82ca5f64560c56c414404eb`. The M5.4
+  `12901bdc61ecc1e36f3f10412b0df3a11f6f342d3de8504ba2f594708cf59d57`. The M5.5
   `cargo zigbuild --release --target
   aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning
   because this Linux builder has no macOS SDK.
@@ -48,6 +48,10 @@
   inventories only the managed target, reports collisions as blocking, and emits a canonical typed
   zero-execution plan with exact future commands. It does not read or inventory the live foreign
   source and therefore does not assume that the source is quiescent.
+- The live M5.4 command correctly failed closed because the managed target contained
+  `/sandbox/.cargo/bin/cargo`. M5.5 adds read-only managed-target symlink eligibility and
+  remediation planning: exact reviewed Rustup proxy links are recorded and allowed, while unsafe,
+  external, unknown, special, duplicate, incomplete, and oversized target state fails closed.
 - The Mac M5.2 migration-preflight gate returned `PASS` with OpenShell `0.1.11`. It verified the
   reviewed binary and profile, emitted a zero-command dry-run plan, and proved all gateway,
   sandbox, provider, policy, and ODS-state snapshots unchanged.
@@ -1135,6 +1139,85 @@ Validation record:
       --backup-sha256 sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d
   ```
 
+### M5.5 — Managed-target symlink eligibility and remediation planning
+
+Deliverables:
+
+- The existing `ods t1 migration-plan` command now emits schema version 2 with typed target
+  symlink records containing the exact path, size, mode, target, and classification.
+- The managed target is resolved only from complete ODS state, exact managed-default occupancy, and
+  exact gateway identity. The live foreign source is never inventoried or read during M5.5.
+- Every target symlink is checked against the closed reviewed managed-toolchain allowlist:
+  `/sandbox/.cargo/bin/cargo`, `cargo-clippy`, `cargo-fmt`, `cargo-miri`, `clippy-driver`, `rls`,
+  `rust-analyzer`, `rust-gdb`, `rust-gdbgui`, `rust-lldb`, `rustc`, `rustdoc`, and `rustfmt`, each
+  with the exact target `rustup`.
+- An eligible link must resolve lexically inside `/sandbox`, and its resolved target must be present
+  in the complete target inventory as a regular file. Unsafe, unknown, external, special, duplicate,
+  incomplete, and oversized target state fails closed.
+- Identical backup and target symlink records are compatible and do not create a collision. A
+  symlink path, target, size, or mode mismatch is reported as a blocking typed collision so a future
+  reviewed executor can plan remediation without silently overwriting target state.
+- The canonical plan records all hashes, counts, exclusions, blocking collisions, exact future
+  `migration-restore` and `migration-verify` commands, the canonical plan hash, and
+  `commands_executed: 0`.
+- M5.5 executes zero commands. It does not extract, restore, copy, upload, adopt, reconcile,
+  mutate, stop, or delete either sandbox.
+
+Safety boundary:
+
+- The foreign source is selected only by its exact gateway instance ID and never by the physical name
+  `tier1`.
+- The accepted M5.3 backup remains checksum-bound at the fixed ODS backup root.
+- The managed `ods-tier1-default` remains protected and non-deletable.
+- No restore, migration execution, adoption, deletion, or Tier2 path is implemented.
+- The accepted backup, foreign source, and managed default are preserved.
+
+Tests:
+
+- `tests/migration_preflight.rs` proves that an allowlisted `/sandbox/.cargo/bin/cargo -> rustup`
+  link is recorded exactly, counted in schema version 2, excluded from collisions when identical to
+  the backup, and leaves ODS state and executed-command count unchanged.
+- The same file proves that a reviewed target link with a mismatched backup target becomes a blocking
+  typed symlink collision while the plan still renders the exact future restore and verify commands.
+- The same file proves fail-closed unknown-link, external absolute-target, external relative-target,
+  unsafe-target, and missing-target behavior, while retaining special-file, duplicate-path, and
+  incomplete-checksum rejection.
+- Existing real-adapter tests continue to prove malformed, partial, oversized, and 250,001-record
+  guest inventory output fails closed through the same target inventory path.
+
+Review record:
+
+- **Security — PASS:** exact-ID source selection, complete-state target resolution, exact occupancy,
+  closed symlink allowlisting, internal-target resolution, fail-closed unsafe/unknown/external
+  state, and zero command execution are enforced.
+- **UX — PASS:** the plan reports read-only mode, every eligible link with its exact target, counts,
+  exclusions, blocking collisions, exact future commands, and executed-command count.
+- **Reliability — PASS:** two-pass target drift detection and canonical schema-version-2 plan hashing
+  cover target symlinks; malformed, partial, oversized, and unstable inventory behavior fails closed.
+- **Mac integration — PASS:** the command uses the prebuilt `ods` binary and requires no development
+  toolchain. No live Mac gate or M5.3 gate was rerun.
+- No blocker or should-fix finding remains open.
+
+Validation record:
+
+- `cargo fmt --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --all-targets`
+- `git diff --check`
+- `cargo zigbuild --release --target aarch64-apple-darwin` (known non-fatal missing-macOS-SDK
+  linker warning)
+- Apple Silicon binary SHA-256:
+  `12901bdc61ecc1e36f3f10412b0df3a11f6f342d3de8504ba2f594708cf59d57`
+- No live Mac action was required or run during M5.5. After binary and source delivery, the exact
+  read-only Mac command is:
+
+  ```sh
+  ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
+    "$ODS" --profile-path "$CHECKOUT" t1 migration-plan \
+      --instance 4071fa3f-2a21-4108-8d50-d122eafac2c8 \
+      --backup-sha256 sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d
+  ```
+
 ## 4. Progress Ledger
 
 | Milestone | State | Commit | Validation | Next action |
@@ -1163,6 +1246,7 @@ Validation record:
 | M5.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.2 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the existing foreign `tier1`; do not start Tier2 |
 | M5.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.3 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the backup and both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
 | M5.4 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the accepted backup, foreign source, and managed default; do not restore, migrate, adopt, delete, or start Tier2 |
+| M5.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the accepted backup, foreign source, and managed default; do not restore, migrate, adopt, delete, or start Tier2 |
 
 ## 5. Session Reset Protocol
 

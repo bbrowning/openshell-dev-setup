@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::{
@@ -120,6 +120,66 @@ const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
 const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
+const MANAGED_TOOLCHAIN_SYMLINK_ALLOWLIST: &[ManagedToolchainSymlink] = &[
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/cargo",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/cargo-clippy",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/cargo-fmt",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/cargo-miri",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/clippy-driver",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rls",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rust-analyzer",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rust-gdb",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rust-gdbgui",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rust-lldb",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rustc",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rustdoc",
+        target: "rustup",
+    },
+    ManagedToolchainSymlink {
+        path: "/sandbox/.cargo/bin/rustfmt",
+        target: "rustup",
+    },
+];
+
+#[derive(Clone, Copy)]
+struct ManagedToolchainSymlink {
+    path: &'static str,
+    target: &'static str,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,6 +299,7 @@ pub struct MigrationPlanCounts {
     pub backup_excluded: usize,
     pub target_files: usize,
     pub target_directories: usize,
+    pub target_symlinks: usize,
     pub target_excluded: usize,
     pub collisions: usize,
     pub commands: usize,
@@ -255,6 +316,7 @@ pub enum BackupPlanRecord {
 pub enum TargetPlanRecord {
     File(TargetFileRecord),
     Directory(TargetDirectoryRecord),
+    Symlink(TargetSymlinkRecord),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -271,6 +333,15 @@ pub struct TargetDirectoryRecord {
     pub path: GuestPath,
     pub size: u64,
     pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TargetSymlinkRecord {
+    pub path: GuestPath,
+    pub size: u64,
+    pub mode: String,
+    pub target: String,
+    pub classification: ContentClassification,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -507,6 +578,10 @@ pub fn checksummed_migration_plan(
             .iter()
             .filter(|record| matches!(record, TargetPlanRecord::Directory(_)))
             .count(),
+        target_symlinks: target_records
+            .iter()
+            .filter(|record| matches!(record, TargetPlanRecord::Symlink(_)))
+            .count(),
         target_excluded: target_excluded.len(),
         collisions: collisions.len(),
         commands: commands.len(),
@@ -530,7 +605,7 @@ pub fn checksummed_migration_plan(
     };
     let blocking = !collisions.is_empty();
     let plan_hash = canonical_migration_plan_hash(MigrationPlanHashInput {
-        schema_version: 1,
+        schema_version: 2,
         read_only: true,
         source_instance_id,
         source_name: &backup_manifest.source_name,
@@ -548,7 +623,7 @@ pub fn checksummed_migration_plan(
     });
 
     Ok(ChecksummedMigrationPlan {
-        schema_version: 1,
+        schema_version: 2,
         read_only: true,
         source_instance_id: source_instance_id.to_string(),
         source_name: backup_manifest.source_name,
@@ -838,6 +913,10 @@ impl ChecksummedMigrationPlan {
             self.counts.target_directories
         ));
         output.push_str(&format!(
+            "  Target symlinks: {}\n",
+            self.counts.target_symlinks
+        ));
+        output.push_str(&format!(
             "  Target excluded: {}\n",
             self.counts.target_excluded
         ));
@@ -857,6 +936,24 @@ impl ChecksummedMigrationPlan {
             output.push_str(&format!(
                 "  {:?} {:?} {:?}\n",
                 exclusion.origin, exclusion.path, exclusion.reason
+            ));
+        }
+        output.push_str("Target symlinks:\n");
+        for record in self
+            .target
+            .records
+            .iter()
+            .filter_map(|record| match record {
+                TargetPlanRecord::Symlink(record) => Some(record),
+                _ => None,
+            })
+        {
+            output.push_str(&format!(
+                "  {} -> {} [size={}, mode={}]\n",
+                record.path.as_ref(),
+                record.target,
+                record.size,
+                record.mode
             ));
         }
         output.push_str("Collisions:\n");
@@ -1911,18 +2008,83 @@ fn read_target_inventory_pass(
     rendered_plan: &plan::Plan,
 ) -> Result<InventoryPass, MigrationError> {
     let pass = read_inventory_pass(adapter, target_instance_id, rendered_plan)?;
-    if pass.metadata.iter().any(|entry| entry.file_type == 'l') {
+    validate_target_symlinks(&pass)?;
+
+    Ok(pass)
+}
+
+fn validate_target_symlinks(pass: &InventoryPass) -> Result<(), MigrationError> {
+    let metadata_by_path = pass
+        .metadata
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect::<BTreeMap<_, _>>();
+    for entry in pass.metadata.iter().filter(|entry| entry.file_type == 'l') {
+        validate_symlink_target(entry)?;
+        let resolved_target = resolve_symlink_target(entry)?;
+        if resolved_target != Path::new("/sandbox") && !resolved_target.starts_with("/sandbox/") {
+            return invalid(format!(
+                "managed target symlink target is external: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        }
+        if !MANAGED_TOOLCHAIN_SYMLINK_ALLOWLIST
+            .iter()
+            .any(|allowlist| allowlist.path == entry.path && allowlist.target == entry.link_target)
+        {
+            return invalid(format!(
+                "managed target symlink is not on the reviewed toolchain allowlist: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        }
+        let target_entry = metadata_by_path
+            .get(resolved_target.to_str().unwrap_or_default())
+            .ok_or_else(|| MigrationError::Validation {
+                message: format!(
+                    "managed target symlink target is missing or is not a regular file: {} -> {}",
+                    entry.path, entry.link_target
+                ),
+            })?;
+        if target_entry.file_type != 'f' {
+            return invalid(format!(
+                "managed target symlink target is missing or is not a regular file: {} -> {}",
+                entry.path, entry.link_target
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn resolve_symlink_target(entry: &GuestInventoryMetadata) -> Result<PathBuf, MigrationError> {
+    let target = Path::new(&entry.link_target);
+    let joined = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        Path::new(&entry.path)
+            .parent()
+            .unwrap_or_else(|| Path::new("/"))
+            .join(target)
+    };
+    let mut normalized = PathBuf::from("/");
+    for component in joined.components() {
+        match component {
+            Component::RootDir => normalized = PathBuf::from("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Prefix(_) | Component::Normal(_) => normalized.push(component),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
         return invalid(format!(
-            "managed target inventory rejects a symlink: {}",
-            pass.metadata
-                .iter()
-                .find(|entry| entry.file_type == 'l')
-                .map(|entry| entry.path.as_str())
-                .unwrap_or_default()
+            "managed target symlink target is unsafe: {}",
+            entry.path
         ));
     }
 
-    Ok(pass)
+    Ok(normalized)
 }
 
 fn target_plan_records(
@@ -1970,6 +2132,13 @@ fn target_plan_records(
                 size: entry.size,
                 mode: format!("{:04o}", entry.mode),
             })),
+            'l' => records.push(TargetPlanRecord::Symlink(TargetSymlinkRecord {
+                path,
+                size: entry.size,
+                mode: format!("{:04o}", entry.mode),
+                target: entry.link_target.clone(),
+                classification: classify_path(entry.path.as_str()),
+            })),
             _ => {}
         }
     }
@@ -1982,6 +2151,7 @@ fn target_record_path(record: &TargetPlanRecord) -> &str {
     match record {
         TargetPlanRecord::File(record) => record.path.as_ref(),
         TargetPlanRecord::Directory(record) => record.path.as_ref(),
+        TargetPlanRecord::Symlink(record) => record.path.as_ref(),
     }
 }
 
@@ -2017,6 +2187,17 @@ fn migration_collisions(
             && matches!(target, TargetPlanRecord::Directory(_))
         {
             continue;
+        }
+        if let (BackupPlanRecord::Symlink(source_link), TargetPlanRecord::Symlink(target_link)) =
+            (&source, target)
+        {
+            if source_link.path == target_link.path
+                && source_link.size == target_link.size
+                && source_link.mode == target_link.mode
+                && source_link.target == target_link.target
+            {
+                continue;
+            }
         }
         collisions.push(ChecksummedMigrationCollision {
             path: GuestPath::try_from(source_path.to_string()).expect("backup paths are validated"),
@@ -2439,6 +2620,7 @@ fn is_credential_shaped(path: &str) -> bool {
 fn classify_path(path: &str) -> ContentClassification {
     let tool_cache_prefixes = [
         "/sandbox/.cache/",
+        "/sandbox/.cargo/",
         "/sandbox/.local/share/mise/",
         "/sandbox/.local/share/claude/",
         "/sandbox/.codex/packages/",

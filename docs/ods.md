@@ -635,27 +635,50 @@ membership without extracting the archive. It also verifies that the backup bind
 foreign source ID, the exact managed-default target ID and name, the reviewed manifest digest, and
 the creation plan hash.
 
-The source is selected only by its exact gateway instance ID. M5.4 never inventories or reads guest
+The source is selected only by its exact gateway instance ID. M5.5 never inventories or reads guest
 content from the foreign source, so it does not assume that the live source is quiescent. The
 managed default is resolved only from complete ODS state plus exact occupancy checks.
 
 The command performs two complete managed-target metadata-and-checksum passes. Both passes must
-match, and the target fails closed on unsafe paths, nested directory mount points, symlinks,
-special files, zero hard-link counts, duplicate paths, missing checksums, malformed records, or
-inventory output above the reviewed 250,000-record or 64 MiB limits. Target files and directories
-are recorded with paths, sizes, modes, classifications where applicable, checksums for eligible
-files, credential-shaped exclusions, and Tier1-managed exclusions.
+match, and the target fails closed on unsafe paths, nested directory mount points, special files,
+zero hard-link counts, duplicate paths, missing checksums, malformed records, or inventory output
+above the reviewed 250,000-record or 64 MiB limits. Target files, directories, and symlinks are
+recorded with paths, sizes, modes, classifications where applicable, checksums for eligible files,
+exact targets for symlinks, credential-shaped exclusions, and Tier1-managed exclusions.
+
+Target symlinks are eligible only when the exact path and target match the closed reviewed
+managed-toolchain allowlist:
+
+```text
+/sandbox/.cargo/bin/cargo -> rustup
+/sandbox/.cargo/bin/cargo-clippy -> rustup
+/sandbox/.cargo/bin/cargo-fmt -> rustup
+/sandbox/.cargo/bin/cargo-miri -> rustup
+/sandbox/.cargo/bin/clippy-driver -> rustup
+/sandbox/.cargo/bin/rls -> rustup
+/sandbox/.cargo/bin/rust-analyzer -> rustup
+/sandbox/.cargo/bin/rust-gdb -> rustup
+/sandbox/.cargo/bin/rust-gdbgui -> rustup
+/sandbox/.cargo/bin/rust-lldb -> rustup
+/sandbox/.cargo/bin/rustc -> rustup
+/sandbox/.cargo/bin/rustdoc -> rustup
+/sandbox/.cargo/bin/rustfmt -> rustup
+```
+
+A target link must also resolve lexically inside `/sandbox`, and its resolved target must be
+present in the complete inventory as a regular file. Unsafe, external, unknown, special,
+duplicate, incomplete, or oversized target state fails closed.
 
 Any backup content path that collides with an incompatible existing target path is reported as a
 blocking collision. Identical backup and target directory paths are not collisions because the
-future restore can populate the existing directory. Collisions do not prevent M5.4 from emitting a
-plan, but every future migration executor must treat a blocking collision as a precondition
-failure.
+future restore can populate the existing directory. Identical backup and target symlink records
+are not collisions. Collisions do not prevent M5.5 from emitting a plan, but every future
+migration executor must treat a blocking collision as a precondition failure.
 
 The output is a canonical typed plan containing the exact source and target identities, reviewed
 and creation hashes, accepted archive and backup hashes, backup counts, target counts, backup and
 target exclusions, blocking collisions, exact future restore and verification commands, and a
-canonical plan hash. M5.4 executes zero commands. It does not extract, restore, copy, upload,
+canonical plan hash. M5.5 executes zero commands. It does not extract, restore, copy, upload,
 adopt, reconcile, mutate, stop, or delete either sandbox, and it does not make `default` deletable.
 The planned `migration-restore` and `migration-verify` commands are unimplemented future commands.
 

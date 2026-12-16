@@ -446,6 +446,7 @@ fn checksummed_migration_plan_validates_backup_and_reports_blocking_collisions()
             backup_excluded: 2,
             target_files: 2,
             target_directories: 1,
+            target_symlinks: 0,
             target_excluded: 0,
             collisions: 1,
             commands: 2,
@@ -505,6 +506,147 @@ fn checksummed_migration_plan_validates_backup_and_reports_blocking_collisions()
         .contains("Mode: read-only planning; no commands executed"));
     assert!(plan.human_readable().contains("Collision status: blocking"));
     assert!(plan.human_readable().contains("Commands executed: 0"));
+}
+
+#[test]
+fn checksummed_migration_plan_records_allowlisted_target_toolchain_symlinks() {
+    let mut source = backup_source_pass();
+    source.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    source
+        .metadata
+        .push(symlink("/sandbox/.cargo/bin/cargo", "rustup"));
+    let target = target_with_cargo_symlink("rustup");
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target.clone(), target],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+
+    let plan = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &backup.manifest.archive_sha256,
+        &adapter,
+    )
+    .expect("checksummed migration plan");
+
+    assert_eq!(plan.schema_version, 2);
+    assert_eq!(
+        plan.counts,
+        migration::MigrationPlanCounts {
+            backup_files: 4,
+            backup_directories: 7,
+            backup_symlinks: 1,
+            backup_excluded: 2,
+            target_files: 3,
+            target_directories: 3,
+            target_symlinks: 1,
+            target_excluded: 0,
+            collisions: 1,
+            commands: 2,
+        }
+    );
+    assert_eq!(plan.collisions.len(), 1);
+    let symlink = plan
+        .target
+        .records
+        .iter()
+        .find_map(|record| match record {
+            migration::TargetPlanRecord::Symlink(record) => Some(record.clone()),
+            _ => None,
+        })
+        .expect("target symlink record");
+    assert_eq!(symlink.path.as_ref(), "/sandbox/.cargo/bin/cargo");
+    assert_eq!(symlink.size, 6);
+    assert_eq!(symlink.mode, "0777");
+    assert_eq!(symlink.target, "rustup");
+    assert_eq!(
+        symlink.classification,
+        migration::ContentClassification::ToolCache
+    );
+    assert_eq!(plan.commands_executed, 0);
+    assert!(plan
+        .human_readable()
+        .contains("/sandbox/.cargo/bin/cargo -> rustup [size=6, mode=0777]"));
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
+fn checksummed_migration_plan_reports_blocking_symlink_remediation() {
+    let mut source = backup_source_pass();
+    source.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    source
+        .metadata
+        .push(symlink("/sandbox/.cargo/bin/cargo", "other"));
+    let target = target_with_cargo_symlink("rustup");
+    let environment = environment(
+        vec![source.clone(), source.clone(), source.clone()],
+        vec![target.clone(), target],
+    );
+    let adapter =
+        adapter(&environment).with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+    let backup = migration::quiesced_backup(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &adapter,
+    )
+    .expect("accepted backup");
+
+    let plan = migration::checksummed_migration_plan(
+        &environment.repository_root,
+        &environment.manifest,
+        &environment.host_config,
+        environment.home.path(),
+        SOURCE_INSTANCE_ID,
+        &backup.manifest.archive_sha256,
+        &adapter,
+    )
+    .expect("checksummed migration plan");
+
+    assert!(plan.blocking);
+    assert_eq!(plan.counts.collisions, 2);
+    let collision = plan
+        .collisions
+        .iter()
+        .find(|collision| collision.path.as_ref() == "/sandbox/.cargo/bin/cargo")
+        .expect("symlink collision");
+    assert!(collision.blocking);
+    assert!(matches!(
+        collision.source,
+        migration::BackupPlanRecord::Symlink(_)
+    ));
+    assert!(matches!(
+        collision.target,
+        migration::TargetPlanRecord::Symlink(_)
+    ));
+    assert_eq!(plan.commands.len(), 2);
+    assert_eq!(plan.commands_executed, 0);
+    assert!(adapter.executed_plan_commands().is_empty());
+    assert!(plan
+        .human_readable()
+        .contains("resolve every collision before migration execution"));
 }
 
 #[test]
@@ -593,10 +735,6 @@ fn checksummed_migration_plan_rejects_a_corrupt_accepted_archive_without_extract
 #[test]
 fn checksummed_migration_plan_fails_closed_on_unsafe_target_state() {
     let source = backup_source_pass();
-    let mut symlink_target = target_pass();
-    symlink_target
-        .metadata
-        .push(symlink("/sandbox/link", "target"));
     let special_target = GuestInventory {
         metadata: vec![directory("/sandbox"), special("/sandbox/pipe")],
         checksums: Vec::new(),
@@ -612,11 +750,6 @@ fn checksummed_migration_plan_fails_closed_on_unsafe_target_state() {
 
     let cases = [
         (
-            "symlink",
-            vec![symlink_target.clone(), symlink_target],
-            "managed target inventory rejects a symlink",
-        ),
-        (
             "special file",
             vec![special_target.clone(), special_target],
             "guest inventory rejects a special file",
@@ -630,6 +763,111 @@ fn checksummed_migration_plan_fails_closed_on_unsafe_target_state() {
             "incomplete checksum",
             vec![incomplete_target.clone(), incomplete_target],
             "mock OpenShell has no checksum",
+        ),
+    ];
+
+    for (name, target_inventories, expected_error) in cases {
+        let environment = environment(
+            vec![source.clone(), source.clone(), source.clone()],
+            target_inventories,
+        );
+        let adapter = adapter(&environment)
+            .with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&source));
+        let backup = migration::quiesced_backup(
+            &environment.repository_root,
+            &environment.manifest,
+            &environment.host_config,
+            environment.home.path(),
+            SOURCE_INSTANCE_ID,
+            &adapter,
+        )
+        .expect("accepted backup");
+
+        let error = migration::checksummed_migration_plan(
+            &environment.repository_root,
+            &environment.manifest,
+            &environment.host_config,
+            environment.home.path(),
+            SOURCE_INSTANCE_ID,
+            &backup.manifest.archive_sha256,
+            &adapter,
+        )
+        .expect_err(&format!("{name} target must fail"));
+
+        assert!(
+            error.to_string().contains(expected_error),
+            "{name}: {error}"
+        );
+        assert!(adapter.executed_plan_commands().is_empty());
+    }
+}
+
+#[test]
+fn checksummed_migration_plan_fails_closed_on_target_symlink_state() {
+    let source = backup_source_pass();
+    let mut unknown_target = target_pass();
+    unknown_target
+        .metadata
+        .push(symlink("/sandbox/project/link", "target"));
+    let mut external_absolute_target = target_pass();
+    external_absolute_target.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    external_absolute_target
+        .metadata
+        .push(symlink("/sandbox/.cargo/bin/cargo", "/usr/local/bin/cargo"));
+    let mut external_relative_target = target_pass();
+    external_relative_target.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    external_relative_target.metadata.push(symlink(
+        "/sandbox/.cargo/bin/cargo",
+        "../../../usr/local/bin/cargo",
+    ));
+    let mut unsafe_target = target_pass();
+    unsafe_target.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    unsafe_target
+        .metadata
+        .push(symlink("/sandbox/.cargo/bin/cargo", "rustup\n"));
+    let mut missing_target_target = target_pass();
+    missing_target_target.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    missing_target_target
+        .metadata
+        .push(symlink("/sandbox/.cargo/bin/cargo", "rustup"));
+
+    let cases = [
+        (
+            "unknown link",
+            vec![unknown_target.clone(), unknown_target],
+            "managed target symlink is not on the reviewed toolchain allowlist",
+        ),
+        (
+            "external absolute target",
+            vec![external_absolute_target.clone(), external_absolute_target],
+            "managed target symlink target is external",
+        ),
+        (
+            "external relative target",
+            vec![external_relative_target.clone(), external_relative_target],
+            "managed target symlink target is external",
+        ),
+        (
+            "unsafe target",
+            vec![unsafe_target.clone(), unsafe_target],
+            "guest inventory symlink target is unsafe",
+        ),
+        (
+            "missing target",
+            vec![missing_target_target.clone(), missing_target_target],
+            "managed target symlink target is missing or is not a regular file",
         ),
     ];
 
@@ -1217,6 +1455,8 @@ fn content_for_checksum(checksum: &GuestChecksum) -> Vec<u8> {
         "cache"
     } else if checksum.path == "/sandbox/.local/state/app/state.json" {
         "state"
+    } else if checksum.path == "/sandbox/.cargo/bin/rustup" {
+        "rustup"
     } else {
         panic!("unexpected backup checksum path: {}", checksum.path);
     };
@@ -1251,6 +1491,27 @@ fn target_pass() -> GuestInventory {
             checksum("/sandbox/target-only.txt", "target only"),
         ],
     }
+}
+
+fn target_with_cargo_symlink(target: &str) -> GuestInventory {
+    let mut inventory = target_pass();
+    inventory.metadata.extend([
+        directory("/sandbox/.cargo"),
+        directory("/sandbox/.cargo/bin"),
+    ]);
+    inventory.metadata.push(file(
+        "/sandbox/.cargo/bin/rustup",
+        "rustup".len() as u64,
+        0o755,
+        1,
+    ));
+    inventory
+        .metadata
+        .push(symlink("/sandbox/.cargo/bin/cargo", target));
+    inventory
+        .checksums
+        .push(checksum("/sandbox/.cargo/bin/rustup", "rustup"));
+    inventory
 }
 
 fn directory(path: &str) -> GuestInventoryMetadata {
