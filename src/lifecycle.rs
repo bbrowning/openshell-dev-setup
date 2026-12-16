@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use serde::Serialize;
 
@@ -635,12 +635,8 @@ fn base_policy_needs_reconciliation(
     role: Role,
 ) -> Result<bool, LifecycleError> {
     let expected_policy = manifest.role_policy(role)?;
-    let expected_path = expected_policy
-        .source
-        .as_ref()
-        .trim_start_matches("repo://");
-    let expected_text = fs::read_to_string(repository_root.join(expected_path))?;
-    let expected_hash = crate::manifest::policy_semantic_hash_text(&expected_text)?;
+    let expected_hash =
+        crate::manifest::policy_semantic_hash_for_artifact(repository_root, expected_policy)?;
     let actual_text = adapter.read_base_policy(physical_name)?;
     let actual_hash = crate::manifest::policy_semantic_hash_text(&actual_text)?;
 

@@ -16,7 +16,7 @@ use crate::host_state::{
 use crate::lifecycle;
 use crate::manifest::{
     Digest, Manifest as LegacyManifest, ManifestError, PolicyArtifact, PolicyVariant, Provider,
-    ProviderEndpoint, Role as LegacyRole, RoleConfig as LegacyRoleConfig,
+    Role as LegacyRole, RoleConfig as LegacyRoleConfig,
 };
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
@@ -82,6 +82,13 @@ fn invalid_template<T>(message: impl Into<String>) -> Result<T, Tier1Error> {
     Err(Tier1Error::Template {
         message: message.into(),
     })
+}
+
+fn template_manifest_error(error: ManifestError) -> Tier1Error {
+    match error {
+        ManifestError::Validation { message } => Tier1Error::Template { message },
+        error => Tier1Error::Manifest(error),
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1240,12 +1247,8 @@ fn policy_needs_reconciliation(
     gateway_name: &str,
     expected_policy: &PolicyArtifact,
 ) -> Result<bool, Tier1Error> {
-    let expected_path = expected_policy
-        .source
-        .as_ref()
-        .trim_start_matches("repo://");
-    let expected_text = fs::read_to_string(repository_root.join(expected_path))?;
-    let expected_hash = crate::manifest::policy_semantic_hash_text(&expected_text)?;
+    let expected_hash =
+        crate::manifest::policy_semantic_hash_for_artifact(repository_root, expected_policy)?;
     let actual_text = adapter.read_base_policy(gateway_name)?;
     let actual_hash = crate::manifest::policy_semantic_hash_text(&actual_text)?;
     Ok(actual_hash != expected_hash)
@@ -1796,17 +1799,8 @@ pub enum DeletionPolicy {
 impl Tier1TemplateManifest {
     pub fn load(repository_root: &Path) -> Result<Self, Tier1Error> {
         let path = repository_root.join(MANIFEST_FILE_NAME);
-        let metadata = fs::symlink_metadata(&path).map_err(ManifestError::from)?;
-        if metadata.file_type().is_symlink() {
-            return invalid_template("manifest must be a regular file, not a symlink");
-        }
-        if metadata.len() > MAX_MANIFEST_BYTES {
-            return invalid_template(format!(
-                "manifest is {} bytes; maximum is {MAX_MANIFEST_BYTES}",
-                metadata.len()
-            ));
-        }
-        let text = fs::read_to_string(path).map_err(ManifestError::from)?;
+        let text = crate::manifest::read_regular_file(&path, MAX_MANIFEST_BYTES)
+            .map_err(template_manifest_error)?;
         let manifest = Self::parse(&text)?;
         manifest.validate(repository_root)?;
         Ok(manifest)
@@ -1851,7 +1845,8 @@ impl Tier1TemplateManifest {
         LegacyManifest::validate_image(&self.image)?;
         LegacyManifest::validate_resources(&self.resources)?;
         LegacyManifest::validate_policy_artifact(&self.base_policy, repository_root)?;
-        self.validate_host_substitutions()?;
+        crate::manifest::validate_host_substitutions(&self.host_substitutions)
+            .map_err(template_manifest_error)?;
 
         let mut variant_names = BTreeSet::new();
         for variant in &self.policy_variants {
@@ -1903,35 +1898,22 @@ impl Tier1TemplateManifest {
     pub fn template_digest(&self, name: &str) -> Result<Digest, Tier1Error> {
         let template = self.template(name)?;
         let value = serde_json::to_value(template)?;
-        let canonical = serde_json::to_vec(&value)?;
-        Ok(Digest::from_sha256_bytes(&canonical))
+        Ok(crate::manifest::canonical_digest(&value)?)
     }
 
     pub fn semantic_digest(&self) -> Result<Digest, Tier1Error> {
-        let canonical = serde_json::to_vec(self)?;
-        Ok(Digest::from_sha256_bytes(&canonical))
+        let value = serde_json::to_value(self)?;
+        Ok(crate::manifest::canonical_digest(&value)?)
     }
 
     pub fn image_reference(&self) -> String {
-        format!(
-            "{}/{}@{}",
-            self.image.registry, self.image.repository, self.image.index_digest
-        )
+        crate::manifest::image_reference(&self.image)
     }
 
     pub fn load_transitional(repository_root: &Path) -> Result<Self, Tier1Error> {
         let path = repository_root.join(MANIFEST_FILE_NAME);
-        let metadata = fs::symlink_metadata(&path).map_err(ManifestError::from)?;
-        if metadata.file_type().is_symlink() {
-            return invalid_template("manifest must be a regular file, not a symlink");
-        }
-        if metadata.len() > MAX_MANIFEST_BYTES {
-            return invalid_template(format!(
-                "manifest is {} bytes; maximum is {MAX_MANIFEST_BYTES}",
-                metadata.len()
-            ));
-        }
-        let text = fs::read_to_string(path).map_err(ManifestError::from)?;
+        let text = crate::manifest::read_regular_file(&path, MAX_MANIFEST_BYTES)
+            .map_err(template_manifest_error)?;
         #[derive(Deserialize)]
         struct ManifestSchema {
             schema_version: u32,
@@ -1991,6 +1973,8 @@ impl Tier1TemplateManifest {
     }
 
     fn validate_template_shape(&self) -> Result<(), Tier1Error> {
+        let placeholders = crate::manifest::validate_host_substitutions(&self.host_substitutions)
+            .map_err(template_manifest_error)?;
         if self.sandbox_templates.is_empty() {
             return invalid_template("manifest must define at least one tier1 template");
         }
@@ -2047,7 +2031,8 @@ impl Tier1TemplateManifest {
                     ));
                 }
                 for endpoint in &provider.endpoints {
-                    validate_endpoint(endpoint, &self.host_substitutions)?;
+                    crate::manifest::validate_endpoint_substitution(endpoint, &placeholders)
+                        .map_err(template_manifest_error)?;
                 }
                 if provider.provider_type.is_empty() || provider.credential.is_empty() {
                     return invalid_template(format!(
@@ -2056,35 +2041,6 @@ impl Tier1TemplateManifest {
                     ));
                 }
             }
-        }
-
-        Ok(())
-    }
-
-    fn validate_host_substitutions(&self) -> Result<(), Tier1Error> {
-        let mut placeholders = BTreeSet::new();
-        let mut keys = Vec::new();
-        for substitution in &self.host_substitutions {
-            let inner_end = substitution.placeholder.len().saturating_sub(1);
-            if !(substitution.placeholder.starts_with('<')
-                && substitution.placeholder.ends_with('>')
-                && inner_end > 1
-                && substitution.placeholder[1..inner_end]
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-            {
-                return invalid_template("host substitution placeholder must be <kebab-case-name>");
-            }
-            if !placeholders.insert(substitution.placeholder.as_str()) {
-                return invalid_template(format!(
-                    "duplicate host substitution placeholder '{}'",
-                    substitution.placeholder
-                ));
-            }
-            if keys.contains(&substitution.host_config_key) {
-                return invalid_template("duplicate host substitution configuration key");
-            }
-            keys.push(substitution.host_config_key);
         }
 
         Ok(())
@@ -2125,42 +2081,6 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), Tier1Error> {
     Ok(())
 }
 
-fn validate_endpoint(
-    endpoint: &ProviderEndpoint,
-    substitutions: &[crate::manifest::HostSubstitution],
-) -> Result<(), Tier1Error> {
-    let declared = substitutions
-        .iter()
-        .any(|substitution| substitution.placeholder == endpoint.host);
-    if (endpoint.host.starts_with('<') || endpoint.host.ends_with('>')) && !declared {
-        return invalid_template(format!(
-            "provider endpoint '{}' uses an undeclared host substitution",
-            endpoint.host
-        ));
-    }
-    if !declared && (endpoint.host.contains('<') || endpoint.host.contains('>')) {
-        return invalid_template("provider endpoint contains malformed substitution syntax");
-    }
-    Ok(())
-}
-
 fn validate_strings(value: &serde_json::Value) -> Result<(), Tier1Error> {
-    match value {
-        serde_json::Value::String(text) => {
-            if text.len() > MAX_STRING_BYTES {
-                return invalid_template(format!("string exceeds {MAX_STRING_BYTES} bytes"));
-            }
-            if text.starts_with("ghp_")
-                || text.starts_with("github_pat_")
-                || text.starts_with("sk-")
-                || text.to_ascii_lowercase().contains("bearer ")
-            {
-                return invalid_template("manifest contains a secret-shaped value");
-            }
-            Ok(())
-        }
-        serde_json::Value::Array(values) => values.iter().try_for_each(validate_strings),
-        serde_json::Value::Object(values) => values.values().try_for_each(validate_strings),
-        _ => Ok(()),
-    }
+    crate::manifest::validate_tier1_json_strings(value).map_err(template_manifest_error)
 }

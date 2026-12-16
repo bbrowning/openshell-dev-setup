@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fmt, fs,
     path::{Path, PathBuf},
 };
@@ -431,18 +432,7 @@ pub enum AuthStyle {
 impl Manifest {
     pub fn load(repository_root: &Path) -> Result<Self, ManifestError> {
         let path = repository_root.join(MANIFEST_FILE_NAME);
-        let metadata = fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
-            return invalid("manifest must be a regular file, not a symlink");
-        }
-        if metadata.len() > MAX_MANIFEST_BYTES {
-            return invalid(format!(
-                "manifest is {} bytes; maximum is {MAX_MANIFEST_BYTES}",
-                metadata.len()
-            ));
-        }
-
-        let text = fs::read_to_string(path)?;
+        let text = read_regular_file(&path, MAX_MANIFEST_BYTES)?;
         let manifest = Self::parse(&text)?;
         manifest.validate(repository_root)?;
         Ok(manifest)
@@ -509,15 +499,11 @@ impl Manifest {
 
     pub fn semantic_digest(&self) -> Result<Digest, ManifestError> {
         let value = serde_json::to_value(self)?;
-        let canonical = serde_json::to_vec(&value)?;
-        Ok(Digest::from_sha256_bytes(&canonical))
+        canonical_digest(&value)
     }
 
     pub fn image_reference(&self) -> String {
-        format!(
-            "{}/{}@{}",
-            self.image.registry, self.image.repository, self.image.index_digest
-        )
+        image_reference(&self.image)
     }
 
     pub fn role_policy(&self, role: Role) -> Result<&PolicyArtifact, ManifestError> {
@@ -617,46 +603,12 @@ impl Manifest {
     }
 
     fn validate_host_substitutions(&self) -> Result<(), ManifestError> {
-        let mut placeholders = Vec::new();
-        let mut keys = Vec::new();
-        for substitution in &self.host_substitutions {
-            let inner_end = substitution.placeholder.len().saturating_sub(1);
-            if !(substitution.placeholder.starts_with('<')
-                && substitution.placeholder.ends_with('>')
-                && inner_end > 1
-                && substitution.placeholder[1..inner_end]
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-            {
-                return invalid("host substitution placeholder must be <kebab-case-name>");
-            }
-            if placeholders.contains(&substitution.placeholder) {
-                return invalid(format!(
-                    "duplicate host substitution placeholder '{}'",
-                    substitution.placeholder
-                ));
-            }
-            placeholders.push(substitution.placeholder.clone());
-            if keys.contains(&substitution.host_config_key) {
-                return invalid("duplicate host substitution configuration key");
-            }
-            keys.push(substitution.host_config_key);
-        }
+        let placeholders = validate_host_substitutions(&self.host_substitutions)?;
 
         for role in &self.roles {
             for provider in &role.providers {
                 for endpoint in &provider.endpoints {
-                    let declared = placeholders.contains(&endpoint.host);
-                    if (endpoint.host.starts_with('<') || endpoint.host.ends_with('>')) && !declared
-                    {
-                        return invalid(format!(
-                            "provider endpoint '{}' uses an undeclared host substitution",
-                            endpoint.host
-                        ));
-                    }
-                    if !declared && (endpoint.host.contains('<') || endpoint.host.contains('>')) {
-                        return invalid("provider endpoint contains malformed substitution syntax");
-                    }
+                    validate_endpoint_substitution(endpoint, &placeholders)?;
                 }
             }
         }
@@ -973,6 +925,91 @@ pub fn policy_semantic_hash_text(text: &str) -> Result<Digest, ManifestError> {
     Ok(Digest::from_sha256_bytes(&canonical_bytes))
 }
 
+pub(crate) fn policy_semantic_hash_for_artifact(
+    repository_root: &Path,
+    policy: &PolicyArtifact,
+) -> Result<Digest, ManifestError> {
+    let expected_path = policy.source.as_ref().trim_start_matches("repo://");
+    let expected_text = fs::read_to_string(repository_root.join(expected_path))?;
+    policy_semantic_hash_text(&expected_text)
+}
+
+pub(crate) fn read_regular_file(path: &Path, max_bytes: u64) -> Result<String, ManifestError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return invalid("manifest must be a regular file, not a symlink");
+    }
+    if metadata.len() > max_bytes {
+        return invalid(format!(
+            "manifest is {} bytes; maximum is {max_bytes}",
+            metadata.len()
+        ));
+    }
+
+    Ok(fs::read_to_string(path)?)
+}
+
+pub(crate) fn canonical_digest(value: &serde_json::Value) -> Result<Digest, ManifestError> {
+    let canonical = serde_json::to_vec(value)?;
+    Ok(Digest::from_sha256_bytes(&canonical))
+}
+
+pub(crate) fn image_reference(image: &Image) -> String {
+    format!(
+        "{}/{}@{}",
+        image.registry, image.repository, image.index_digest
+    )
+}
+
+pub(crate) fn validate_host_substitutions(
+    substitutions: &[HostSubstitution],
+) -> Result<BTreeSet<String>, ManifestError> {
+    let mut placeholders = BTreeSet::new();
+    let mut keys = Vec::new();
+    for substitution in substitutions {
+        let inner_end = substitution.placeholder.len().saturating_sub(1);
+        if !(substitution.placeholder.starts_with('<')
+            && substitution.placeholder.ends_with('>')
+            && inner_end > 1
+            && substitution.placeholder[1..inner_end]
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        {
+            return invalid("host substitution placeholder must be <kebab-case-name>");
+        }
+        if !placeholders.insert(substitution.placeholder.clone()) {
+            return invalid(format!(
+                "duplicate host substitution placeholder '{}'",
+                substitution.placeholder
+            ));
+        }
+        if keys.contains(&substitution.host_config_key) {
+            return invalid("duplicate host substitution configuration key");
+        }
+        keys.push(substitution.host_config_key);
+    }
+
+    Ok(placeholders)
+}
+
+pub(crate) fn validate_endpoint_substitution(
+    endpoint: &ProviderEndpoint,
+    placeholders: &BTreeSet<String>,
+) -> Result<(), ManifestError> {
+    let declared = placeholders.contains(&endpoint.host);
+    if (endpoint.host.starts_with('<') || endpoint.host.ends_with('>')) && !declared {
+        return invalid(format!(
+            "provider endpoint '{}' uses an undeclared host substitution",
+            endpoint.host
+        ));
+    }
+    if !declared && (endpoint.host.contains('<') || endpoint.host.contains('>')) {
+        return invalid("provider endpoint contains malformed substitution syntax");
+    }
+
+    Ok(())
+}
+
 fn yaml_value_to_json(value: serde_yaml::Value) -> Result<serde_json::Value, ManifestError> {
     match value {
         serde_yaml::Value::Null => Ok(serde_json::Value::Null),
@@ -1013,13 +1050,30 @@ fn yaml_value_to_json(value: serde_yaml::Value) -> Result<serde_json::Value, Man
     }
 }
 
-fn validate_json_strings(value: &serde_json::Value) -> Result<(), ManifestError> {
+pub(crate) fn validate_json_strings(value: &serde_json::Value) -> Result<(), ManifestError> {
+    validate_json_strings_with_policy(value, MAX_STRING_BYTES, is_secret_shaped)
+}
+
+pub(crate) fn validate_tier1_json_strings(value: &serde_json::Value) -> Result<(), ManifestError> {
+    validate_json_strings_with_policy(value, MAX_STRING_BYTES, |text| {
+        text.starts_with("ghp_")
+            || text.starts_with("github_pat_")
+            || text.starts_with("sk-")
+            || text.to_ascii_lowercase().contains("bearer ")
+    })
+}
+
+fn validate_json_strings_with_policy(
+    value: &serde_json::Value,
+    max_string_bytes: usize,
+    is_secret: fn(&str) -> bool,
+) -> Result<(), ManifestError> {
     match value {
         serde_json::Value::String(text) => {
-            if text.len() > MAX_STRING_BYTES {
-                return invalid(format!("string exceeds {MAX_STRING_BYTES} bytes"));
+            if text.len() > max_string_bytes {
+                return invalid(format!("string exceeds {max_string_bytes} bytes"));
             }
-            if is_secret_shaped(text) {
+            if is_secret(text) {
                 return invalid("manifest contains a secret-shaped value");
             }
             Ok(())
