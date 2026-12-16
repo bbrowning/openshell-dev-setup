@@ -20,8 +20,8 @@ use crate::manifest::{
 };
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
-    expected_vm_image_identity, GatewaySandbox, OpenShellAdapter, ProviderIdentityStatus,
-    StatusError, VmImageIdentity,
+    expected_vm_image_identity, GatewayLookupError, GatewaySandbox, OpenShellAdapter,
+    ProviderIdentityStatus, StatusError, VmImageIdentity,
 };
 use crate::verify::{self, parse_mode_output, parse_sha256_output, VerificationError};
 
@@ -103,6 +103,29 @@ fn verification_error(error: VerificationError) -> Tier1Error {
         VerificationError::Plan(error) => Tier1Error::Plan(error),
         error => Tier1Error::Validation {
             message: error.to_string(),
+        },
+    }
+}
+
+fn gateway_lookup_error(error: GatewayLookupError) -> Tier1Error {
+    match error {
+        GatewayLookupError::DuplicateId { id } => Tier1Error::Validation {
+            message: format!("gateway returned a duplicate sandbox instance ID '{id}'"),
+        },
+        GatewayLookupError::DuplicateName { name } => Tier1Error::Validation {
+            message: format!("gateway returned a duplicate sandbox physical name '{name}'"),
+        },
+        GatewayLookupError::NotFound { instance_id } => Tier1Error::InstanceNotFound {
+            instance_id,
+        },
+        GatewayLookupError::UnexpectedName {
+            instance_id,
+            expected_name,
+            actual_name,
+        } => Tier1Error::Validation {
+            message: format!(
+                "exact sandbox '{instance_id}' has physical name '{actual_name}' instead of '{expected_name}'"
+            ),
         },
     }
 }
@@ -1042,23 +1065,7 @@ struct Tier1ReconciliationPlanHashInput<'a> {
 }
 
 fn validate_gateway_summaries(summaries: &[GatewaySandbox]) -> Result<(), Tier1Error> {
-    let mut instance_ids = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    for summary in summaries {
-        if !instance_ids.insert(summary.id.as_str()) {
-            return invalid_lifecycle(format!(
-                "gateway returned a duplicate sandbox instance ID '{}'",
-                summary.id
-            ));
-        }
-        if !names.insert(summary.name.as_str()) {
-            return invalid_lifecycle(format!(
-                "gateway returned a duplicate sandbox physical name '{}'",
-                summary.name
-            ));
-        }
-    }
-    Ok(())
+    crate::status::validate_gateway_summaries(summaries).map_err(gateway_lookup_error)
 }
 
 fn exact_gateway<'a>(
@@ -1066,20 +1073,7 @@ fn exact_gateway<'a>(
     instance_id: &str,
     gateway_name: &str,
 ) -> Result<&'a GatewaySandbox, Tier1Error> {
-    validate_gateway_summaries(summaries)?;
-    let summary = summaries
-        .iter()
-        .find(|summary| summary.id == instance_id)
-        .ok_or_else(|| Tier1Error::InstanceNotFound {
-            instance_id: instance_id.to_string(),
-        })?;
-    if summary.name != gateway_name {
-        return invalid_lifecycle(format!(
-            "exact sandbox '{instance_id}' has physical name '{}' instead of '{gateway_name}'",
-            summary.name
-        ));
-    }
-    Ok(summary)
+    crate::status::exact_gateway(summaries, instance_id, gateway_name).map_err(gateway_lookup_error)
 }
 
 fn sorted_providers(summary: &GatewaySandbox) -> Vec<String> {
@@ -1138,12 +1132,7 @@ fn choose_gateway_name(
 }
 
 fn validate_instance_id(value: &str) -> Result<(), Tier1Error> {
-    if value.is_empty()
-        || value.len() > 256
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
+    if !crate::status::is_safe_sandbox_id(value) {
         return invalid_lifecycle("gateway returned an unsafe sandbox instance ID");
     }
     Ok(())

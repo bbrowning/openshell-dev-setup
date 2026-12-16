@@ -200,12 +200,7 @@ fn validate_gateway_name(value: &str) -> Result<(), OccupancyError> {
 }
 
 fn validate_gateway_id(value: &str) -> Result<(), OccupancyError> {
-    if value.is_empty()
-        || value.len() > 256
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
+    if !crate::status::is_safe_sandbox_id(value) {
         return invalid("gateway sandbox ID is invalid");
     }
 

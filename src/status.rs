@@ -149,6 +149,66 @@ pub struct GatewaySandbox {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GatewayLookupError {
+    DuplicateId {
+        id: String,
+    },
+    DuplicateName {
+        name: String,
+    },
+    NotFound {
+        instance_id: String,
+    },
+    UnexpectedName {
+        instance_id: String,
+        expected_name: String,
+        actual_name: String,
+    },
+}
+
+pub(crate) fn validate_gateway_summaries(
+    summaries: &[GatewaySandbox],
+) -> Result<(), GatewayLookupError> {
+    let mut instance_ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for summary in summaries {
+        if !instance_ids.insert(summary.id.as_str()) {
+            return Err(GatewayLookupError::DuplicateId {
+                id: summary.id.clone(),
+            });
+        }
+        if !names.insert(summary.name.as_str()) {
+            return Err(GatewayLookupError::DuplicateName {
+                name: summary.name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn exact_gateway<'a>(
+    summaries: &'a [GatewaySandbox],
+    instance_id: &str,
+    gateway_name: &str,
+) -> Result<&'a GatewaySandbox, GatewayLookupError> {
+    validate_gateway_summaries(summaries)?;
+    let summary = summaries
+        .iter()
+        .find(|summary| summary.id == instance_id)
+        .ok_or_else(|| GatewayLookupError::NotFound {
+            instance_id: instance_id.to_string(),
+        })?;
+    if summary.name != gateway_name {
+        return Err(GatewayLookupError::UnexpectedName {
+            instance_id: instance_id.to_string(),
+            expected_name: gateway_name.to_string(),
+            actual_name: summary.name.clone(),
+        });
+    }
+    Ok(summary)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmImageIdentity {
     pub image_reference: String,
     pub image_identity: String,
@@ -2241,7 +2301,7 @@ impl PlanExecutor for RealOpenShell {
     }
 }
 
-fn is_safe_sandbox_id(value: &str) -> bool {
+pub(crate) fn is_safe_sandbox_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
         && value

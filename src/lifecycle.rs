@@ -1029,12 +1029,7 @@ fn canonical_deletion_plan_hash(
 }
 
 fn validate_instance_id(value: &str) -> Result<(), LifecycleError> {
-    if value.is_empty()
-        || value.len() > 256
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    {
+    if !status::is_safe_sandbox_id(value) {
         return invalid_delete("instance ID must be an exact safe gateway identifier");
     }
 
