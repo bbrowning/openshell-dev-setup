@@ -737,7 +737,7 @@ fn verified_provider_ids(
         .collect()
 }
 
-fn provider_setup_already_present(
+pub(crate) fn provider_setup_already_present(
     command: &PlanCommand,
     manifest: &Manifest,
     role: Role,

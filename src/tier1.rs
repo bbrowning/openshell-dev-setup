@@ -13,6 +13,7 @@ use crate::host_state::{
     ApprovedRequest, BackupMetadata, HostStateError, HostStateStore, Provenance, ProviderIdentity,
     Timestamp, TransactionPhase,
 };
+use crate::lifecycle;
 use crate::manifest::{
     Digest, Manifest as LegacyManifest, ManifestError, PolicyArtifact, PolicyVariant, Provider,
     ProviderEndpoint, Role as LegacyRole, RoleConfig as LegacyRoleConfig,
@@ -766,8 +767,12 @@ pub fn create(
             validate_gateway_summaries(&summaries)?;
             exact_gateway(&summaries, current_instance_id, &gateway_name)?;
         }
-        if provider_setup_already_present(command, &plan.execution_manifest, &verified_provider_ids)
-        {
+        if lifecycle::provider_setup_already_present(
+            command,
+            &plan.execution_manifest,
+            LegacyRole::Default,
+            &verified_provider_ids,
+        ) {
             continue;
         }
         executor.execute(command, context)?;
@@ -1211,45 +1216,6 @@ fn expected_provider_identities(
             .map_err(Tier1Error::Plan)
         })
         .collect()
-}
-
-fn provider_setup_already_present(
-    command: &PlanCommand,
-    manifest: &LegacyManifest,
-    verified_provider_ids: &BTreeSet<String>,
-) -> bool {
-    let Some(role) = manifest
-        .roles
-        .iter()
-        .find(|role| role.role == LegacyRole::Default)
-    else {
-        return false;
-    };
-
-    match command {
-        PlanCommand::RenderProviderProfile { source, .. } => {
-            role.providers.iter().any(|provider| {
-                verified_provider_ids.contains(&provider.id) && provider.source == *source
-            })
-        }
-        PlanCommand::ProfileLint { profile_hash, .. }
-        | PlanCommand::ProfileImport { profile_hash, .. } => {
-            role.providers.iter().any(|provider| {
-                verified_provider_ids.contains(&provider.id)
-                    && provider.profile_hash == *profile_hash
-            })
-        }
-        PlanCommand::ProviderCreate {
-            name,
-            provider_type,
-            ..
-        } => role.providers.iter().any(|provider| {
-            verified_provider_ids.contains(&provider.id)
-                && provider.provider_name == *name
-                && provider.provider_type == *provider_type
-        }),
-        _ => false,
-    }
 }
 
 fn template_policy(templates: &Tier1TemplateManifest) -> Result<&PolicyArtifact, Tier1Error> {
