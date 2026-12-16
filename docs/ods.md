@@ -612,6 +612,12 @@ inventory passes must fail closed; quiescence is a prerequisite, not an optional
 
 ### `ods t1 migration-plan`
 
+The current implementation is M5.5. It is complete but transitional: its occupied-target overlay
+model and closed managed-toolchain symlink allowlists are not the final migration design. Do not
+extend those allowlists or treat every same-path file overlap as a user-data collision. M5.6 will
+replace this behavior with target-agnostic, classification-based, read-only planning while leaving
+migration execution unimplemented.
+
 Render a read-only, checksum-bound migration plan:
 
 ```sh
@@ -822,15 +828,23 @@ The tier1 rule is narrower still: ordinary tier1 deletion is never implemented. 
 Migration execution remains a future phase. M5.1 supplies the read-only preflight and M5.3 supplies
 the quiesced backup described in the command surface.
 
-When implemented:
+M5.6 must replace the transitional M5.5 occupied-target overlay direction with target-agnostic,
+classification-based planning:
 
 - backup must use a fixed destination root and allowlisted source paths,
-- reject symlinks and non-regular files,
+- reject special files and archive symlinks while recording source symlinks without following them,
 - exclude credential-shaped files,
 - require a quiesced source,
 - record checksums,
 - verify the backup,
 - never extract untrusted archives automatically,
+- treat historical target, manifest, and creation-plan fields as provenance rather than future-target
+  requirements,
+- restore only user-created state,
+- let the current base image, reviewed profile, policies, providers, ODS-managed files, and
+  generated tool state remain target-authoritative,
+- classify collisions rather than treating every file overlap as a hard blocker,
+- bound human-readable collision output while preserving a canonical hash over the complete plan,
 - retain the old sandbox until a separate exact-ID delete.
 
 Migration should model `tier1` as a logical role with instance UIDs, not a fixed physical name.
@@ -912,7 +926,8 @@ The implementation language is Rust. `docs/ods-implementation.md` is the durable
 
 - Add exact-instance, read-only migration preflight.
 - Add quiesced backup.
-- Add checksummed migration.
+- Add target-agnostic, classification-based, read-only migration planning.
+- Add migration execution only after the classified plan is reviewed.
 
 ### Phase 6 — Tier2 pilot
 
