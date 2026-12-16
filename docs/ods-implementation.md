@@ -1,16 +1,16 @@
 # `ods` Implementation Tracker
 
-> **Status: M5.3 implementation and local validation complete; Mac acceptance pending.**
+> **Status: M5.3 complete and Mac-accepted.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
 
-**Current checkpoint (2026-12-15):**
+**Current checkpoint (2026-12-16):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: transfer the reviewed Apple Silicon binary and clean checkout, then run the one-command
-  M5.3 Mac gate. The existing foreign `tier1` and managed `ods-tier1-default` remain protected;
-  never adopt, mutate, or delete either one.
+- Next action: await explicit authorization for the next coherent slice. Preserve the accepted
+  M5.3 backup, the existing foreign `tier1`, and the managed `ods-tier1-default`; never restore,
+  migrate, adopt, mutate, or delete either sandbox without a separately reviewed milestone.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
@@ -70,8 +70,10 @@
   about two dozen.
 - The ninth Mac M5.2 attempt returned `PASS` with the streamed checksum binary and unchanged
   before/after snapshots.
-- The Mac M5.3 gate has not yet run. Run it only with the reviewed exact foreign ID; never select
-  the source by its physical name.
+- The Mac M5.3 quiesced-backup gate returned `PASS` on 2026-12-16 with OpenShell `0.1.11`. It
+  verified archive SHA-256 `408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d`,
+  proved identical before/after migration-preflight hashes, and preserved both sandboxes and their
+  policies. The source was selected only by its exact gateway instance ID.
 - Do not adopt either sandbox. Never target the existing foreign `tier1`.
 
 ## 1. Decisions
@@ -1040,16 +1042,9 @@ Validation record:
 - Mac M5.3 second attempt: `FAIL` (2026-12-15) because the exact foreign source was actively in
   use by the development harness and changed between the two preflight inventory passes. This is
   correct fail-closed behavior; quiescence is not relaxed.
-- Mac M5.3 acceptance retry: deferred until the operator explicitly stops the active source
-  session and confirms an idle source window.
-
-Deferred Mac action, only after the operator confirms an idle foreign source:
-
-```zsh
-ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
-  SOURCE_INSTANCE_ID=4071fa3f-2a21-4108-8d50-d122eafac2c8 \
-  "$CHECKOUT/scripts/mac-quiesced-backup-gate.sh"
-```
+- Mac M5.3 acceptance: `PASS` (2026-12-16) with archive SHA-256
+  `408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d`; the accepted backup is
+  `/Users/bbrownin/.local/state/ods/backups/tier1/4071fa3f-2a21-4108-8d50-d122eafac2c8/408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d/backup.tar`.
 
 ## 4. Progress Ledger
 
@@ -1077,7 +1072,7 @@ ODS=/tmp/ods CHECKOUT="$HOME/src/openshell-dev-setup" \
 | M4.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M4.5 positive gate `PASS` | Choose the next coherent vertical slice; preserve the existing foreign `tier1` |
 | M5.1 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Await explicit authorization for migration execution; preserve the existing foreign `tier1`; do not start Tier2 |
 | M5.2 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.2 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the existing foreign `tier1`; do not start Tier2 |
-| M5.3 | In review | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Defer the exact-ID Mac M5.3 gate until the foreign source is explicitly idle; preserve both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
+| M5.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.3 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the backup and both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
 
 ## 5. Session Reset Protocol
 
