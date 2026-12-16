@@ -13,6 +13,12 @@ The target model requires a state-schema and CLI change before the migration run
 The historical gate scripts and progress ledgers were removed so this document is the single
 source of truth.
 
+The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
+It supports zero, one, or many tier1 records and the milestone-4 named lifecycle commands:
+`list`, `show`, `create`, `rename`, `verify`, and `reconcile`. Schema-v1 host state is unsupported.
+The fixed-role plan, resume, delete, and migration commands remain legacy transition tools and are
+not used by the named model. Source-only backup and restore are not implemented yet.
+
 ## Core model
 
 A tier1 sandbox has three distinct identifiers:
@@ -34,19 +40,49 @@ sandboxes:
     instance_id: 018f01...
     provenance: ods-created
     transaction_phase: complete
+    template_name: tier1
     manifest_digest: sha256:...
     plan_hash: sha256:...
+    template_digest: sha256:...
     resolved_image_digest: sha256:...
 ```
+
+Every record also carries provider identities, approved requests, backup metadata where present,
+and creation/update timestamps. The internal `managed_id` is `t1_` followed by 64 lowercase
+hexadecimal characters. State validation enforces unique `managed_id`, logical-name, and
+instance-ID indexes. Name lookup fails closed on absence or ambiguity, while rename and recreate
+use the exact `managed_id` of the selected record.
+
+ODS state is schema v2 only. A stale schema-v1 state file that contains no surviving managed
+records may be removed before the first named lifecycle operation; otherwise named lifecycle fails
+closed rather than adopting or inferring ownership from fixed-role records.
 
 There is no implicit default and no fixed count. There may be zero, one, five, or more tier1
 records. A command that accepts `--name foo` must resolve exactly one current record; ambiguity or
 absence fails closed. Renaming `foo` to `bar` changes only ODS state and never mutates the gateway
-sandbox. Creating a new `foo` is possible after the previous `foo` record is renamed or retired.
+sandbox or its recorded creation-plan hash. Creating a new `foo` is possible after the previous
+`foo` record is renamed or retired.
 
 The reviewed profile describes a tier1 **template**, not a fixed set of roles. `ods.lock.yaml` must
 therefore move from `roles:` to a reusable `sandbox_templates:` section. A created instance records
 the template digest, its logical name, physical name, and exact instance ID.
+
+The v2 template manifest uses the same reviewed image, policy, guest-file, provider, and host
+substitution data, but replaces role entries with:
+
+```yaml
+schema_version: 2
+sandbox_templates:
+  - name: tier1
+    gateway_name_prefix: ods-tier1
+    deletion_policy: managed
+    policy_variant: tier1
+    providers: [...]
+```
+
+Template names and provider identities are unique. A template digest is the canonical SHA-256 of
+the selected template. The checked-in `ods.lock.yaml` remains schema 1 while the legacy lifecycle
+is retired; the schema-v2 parser and legacy manifest roll-up are available for the transition.
 
 ## Target commands
 
@@ -69,6 +105,10 @@ ods t1 delete --name <name> --instance <exact-instance-id>
 adopts or mutates that source. `delete` is available only for ODS-managed records and always
 requires the exact instance ID. Foreign sandboxes are retired with explicit operator-reviewed
 OpenShell commands after the managed replacement has been verified.
+
+`list`, `show`, and `rename` operate on host state and gateway summaries without loading a
+reviewed profile. `create`, `verify`, and `reconcile` require a selected profile because they
+validate or execute the reviewed template.
 
 ## Safety invariants
 
@@ -169,6 +209,19 @@ delete foo-retired-20261216 only after acceptance
 
 The retired record may be renamed again or retained indefinitely. Deleting it requires its exact
 instance ID and does not affect any other tier1 sandbox.
+
+## Mac runtime validation
+
+The Linux builder is authoritative. Build and test the Apple Silicon binary locally before
+requesting Mac runtime validation, and record the binary path and SHA-256 in the handoff message.
+The Mac is runtime-only: never ask its operator to install Rust, Cargo, Zig, another development
+toolchain, or to build `ods`.
+
+Send one focused runtime request at a time. Each request must state its purpose, one concise
+`ods` command, the exact expected output, and the one artifact to return if it fails. Wait for the
+previous result before sending another request. Accept exact instance IDs as explicit parameters
+when a real-host test genuinely needs them. Never ask the Mac operator to mutate the foreign
+source sandbox.
 
 ## Implementation milestones
 

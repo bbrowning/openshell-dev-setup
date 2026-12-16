@@ -252,7 +252,7 @@ fn validate_path_components(path: &str) -> Result<(), ManifestError> {
     Ok(())
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema_version: u32,
@@ -268,13 +268,13 @@ pub struct Manifest {
     pub roles: Vec<RoleConfig>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct OpenShellCli {
     pub version: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Image {
     pub registry: String,
@@ -291,7 +291,7 @@ pub struct Resources {
     pub overlay_disk_mib: u64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PlatformDigest {
     pub architecture: Architecture,
@@ -312,7 +312,7 @@ pub struct PolicyArtifact {
     pub semantic_hash: Digest,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyVariant {
     pub name: String,
@@ -328,7 +328,7 @@ pub struct GuestFile {
     pub mode: FileMode,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RoleConfig {
     pub role: Role,
@@ -355,7 +355,7 @@ pub enum DeletionPolicy {
     TestRoleOnly,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub source: RepoArtifact,
@@ -370,7 +370,7 @@ pub struct Provider {
     pub credentials: Vec<CredentialPlacement>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HostSubstitution {
     pub placeholder: String,
@@ -453,6 +453,20 @@ impl Manifest {
     }
 
     pub fn validate(&self, repository_root: &Path) -> Result<(), ManifestError> {
+        self.validate_shared(repository_root)?;
+        self.validate_roles(repository_root)
+    }
+
+    pub(crate) fn validate_single_role_profile(
+        &self,
+        repository_root: &Path,
+        role: Role,
+    ) -> Result<(), ManifestError> {
+        self.validate_shared(repository_root)?;
+        self.validate_single_role(repository_root, role)
+    }
+
+    fn validate_shared(&self, repository_root: &Path) -> Result<(), ManifestError> {
         if self.schema_version != 1 {
             return invalid(format!(
                 "unsupported manifest schema version {}",
@@ -461,11 +475,11 @@ impl Manifest {
         }
 
         self.validate_strings()?;
-        self.validate_openshell_cli()?;
-        self.validate_image()?;
-        self.validate_resources()?;
+        Self::validate_openshell_cli(&self.openshell_cli)?;
+        Self::validate_image(&self.image)?;
+        Self::validate_resources(&self.resources)?;
         self.validate_host_substitutions()?;
-        self.validate_policy_artifact(&self.base_policy, repository_root)?;
+        Self::validate_policy_artifact(&self.base_policy, repository_root)?;
 
         let mut variant_names = Vec::new();
         for variant in &self.policy_variants {
@@ -474,13 +488,13 @@ impl Manifest {
                 return invalid(format!("duplicate policy variant '{}'", variant.name));
             }
             variant_names.push(variant.name.clone());
-            self.validate_policy_artifact(&variant.policy, repository_root)?;
+            Self::validate_policy_artifact(&variant.policy, repository_root)?;
         }
 
-        self.validate_guest_file(&self.guest_adapter, repository_root)?;
+        Self::validate_guest_file(&self.guest_adapter, repository_root)?;
         let mut destinations = vec![self.guest_adapter.destination.as_ref()];
         for guest_file in &self.guest_files {
-            self.validate_guest_file(guest_file, repository_root)?;
+            Self::validate_guest_file(guest_file, repository_root)?;
             if destinations.contains(&guest_file.destination.as_ref()) {
                 return invalid(format!(
                     "duplicate guest destination '{}'",
@@ -490,7 +504,7 @@ impl Manifest {
             destinations.push(guest_file.destination.as_ref());
         }
 
-        self.validate_roles(repository_root)
+        Ok(())
     }
 
     pub fn semantic_digest(&self) -> Result<Digest, ManifestError> {
@@ -548,24 +562,24 @@ impl Manifest {
         validate_json_strings(&value)
     }
 
-    fn validate_image(&self) -> Result<(), ManifestError> {
-        if self.image.registry.contains("://")
-            || self.image.registry.contains('@')
-            || self.image.registry.is_empty()
+    pub(crate) fn validate_image(image: &Image) -> Result<(), ManifestError> {
+        if image.registry.contains("://")
+            || image.registry.contains('@')
+            || image.registry.is_empty()
         {
             return invalid("image registry must be a registry host, not a reference");
         }
 
-        if self.image.repository.contains(':')
-            || self.image.repository.contains('@')
-            || self.image.repository.contains("..")
-            || self.image.repository.is_empty()
+        if image.repository.contains(':')
+            || image.repository.contains('@')
+            || image.repository.contains("..")
+            || image.repository.is_empty()
         {
             return invalid("image repository must not contain a tag or digest");
         }
 
         let mut architectures = Vec::new();
-        for platform in &self.image.platform_digests {
+        for platform in &image.platform_digests {
             if architectures.contains(&platform.architecture) {
                 return invalid("duplicate image platform architecture");
             }
@@ -581,10 +595,12 @@ impl Manifest {
         Ok(())
     }
 
-    fn validate_openshell_cli(&self) -> Result<(), ManifestError> {
-        if self.openshell_cli.version.is_empty()
-            || self.openshell_cli.version.contains(':')
-            || self.openshell_cli.version.contains(char::is_control)
+    pub(crate) fn validate_openshell_cli(
+        openshell_cli: &OpenShellCli,
+    ) -> Result<(), ManifestError> {
+        if openshell_cli.version.is_empty()
+            || openshell_cli.version.contains(':')
+            || openshell_cli.version.contains(char::is_control)
         {
             return invalid("OpenShell CLI version must be a non-empty version without colons or control characters");
         }
@@ -592,11 +608,8 @@ impl Manifest {
         Ok(())
     }
 
-    fn validate_resources(&self) -> Result<(), ManifestError> {
-        if self.resources.vcpus == 0
-            || self.resources.memory_mib == 0
-            || self.resources.overlay_disk_mib == 0
-        {
+    pub(crate) fn validate_resources(resources: &Resources) -> Result<(), ManifestError> {
+        if resources.vcpus == 0 || resources.memory_mib == 0 || resources.overlay_disk_mib == 0 {
             return invalid("resource values must be positive");
         }
 
@@ -651,8 +664,7 @@ impl Manifest {
         Ok(())
     }
 
-    fn validate_policy_artifact(
-        &self,
+    pub(crate) fn validate_policy_artifact(
         policy: &PolicyArtifact,
         repository_root: &Path,
     ) -> Result<(), ManifestError> {
@@ -668,8 +680,7 @@ impl Manifest {
         Ok(())
     }
 
-    fn validate_guest_file(
-        &self,
+    pub(crate) fn validate_guest_file(
         guest_file: &GuestFile,
         repository_root: &Path,
     ) -> Result<(), ManifestError> {
@@ -685,7 +696,47 @@ impl Manifest {
         Ok(())
     }
 
+    pub(crate) fn validate_single_role(
+        &self,
+        repository_root: &Path,
+        role: Role,
+    ) -> Result<(), ManifestError> {
+        self.validate_role_entries(repository_root)?;
+        if self.roles.len() != 1 || self.roles[0].role != role {
+            return invalid(format!(
+                "execution manifest must define only the {role:?} role"
+            ));
+        }
+        Ok(())
+    }
+
     fn validate_roles(&self, repository_root: &Path) -> Result<(), ManifestError> {
+        self.validate_role_entries(repository_root)?;
+        let roles = self.roles.iter().map(|role| role.role).collect::<Vec<_>>();
+        if !roles.contains(&Role::Default) || !roles.contains(&Role::Test) {
+            return invalid("manifest must define exactly the default and test roles");
+        }
+
+        let default_names = self
+            .roles
+            .iter()
+            .filter(|role| role.role == Role::Default)
+            .map(|role| role.physical_name_template.as_str())
+            .collect::<Vec<_>>();
+        let test_names = self
+            .roles
+            .iter()
+            .filter(|role| role.role == Role::Test)
+            .map(|role| role.physical_name_template.as_str())
+            .collect::<Vec<_>>();
+        if default_names == test_names {
+            return invalid("default and test roles must use different physical names");
+        }
+
+        Ok(())
+    }
+
+    fn validate_role_entries(&self, repository_root: &Path) -> Result<(), ManifestError> {
         let mut roles = Vec::new();
         for role in &self.roles {
             if roles.contains(&role.role) {
@@ -728,7 +779,7 @@ impl Manifest {
                         role.role_name()
                     ));
                 }
-                (Some(policy), None) => self.validate_policy_artifact(policy, repository_root)?,
+                (Some(policy), None) => Self::validate_policy_artifact(policy, repository_root)?,
                 (None, Some(variant_name)) => {
                     if !self
                         .policy_variants
@@ -789,35 +840,14 @@ impl Manifest {
                         role.role_name()
                     ));
                 }
-                self.validate_provider(provider, repository_root)?;
+                Self::validate_provider(provider, repository_root)?;
             }
-        }
-
-        if !roles.contains(&Role::Default) || !roles.contains(&Role::Test) {
-            return invalid("manifest must define exactly the default and test roles");
-        }
-
-        let default_names = self
-            .roles
-            .iter()
-            .filter(|role| role.role == Role::Default)
-            .map(|role| role.physical_name_template.as_str())
-            .collect::<Vec<_>>();
-        let test_names = self
-            .roles
-            .iter()
-            .filter(|role| role.role == Role::Test)
-            .map(|role| role.physical_name_template.as_str())
-            .collect::<Vec<_>>();
-        if default_names == test_names {
-            return invalid("default and test roles must use different physical names");
         }
 
         Ok(())
     }
 
-    fn validate_provider(
-        &self,
+    pub(crate) fn validate_provider(
         provider: &Provider,
         repository_root: &Path,
     ) -> Result<(), ManifestError> {

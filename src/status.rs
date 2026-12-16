@@ -271,7 +271,7 @@ pub struct ProviderProfileDescription {
 }
 
 impl ProviderProfileDescription {
-    fn semantic_mismatch(&self, actual: &Self) -> Option<&'static str> {
+    pub(crate) fn semantic_mismatch(&self, actual: &Self) -> Option<&'static str> {
         if self.id != actual.id {
             Some("id")
         } else if self.annotations != actual.annotations {
@@ -994,11 +994,20 @@ impl PlanExecutor for MockOpenShell {
                     instance_id: self.created_instance_id.clone(),
                 })
             }
-            PlanCommand::AttachProvider { name, .. } => {
+            PlanCommand::AttachProvider { sandbox, name } => {
                 let mut created_sandbox = self.created_sandbox.borrow_mut();
                 if let Some(created) = created_sandbox.as_mut() {
                     if !created.attached_providers.contains(name) {
                         created.attached_providers.push(name.clone());
+                    }
+                }
+                let mut sandboxes = self.sandboxes.borrow_mut();
+                if let Some(sandbox) = sandboxes
+                    .iter_mut()
+                    .find(|candidate| candidate.name == *sandbox)
+                {
+                    if !sandbox.attached_providers.contains(name) {
+                        sandbox.attached_providers.push(name.clone());
                     }
                 }
                 Ok(ExecutionOutcome::Completed)
@@ -2398,7 +2407,7 @@ struct ExpectedProvider {
     profile: ProviderProfileDescription,
 }
 
-fn rendered_provider_profile(
+pub(crate) fn rendered_provider_profile(
     repository_root: &Path,
     manifest: &Manifest,
     provider: &crate::manifest::Provider,

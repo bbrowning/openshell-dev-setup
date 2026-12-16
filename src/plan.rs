@@ -446,6 +446,15 @@ pub fn render(
     host_config: &HostConfig,
 ) -> Result<Plan, PlanError> {
     manifest.validate(repository_root)?;
+    render_prevalidated(repository_root, manifest, role, host_config)
+}
+
+pub(crate) fn render_prevalidated(
+    repository_root: &Path,
+    manifest: &Manifest,
+    role: Role,
+    host_config: &HostConfig,
+) -> Result<Plan, PlanError> {
     let role_config = manifest
         .roles
         .iter()

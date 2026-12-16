@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use ods::{
     lifecycle,
     manifest::{Digest, Manifest, Role as ManifestRole},
-    migration, plan, profile, status, verify,
+    migration, plan, profile, status, tier1,
 };
 use std::path::PathBuf;
 
@@ -73,6 +73,21 @@ enum ProfileCommand {
 
 #[derive(Debug, Subcommand)]
 enum Tier1Command {
+    /// List managed and foreign tier1 sandboxes
+    List {
+        /// List only ODS-managed tier1 sandboxes
+        #[arg(long, conflicts_with = "foreign")]
+        managed: bool,
+        /// List only foreign tier1 sandboxes
+        #[arg(long)]
+        foreign: bool,
+    },
+    /// Show one ODS-managed tier1 sandbox
+    Show {
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
+    },
     /// Render the typed tier1 command plan
     Plan {
         /// Logical sandbox role
@@ -81,9 +96,21 @@ enum Tier1Command {
     },
     /// Create a tier1 sandbox
     Create {
-        /// Logical sandbox role
-        #[arg(long, value_enum, default_value_t = Role::Default)]
-        role: Role,
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
+        /// Optional immutable gateway physical name
+        #[arg(long)]
+        gateway_name: Option<String>,
+    },
+    /// Rename one managed tier1 sandbox
+    Rename {
+        /// Exact current logical sandbox name
+        #[arg(long)]
+        name: String,
+        /// New logical sandbox name
+        #[arg(long)]
+        to: String,
     },
     /// Resume an incomplete tier1 creation
     Resume {
@@ -93,15 +120,15 @@ enum Tier1Command {
     },
     /// Verify a tier1 sandbox
     Verify {
-        /// Logical sandbox role
-        #[arg(long, value_enum, default_value_t = Role::Default)]
-        role: Role,
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
     },
     /// Explicitly reconcile tier1 policy and pinned guest files
     Reconcile {
-        /// Logical sandbox role
-        #[arg(long, value_enum, default_value_t = Role::Default)]
-        role: Role,
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
     },
     /// Delete an exact managed tier1 test sandbox
     Delete {
@@ -172,20 +199,28 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Status => run_status(&selection).map(|output| print!("{output}")),
         Command::T1 { command } => match command {
+            Tier1Command::List { managed, foreign } => {
+                run_tier1_list(managed, foreign).map(|output| print!("{output}"))
+            }
+            Tier1Command::Show { name } => run_tier1_show(&name).map(|output| print!("{output}")),
             Tier1Command::Plan { role } => {
                 render_plan(&selection, role).map(|output| print!("{output}"))
             }
-            Tier1Command::Create { role } => {
-                run_create(&selection, role).map(|output| print!("{output}"))
+            Tier1Command::Create { name, gateway_name } => {
+                run_tier1_create(&selection, &name, gateway_name.as_deref())
+                    .map(|output| print!("{output}"))
+            }
+            Tier1Command::Rename { name, to } => {
+                run_tier1_rename(&name, &to).map(|output| print!("{output}"))
             }
             Tier1Command::Resume { role } => {
                 run_resume(&selection, role).map(|output| print!("{output}"))
             }
-            Tier1Command::Verify { role } => {
-                run_verify(&selection, role).map(|output| print!("{output}"))
+            Tier1Command::Verify { name } => {
+                run_tier1_verify(&selection, &name).map(|output| print!("{output}"))
             }
-            Tier1Command::Reconcile { role } => {
-                run_reconcile(&selection, role).map(|output| print!("{output}"))
+            Tier1Command::Reconcile { name } => {
+                run_tier1_reconcile(&selection, &name).map(|output| print!("{output}"))
             }
             Tier1Command::Delete { role, instance } => {
                 run_delete(&selection, role, &instance).map(|output| print!("{output}"))
@@ -262,30 +297,115 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
     }
 }
 
-fn run_create(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+fn run_tier1_list(managed: bool, foreign: bool) -> Result<String, String> {
+    let (repository_root, home, host_config) = runtime_context()?;
+    let store = tier1::Tier1StateStore::for_home(&home);
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let summary = lifecycle::create(
+    let filter = match (managed, foreign) {
+        (true, false) => tier1::Tier1ListFilter::Managed,
+        (false, true) => tier1::Tier1ListFilter::Foreign,
+        (false, false) => tier1::Tier1ListFilter::All,
+        (true, true) => return Err("--managed and --foreign cannot be combined".to_string()),
+    };
+    let entries = tier1::list(&store, &adapter, filter).map_err(|error| error.to_string())?;
+    if entries.is_empty() {
+        return Ok("No tier1 sandboxes.\n".to_string());
+    }
+
+    let mut output = String::new();
+    for entry in entries {
+        output.push_str(&format!(
+            "{} {}\n  name: {}\n  gateway name: {}\n  instance ID: {}\n  phase: {}\n  attached providers: {}\n",
+            entry.kind.label(),
+            entry.name,
+            entry.name,
+            entry.gateway_name,
+            entry.instance_id,
+            entry.phase,
+            entry.attached_providers.join(", ")
+        ));
+    }
+    Ok(output)
+}
+
+fn run_tier1_show(name: &str) -> Result<String, String> {
+    let (repository_root, home, host_config) = runtime_context()?;
+    let store = tier1::Tier1StateStore::for_home(&home);
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
         &repository_root,
-        &manifest,
+    );
+    let record = tier1::show(&store, &adapter, name).map_err(|error| error.to_string())?;
+    let sandbox = record.sandbox;
+
+    Ok(format!(
+        "Tier1 sandbox {}.\nManaged ID: {}\nLogical name: {}\nGateway name: {}\nInstance ID: {}\nProvenance: {:?}\nTransaction phase: {:?}\nTemplate: {} ({})\nManifest digest: {}\nCreation plan hash: {}\nPhase: {}\nAttached providers: {}\n",
+        sandbox.name,
+        sandbox.managed_id,
+        sandbox.name,
+        sandbox.gateway_name,
+        sandbox.instance_id,
+        sandbox.provenance,
+        sandbox.transaction_phase,
+        sandbox.template_name,
+        sandbox.template_digest,
+        sandbox.manifest_digest,
+        sandbox
+            .plan_hash
+            .map(String::from)
+            .unwrap_or_else(|| "none".to_string()),
+        record.phase,
+        record.attached_providers.join(", ")
+    ))
+}
+
+fn run_tier1_create(
+    selection: &ProfileSelection,
+    name: &str,
+    gateway_name: Option<&str>,
+) -> Result<String, String> {
+    let (repository_root, templates, home, host_config) = named_context(selection)?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let summary = tier1::create(
+        &repository_root,
+        &templates,
         &host_config,
         &home,
-        lifecycle_role(role),
+        name,
+        gateway_name,
         &adapter,
         &adapter,
     )
     .map_err(|error| error.to_string())?;
 
     Ok(format!(
-        "Tier1 {} create reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role {}\n",
-        role_name(role),
+        "Tier1 {} create reached the verifying phase.\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --name {}\n",
+        summary.name,
+        summary.managed_id,
+        summary.gateway_name,
         summary.instance_id,
         summary.plan_hash,
-        role_name(role)
+        summary.name
+    ))
+}
+
+fn run_tier1_rename(name: &str, new_name: &str) -> Result<String, String> {
+    let home = home_directory()?;
+    let store = tier1::Tier1StateStore::for_home(&home);
+    let sandbox = tier1::rename(&store, name, new_name).map_err(|error| error.to_string())?;
+
+    Ok(format!(
+        "Tier1 rename complete.\nManaged ID: {}\nOld name: {}\nNew name: {}\nInstance ID: {}\n",
+        sandbox.managed_id, name, sandbox.name, sandbox.instance_id
     ))
 }
 
@@ -316,58 +436,57 @@ fn run_resume(selection: &ProfileSelection, role: Role) -> Result<String, String
     ))
 }
 
-fn run_verify(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+fn run_tier1_verify(selection: &ProfileSelection, name: &str) -> Result<String, String> {
+    let (repository_root, templates, home, host_config) = named_context(selection)?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let report = verify::run(
+    let report = tier1::verify(
         &repository_root,
-        &manifest,
+        &templates,
         &host_config,
         &home,
-        lifecycle_role(role),
         &adapter,
+        name,
     )
     .map_err(|error| error.to_string())?;
     let output = report.human_readable();
 
-    if report.status != verify::VerificationStatus::Healthy {
+    if report.status != tier1::Tier1VerificationStatus::Healthy {
         return Err(output);
     }
 
     Ok(output)
 }
 
-fn run_reconcile(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+fn run_tier1_reconcile(selection: &ProfileSelection, name: &str) -> Result<String, String> {
+    let (repository_root, templates, home, host_config) = named_context(selection)?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let outcome = lifecycle::reconcile(
+    let summary = tier1::reconcile(
         &repository_root,
-        &manifest,
+        &templates,
         &host_config,
         &home,
-        lifecycle_role(role),
         &adapter,
         &adapter,
+        name,
     )
     .map_err(|error| error.to_string())?;
-    let summary = outcome.summary;
 
     Ok(format!(
-        "ods tier1 reconcile\nStatus: healthy\nNext action: No action required.\nInstance ID: {}\nPhysical name: {}\nCreation plan hash: {}\nReconciliation plan hash: {}\nCommands: {}\n\nDetail:\n{}",
+        "ods tier1 reconcile\nStatus: healthy\nNext action: No action required.\nLogical name: {}\nInstance ID: {}\nPhysical name: {}\nReconciliation plan hash: {}\nCommands: {}\n\n{}",
+        summary.name,
         summary.instance_id,
-        summary.physical_name,
-        summary.creation_plan_hash,
+        summary.gateway_name,
         summary.reconciliation_plan_hash,
         summary.command_count,
-        outcome.report.detail()
+        summary.report.human_readable()
     ))
 }
 
@@ -508,6 +627,33 @@ fn mutation_context(
     let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
 
     Ok((repository_root, manifest, home, host_config))
+}
+
+fn named_context(
+    selection: &ProfileSelection,
+) -> Result<
+    (
+        PathBuf,
+        tier1::Tier1TemplateManifest,
+        PathBuf,
+        plan::HostConfig,
+    ),
+    String,
+> {
+    let repository_root = selected_profile_root(selection)?.root().to_path_buf();
+    let templates = tier1::Tier1TemplateManifest::load_transitional(&repository_root)
+        .map_err(|error| error.to_string())?;
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
+
+    Ok((repository_root, templates, home, host_config))
+}
+
+fn runtime_context() -> Result<(PathBuf, PathBuf, plan::HostConfig), String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
+    let repository_root = std::env::current_dir().map_err(|error| error.to_string())?;
+    Ok((repository_root, home, host_config))
 }
 
 fn run_status(selection: &ProfileSelection) -> Result<String, String> {
@@ -687,25 +833,13 @@ mod tests {
     }
 
     #[test]
-    fn create_resume_and_verify_default_to_the_default_role() {
-        for command in ["create", "resume", "verify", "reconcile"] {
-            let cli = Cli::try_parse_from(["ods", "t1", command])
-                .unwrap_or_else(|error| panic!("{command} should parse: {error}"));
-            let Command::T1 {
-                command: parsed_command,
-            } = cli.command
-            else {
-                panic!("expected tier1 command");
-            };
-
-            let role = match parsed_command {
-                Tier1Command::Create { role }
-                | Tier1Command::Resume { role }
-                | Tier1Command::Verify { role }
-                | Tier1Command::Reconcile { role } => role,
-                _ => panic!("expected {command} command"),
-            };
-            assert_eq!(role, Role::Default);
+    fn named_lifecycle_commands_require_exact_names() {
+        for command in ["create", "verify", "reconcile", "show"] {
+            let error = Cli::try_parse_from(["ods", "t1", command]).expect_err("name is required");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
         }
 
         let delete_error =
@@ -721,26 +855,55 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_commands_parse_both_fixed_roles() {
-        for (role_name, expected_role) in [("default", Role::Default), ("test", Role::Test)] {
-            let cli = Cli::try_parse_from(["ods", "t1", "create", "--role", role_name])
-                .unwrap_or_else(|error| panic!("{role_name} should parse: {error}"));
-            let Command::T1 {
-                command: parsed_command,
-            } = cli.command
-            else {
-                panic!("expected tier1 command");
-            };
+    fn named_lifecycle_commands_parse_exact_names_and_filters() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "create",
+            "--name",
+            "foo",
+            "--gateway-name",
+            "ods-foo",
+        ])
+        .expect("named create command should parse");
+        let Command::T1 {
+            command: Tier1Command::Create { name, gateway_name },
+        } = cli.command
+        else {
+            panic!("expected tier1 create command");
+        };
+        assert_eq!(name, "foo");
+        assert_eq!(gateway_name.as_deref(), Some("ods-foo"));
 
-            let role = match parsed_command {
-                Tier1Command::Create { role }
-                | Tier1Command::Resume { role }
-                | Tier1Command::Verify { role }
-                | Tier1Command::Reconcile { role } => role,
-                _ => panic!("expected create command"),
-            };
-            assert_eq!(role, expected_role);
-        }
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "rename",
+            "--name",
+            "foo",
+            "--to",
+            "foo-retired",
+        ])
+        .expect("rename command should parse");
+        let Command::T1 {
+            command: Tier1Command::Rename { name, to },
+        } = cli.command
+        else {
+            panic!("expected tier1 rename command");
+        };
+        assert_eq!(name, "foo");
+        assert_eq!(to, "foo-retired");
+
+        let cli = Cli::try_parse_from(["ods", "t1", "list", "--foreign"])
+            .expect("foreign list should parse");
+        let Command::T1 {
+            command: Tier1Command::List { managed, foreign },
+        } = cli.command
+        else {
+            panic!("expected tier1 list command");
+        };
+        assert!(!managed);
+        assert!(foreign);
     }
 
     #[test]
@@ -787,13 +950,14 @@ mod tests {
         assert!(run(Command::Status).is_err());
         assert!(run(Command::T1 {
             command: Tier1Command::Create {
-                role: Role::Default
+                name: "foo".to_string(),
+                gateway_name: None,
             }
         })
         .is_err());
         assert!(run(Command::T1 {
             command: Tier1Command::Verify {
-                role: Role::Default
+                name: "foo".to_string()
             }
         })
         .is_err());

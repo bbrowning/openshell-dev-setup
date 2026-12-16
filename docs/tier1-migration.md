@@ -16,7 +16,10 @@ Before implementation:
 - make the named-sandbox design the only migration design;
 - do not adopt, rename, stop, or mutate the foreign source.
 
-The foreign source remains foreign and untouched throughout the backup.
+The foreign source remains foreign and untouched throughout the backup. ODS host state is schema v2
+only. A stale schema-v1 state file with no surviving managed records may be removed before the first
+named lifecycle operation; otherwise named lifecycle fails closed instead of adopting fixed-role
+records.
 
 ## 2. Identify the exact source
 
@@ -119,3 +122,6 @@ ods t1 delete --name foo-retired-20261216 --instance <retired-instance-id>
 
 This sequence preserves the stable `foo` name in tooling while every mutation remains bound to the
 exact instance ID of the specific old or new sandbox.
+
+The rename itself changes only the mutable ODS logical name. It does not stop, mutate, or rename the
+gateway sandbox, and it does not invalidate the recorded creation-plan hash for the retired record.
