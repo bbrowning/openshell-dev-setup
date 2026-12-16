@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 use crate::{
@@ -16,8 +16,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha256Digest, Sha256};
-use toml::Value as TomlValue;
-
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
     #[error(transparent)]
@@ -123,28 +121,8 @@ const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
 const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
-const RUSTUP_PROXY_NAMES: &[&str] = &[
-    "cargo",
-    "cargo-clippy",
-    "cargo-fmt",
-    "cargo-miri",
-    "clippy-driver",
-    "rls",
-    "rust-analyzer",
-    "rust-gdb",
-    "rust-gdbgui",
-    "rust-lldb",
-    "rustc",
-    "rustdoc",
-    "rustfmt",
-];
-const MISE_INSTALLS_ROOT: &str = "/sandbox/.local/share/mise/installs/";
-const MISE_SHIMS_ROOT: &str = "/sandbox/.local/share/mise/shims/";
-const MISE_TRACKED_CONFIGS_ROOT: &str = "/sandbox/.local/state/mise/tracked-configs/";
-const CODEX_STANDALONE_ROOT: &str = "/sandbox/.codex/packages/standalone/";
-const CLAUDE_VERSIONS_ROOT: &str = "/sandbox/.local/share/claude/versions/";
-const REVIEWED_MISE_LAUNCHERS: &[&str] = &["/usr/local/bin/mise", "/usr/local/sbin/mise"];
-const MAX_SYMLINK_CHAIN_DEPTH: usize = 64;
+const MAX_HUMAN_ROOTS: usize = 10;
+const MAX_HUMAN_BLOCKERS: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,7 +180,7 @@ pub struct QuiescedBackup {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ChecksummedMigrationPlan {
+pub struct ClassifiedMigrationPlan {
     pub schema_version: u32,
     pub read_only: bool,
     pub source_instance_id: String,
@@ -213,9 +191,12 @@ pub struct ChecksummedMigrationPlan {
     pub creation_plan_hash: Option<Digest>,
     pub backup: MigrationBackupPlan,
     pub target: MigrationTargetPlan,
-    pub collisions: Vec<ChecksummedMigrationCollision>,
-    pub commands: Vec<ChecksummedMigrationCommand>,
+    pub collisions: Vec<ClassifiedMigrationCollision>,
+    pub commands: Vec<ClassifiedMigrationCommand>,
     pub counts: MigrationPlanCounts,
+    pub backup_classifications: ClassificationCounts,
+    pub target_classifications: ClassificationCounts,
+    pub selected_restore_roots: Vec<GuestPath>,
     pub commands_executed: u32,
     pub blocking: bool,
     pub plan_hash: Digest,
@@ -229,16 +210,24 @@ pub struct MigrationBackupPlan {
     pub archive_sha256: Digest,
     pub archive_size: u64,
     pub backup_hash: Digest,
-    pub files: Vec<BackupFileRecord>,
-    pub directories: Vec<BackupDirectoryRecord>,
-    pub symlinks: Vec<BackupSymlinkRecord>,
+    pub provenance: BackupProvenance,
+    pub records: Vec<ClassifiedBackupRecord>,
+    pub selected_restore: Vec<RestorePlanRecord>,
     pub excluded: Vec<MigrationExclusion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BackupProvenance {
+    pub target_instance_id: String,
+    pub target_name: String,
+    pub manifest_digest: Digest,
+    pub creation_plan_hash: Option<Digest>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MigrationTargetPlan {
     pub inventory_passes: u32,
-    pub records: Vec<TargetPlanRecord>,
+    pub records: Vec<ClassifiedTargetRecord>,
     pub excluded: Vec<MigrationExclusion>,
 }
 
@@ -254,6 +243,7 @@ pub struct MigrationExclusion {
     pub origin: ExclusionOrigin,
     pub path: GuestPath,
     pub reason: ExclusionReason,
+    pub classification: MigrationClassification,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -266,73 +256,160 @@ pub struct MigrationPlanCounts {
     pub target_directories: usize,
     pub target_symlinks: usize,
     pub target_excluded: usize,
+    pub selected_restore_records: usize,
     pub collisions: usize,
+    pub hard_blockers: usize,
     pub commands: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub enum BackupPlanRecord {
-    File(BackupFileRecord),
-    Directory(BackupDirectoryRecord),
-    Symlink(BackupSymlinkRecord),
+pub struct ClassificationCounts {
+    pub user_created: usize,
+    pub manifest_managed: usize,
+    pub generated_tool_state: usize,
+    pub credential_shaped: usize,
+    pub excluded: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationClassification {
+    UserCreated,
+    ManifestManaged,
+    GeneratedToolState,
+    CredentialShaped,
+    Excluded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub enum TargetPlanRecord {
-    File(TargetFileRecord),
-    Directory(TargetDirectoryRecord),
-    Symlink(TargetSymlinkRecord),
+pub enum ClassifiedBackupRecord {
+    File(BackupFilePlanRecord),
+    Directory(BackupDirectoryPlanRecord),
+    Symlink(BackupSymlinkPlanRecord),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TargetFileRecord {
+pub struct BackupFilePlanRecord {
     pub path: GuestPath,
     pub size: u64,
     pub mode: String,
-    pub sha256: Option<Digest>,
-    pub classification: ContentClassification,
+    pub sha256: Digest,
+    pub classification: MigrationClassification,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TargetDirectoryRecord {
+pub struct BackupDirectoryPlanRecord {
     pub path: GuestPath,
-    pub size: u64,
     pub mode: String,
+    pub classification: MigrationClassification,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TargetSymlinkRecord {
+pub struct BackupSymlinkPlanRecord {
     pub path: GuestPath,
     pub size: u64,
     pub mode: String,
     pub target: String,
-    pub classification: ContentClassification,
+    pub classification: MigrationClassification,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ChecksummedMigrationCollision {
+pub enum ClassifiedTargetRecord {
+    File(TargetFilePlanRecord),
+    Directory(TargetDirectoryPlanRecord),
+    Symlink(TargetSymlinkPlanRecord),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TargetFilePlanRecord {
     pub path: GuestPath,
-    pub source: BackupPlanRecord,
-    pub target: TargetPlanRecord,
+    pub size: u64,
+    pub mode: String,
+    pub sha256: Option<Digest>,
+    pub classification: MigrationClassification,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TargetDirectoryPlanRecord {
+    pub path: GuestPath,
+    pub mode: String,
+    pub classification: MigrationClassification,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TargetSymlinkPlanRecord {
+    pub path: GuestPath,
+    pub size: u64,
+    pub mode: String,
+    pub target: String,
+    pub classification: MigrationClassification,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum RestorePlanRecord {
+    File(BackupFilePlanRecord),
+    Directory(BackupDirectoryPlanRecord),
+    Symlink(BackupSymlinkPlanRecord),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ClassifiedMigrationCollision {
+    pub path: GuestPath,
+    pub source: ClassifiedBackupRecord,
+    pub target: ClassifiedTargetRecord,
+    pub category: MigrationCollisionCategory,
+    pub remediation: CollisionRemediation,
     pub blocking: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
-pub enum ChecksummedMigrationCommand {
+pub enum ClassifiedMigrationCommand {
     RestoreBackup {
         source_instance_id: String,
         target_instance_id: String,
         backup_sha256: Digest,
-        archive_path: std::path::PathBuf,
-        manifest_path: std::path::PathBuf,
+        plan_sha256: Digest,
     },
     VerifyMigration {
         source_instance_id: String,
         target_instance_id: String,
         backup_sha256: Digest,
-        archive_path: std::path::PathBuf,
-        manifest_path: std::path::PathBuf,
+        plan_sha256: Digest,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationCollisionCategory {
+    Identical,
+    GeneratedRootOverlap,
+    TargetAuthoritativeOverlap,
+    UserCreatedMismatch,
+    TypeMismatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionRemediation {
+    None,
+    PreserveTarget,
+    ReviewBeforeTargetReplacement,
+    RequiresReviewedRootReplacement,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+enum MigrationCommandTemplate {
+    RestoreBackup {
+        source_instance_id: String,
+        target_instance_id: String,
+        backup_sha256: Digest,
+    },
+    VerifyMigration {
+        source_instance_id: String,
+        target_instance_id: String,
+        backup_sha256: Digest,
     },
 }
 
@@ -444,7 +521,7 @@ pub fn preflight(
     })
 }
 
-pub fn checksummed_migration_plan(
+pub fn classified_migration_plan(
     repository_root: &Path,
     manifest: &Manifest,
     host_config: &plan::HostConfig,
@@ -452,7 +529,7 @@ pub fn checksummed_migration_plan(
     source_instance_id: &str,
     accepted_backup_sha256: &Digest,
     adapter: &dyn OpenShellAdapter,
-) -> Result<ChecksummedMigrationPlan, MigrationError> {
+) -> Result<ClassifiedMigrationPlan, MigrationError> {
     validate_instance_id(source_instance_id)?;
     let rendered_plan = plan::render(repository_root, manifest, Role::Default, host_config)?;
     let target_name = physical_name(&rendered_plan)?;
@@ -479,32 +556,10 @@ pub fn checksummed_migration_plan(
     let (archive_path, manifest_path) =
         accepted_backup_paths(home, source_instance_id, accepted_backup_sha256)?;
     let backup_manifest = verify_backup(&archive_path, &manifest_path)?;
-    validate_backup_binding(
-        &backup_manifest,
-        source_instance_id,
-        &target_instance_id,
-        target_name,
-        &rendered_plan.manifest_digest,
-        target_state.plan_hash.as_ref(),
-        accepted_backup_sha256,
-    )?;
+    validate_backup_binding(&backup_manifest, source_instance_id, accepted_backup_sha256)?;
 
-    let reviewed_mise_tools = reviewed_mise_tools(repository_root)?;
-    let reviewed_mise_config_destination = reviewed_mise_config_destination(manifest)?;
-    let first_target_pass = read_target_inventory_pass(
-        adapter,
-        &target_instance_id,
-        &rendered_plan,
-        &reviewed_mise_tools,
-        &reviewed_mise_config_destination,
-    )?;
-    let second_target_pass = read_target_inventory_pass(
-        adapter,
-        &target_instance_id,
-        &rendered_plan,
-        &reviewed_mise_tools,
-        &reviewed_mise_config_destination,
-    )?;
+    let first_target_pass = read_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
+    let second_target_pass = read_inventory_pass(adapter, &target_instance_id, &rendered_plan)?;
     if first_target_pass != second_target_pass {
         return invalid(format!(
             "managed target inventory changed between the two required passes: {}",
@@ -519,50 +574,71 @@ pub fn checksummed_migration_plan(
         return invalid("gateway identity changed during checksummed migration planning");
     }
 
-    let target_records = target_plan_records(&second_target_pass, &rendered_plan)?;
+    let backup_records = backup_classified_records(&backup_manifest, &rendered_plan)?;
+    let target_records = target_classified_records(&second_target_pass, &rendered_plan)?;
     let target_excluded = migration_exclusions(
         &excluded_entries(&second_target_pass, &rendered_plan)?,
         ExclusionOrigin::Target,
+        &rendered_plan,
     );
-    let backup_excluded = migration_exclusions(&backup_manifest.excluded, ExclusionOrigin::Backup);
-    let collisions = migration_collisions(&backup_manifest, &target_records);
-    let commands = vec![
-        ChecksummedMigrationCommand::RestoreBackup {
+    let backup_excluded = migration_exclusions(
+        &backup_manifest.excluded,
+        ExclusionOrigin::Backup,
+        &rendered_plan,
+    );
+    let selected_restore = selected_restore_records(&backup_records);
+    let selected_restore_roots = selected_restore_root_summaries(&selected_restore);
+    let collisions = classified_migration_collisions(&backup_records, &target_records);
+    let hard_blockers = collisions
+        .iter()
+        .filter(|collision| collision.blocking)
+        .count();
+    let command_templates = vec![
+        MigrationCommandTemplate::RestoreBackup {
             source_instance_id: source_instance_id.to_string(),
             target_instance_id: target_instance_id.clone(),
             backup_sha256: backup_manifest.archive_sha256.clone(),
-            archive_path: archive_path.clone(),
-            manifest_path: manifest_path.clone(),
         },
-        ChecksummedMigrationCommand::VerifyMigration {
+        MigrationCommandTemplate::VerifyMigration {
             source_instance_id: source_instance_id.to_string(),
             target_instance_id: target_instance_id.clone(),
             backup_sha256: backup_manifest.archive_sha256.clone(),
-            archive_path: archive_path.clone(),
-            manifest_path: manifest_path.clone(),
         },
     ];
     let counts = MigrationPlanCounts {
-        backup_files: backup_manifest.files.len(),
-        backup_directories: backup_manifest.directories.len(),
-        backup_symlinks: backup_manifest.symlinks.len(),
+        backup_files: backup_records
+            .iter()
+            .filter(|record| matches!(record, ClassifiedBackupRecord::File(_)))
+            .count(),
+        backup_directories: backup_records
+            .iter()
+            .filter(|record| matches!(record, ClassifiedBackupRecord::Directory(_)))
+            .count(),
+        backup_symlinks: backup_records
+            .iter()
+            .filter(|record| matches!(record, ClassifiedBackupRecord::Symlink(_)))
+            .count(),
         backup_excluded: backup_manifest.excluded.len(),
         target_files: target_records
             .iter()
-            .filter(|record| matches!(record, TargetPlanRecord::File(_)))
+            .filter(|record| matches!(record, ClassifiedTargetRecord::File(_)))
             .count(),
         target_directories: target_records
             .iter()
-            .filter(|record| matches!(record, TargetPlanRecord::Directory(_)))
+            .filter(|record| matches!(record, ClassifiedTargetRecord::Directory(_)))
             .count(),
         target_symlinks: target_records
             .iter()
-            .filter(|record| matches!(record, TargetPlanRecord::Symlink(_)))
+            .filter(|record| matches!(record, ClassifiedTargetRecord::Symlink(_)))
             .count(),
         target_excluded: target_excluded.len(),
+        selected_restore_records: selected_restore.len(),
         collisions: collisions.len(),
-        commands: commands.len(),
+        hard_blockers,
+        commands: command_templates.len(),
     };
+    let backup_classifications = classification_counts(&backup_records);
+    let target_classifications = target_classification_counts(&target_records);
     let backup_plan = MigrationBackupPlan {
         archive_path,
         manifest_path,
@@ -570,9 +646,14 @@ pub fn checksummed_migration_plan(
         archive_sha256: backup_manifest.archive_sha256.clone(),
         archive_size: backup_manifest.archive_size,
         backup_hash: backup_manifest.backup_hash.clone(),
-        files: backup_manifest.files.clone(),
-        directories: backup_manifest.directories.clone(),
-        symlinks: backup_manifest.symlinks.clone(),
+        provenance: BackupProvenance {
+            target_instance_id: backup_manifest.target_instance_id.clone(),
+            target_name: backup_manifest.target_name.clone(),
+            manifest_digest: backup_manifest.manifest_digest.clone(),
+            creation_plan_hash: backup_manifest.creation_plan_hash.clone(),
+        },
+        records: backup_records,
+        selected_restore,
         excluded: backup_excluded,
     };
     let target_plan = MigrationTargetPlan {
@@ -580,9 +661,9 @@ pub fn checksummed_migration_plan(
         records: target_records,
         excluded: target_excluded,
     };
-    let blocking = !collisions.is_empty();
+    let blocking = hard_blockers > 0;
     let plan_hash = canonical_migration_plan_hash(MigrationPlanHashInput {
-        schema_version: 2,
+        schema_version: 3,
         read_only: true,
         source_instance_id,
         source_name: &backup_manifest.source_name,
@@ -593,14 +674,42 @@ pub fn checksummed_migration_plan(
         backup: &backup_plan,
         target: &target_plan,
         collisions: &collisions,
-        commands: &commands,
+        commands: &command_templates,
         counts: &counts,
+        backup_classifications: &backup_classifications,
+        target_classifications: &target_classifications,
+        selected_restore_roots: &selected_restore_roots,
         commands_executed: 0,
         blocking,
     });
+    let commands = command_templates
+        .into_iter()
+        .map(|template| match template {
+            MigrationCommandTemplate::RestoreBackup {
+                source_instance_id,
+                target_instance_id,
+                backup_sha256,
+            } => ClassifiedMigrationCommand::RestoreBackup {
+                source_instance_id,
+                target_instance_id,
+                backup_sha256,
+                plan_sha256: plan_hash.clone(),
+            },
+            MigrationCommandTemplate::VerifyMigration {
+                source_instance_id,
+                target_instance_id,
+                backup_sha256,
+            } => ClassifiedMigrationCommand::VerifyMigration {
+                source_instance_id,
+                target_instance_id,
+                backup_sha256,
+                plan_sha256: plan_hash.clone(),
+            },
+        })
+        .collect::<Vec<_>>();
 
-    Ok(ChecksummedMigrationPlan {
-        schema_version: 2,
+    Ok(ClassifiedMigrationPlan {
+        schema_version: 3,
         read_only: true,
         source_instance_id: source_instance_id.to_string(),
         source_name: backup_manifest.source_name,
@@ -613,6 +722,9 @@ pub fn checksummed_migration_plan(
         collisions,
         commands,
         counts,
+        backup_classifications,
+        target_classifications,
+        selected_restore_roots,
         commands_executed: 0,
         blocking,
         plan_hash,
@@ -800,42 +912,52 @@ pub fn verify_backup(
     Ok(manifest)
 }
 
-impl ChecksummedMigrationCommand {
+impl ClassifiedMigrationCommand {
     pub fn argv(&self) -> Vec<String> {
         match self {
             Self::RestoreBackup {
                 source_instance_id,
                 backup_sha256,
-                ..
+                target_instance_id,
+                plan_sha256,
             } => vec![
                 "ods".to_string(),
                 "t1".to_string(),
                 "migration-restore".to_string(),
                 "--instance".to_string(),
+                target_instance_id.clone(),
+                "--source-instance".to_string(),
                 source_instance_id.clone(),
                 "--backup-sha256".to_string(),
                 backup_sha256.to_string(),
+                "--plan-sha256".to_string(),
+                plan_sha256.to_string(),
             ],
             Self::VerifyMigration {
                 target_instance_id,
                 backup_sha256,
-                ..
+                source_instance_id,
+                plan_sha256,
             } => vec![
                 "ods".to_string(),
                 "t1".to_string(),
                 "migration-verify".to_string(),
                 "--instance".to_string(),
                 target_instance_id.clone(),
+                "--source-instance".to_string(),
+                source_instance_id.clone(),
                 "--backup-sha256".to_string(),
                 backup_sha256.to_string(),
+                "--plan-sha256".to_string(),
+                plan_sha256.to_string(),
             ],
         }
     }
 }
 
-impl ChecksummedMigrationPlan {
+impl ClassifiedMigrationPlan {
     pub fn human_readable(&self) -> String {
-        let mut output = String::from("ods tier1 checksummed migration plan\n");
+        let mut output = String::from("ods tier1 classified migration plan\n");
         output.push_str("Mode: read-only planning; no commands executed\n");
         output.push_str(&format!(
             "Source instance ID: {}\n",
@@ -870,6 +992,7 @@ impl ChecksummedMigrationPlan {
             "Archive size: {} bytes\n",
             self.backup.archive_size
         ));
+        output.push_str("Backup provenance: historical target, manifest, and creation plan\n");
         output.push_str("Counts:\n");
         output.push_str(&format!("  Backup files: {}\n", self.counts.backup_files));
         output.push_str(&format!(
@@ -898,44 +1021,91 @@ impl ChecksummedMigrationPlan {
             self.counts.target_excluded
         ));
         output.push_str(&format!(
+            "  Selected restore records: {}\n",
+            self.counts.selected_restore_records
+        ));
+        output.push_str(&format!(
             "  Target inventory passes: {}\n",
             self.target.inventory_passes
         ));
         output.push_str(&format!("  Collisions: {}\n", self.counts.collisions));
+        output.push_str(&format!("  Hard blockers: {}\n", self.counts.hard_blockers));
         output.push_str(&format!("  Planned commands: {}\n", self.counts.commands));
-        output.push_str("Exclusions:\n");
-        for exclusion in self
-            .backup
-            .excluded
-            .iter()
-            .chain(self.target.excluded.iter())
-        {
+        output.push_str("Classification counts:\n");
+        output.push_str(&format!(
+            "  Backup user-created: {}\n",
+            self.backup_classifications.user_created
+        ));
+        output.push_str(&format!(
+            "  Backup manifest-managed: {}\n",
+            self.backup_classifications.manifest_managed
+        ));
+        output.push_str(&format!(
+            "  Backup generated-tool-state: {}\n",
+            self.backup_classifications.generated_tool_state
+        ));
+        output.push_str(&format!(
+            "  Backup credential-shaped: {}\n",
+            self.backup_classifications.credential_shaped
+        ));
+        output.push_str(&format!(
+            "  Backup excluded: {}\n",
+            self.backup_classifications.excluded
+        ));
+        output.push_str(&format!(
+            "  Target user-created: {}\n",
+            self.target_classifications.user_created
+        ));
+        output.push_str(&format!(
+            "  Target manifest-managed: {}\n",
+            self.target_classifications.manifest_managed
+        ));
+        output.push_str(&format!(
+            "  Target generated-tool-state: {}\n",
+            self.target_classifications.generated_tool_state
+        ));
+        output.push_str(&format!(
+            "  Target credential-shaped: {}\n",
+            self.target_classifications.credential_shaped
+        ));
+        output.push_str(&format!(
+            "  Target excluded: {}\n",
+            self.target_classifications.excluded
+        ));
+        output.push_str("Selected restore roots:\n");
+        for root in self.selected_restore_roots.iter().take(MAX_HUMAN_ROOTS) {
+            output.push_str(&format!("  {}\n", root.as_ref()));
+        }
+        if self.selected_restore_roots.len() > MAX_HUMAN_ROOTS {
             output.push_str(&format!(
-                "  {:?} {:?} {:?}\n",
-                exclusion.origin, exclusion.path, exclusion.reason
+                "  (+{} more; complete roots are covered by the plan hash)\n",
+                self.selected_restore_roots.len() - MAX_HUMAN_ROOTS
             ));
         }
-        output.push_str("Target symlinks:\n");
-        for record in self
-            .target
-            .records
+        output.push_str("Hard blocker sample:\n");
+        for collision in self
+            .collisions
             .iter()
-            .filter_map(|record| match record {
-                TargetPlanRecord::Symlink(record) => Some(record),
-                _ => None,
-            })
+            .filter(|collision| collision.blocking)
+            .take(MAX_HUMAN_BLOCKERS)
         {
             output.push_str(&format!(
-                "  {} -> {} [size={}, mode={}]\n",
-                record.path.as_ref(),
-                record.target,
-                record.size,
-                record.mode
+                "  {} [{:?}; {:?}]\n",
+                collision.path.as_ref(),
+                collision.category,
+                collision.remediation
             ));
         }
-        output.push_str("Collisions:\n");
-        for collision in &self.collisions {
-            output.push_str(&format!("  {} (blocking)\n", collision.path.as_ref()));
+        let hard_blockers = self
+            .collisions
+            .iter()
+            .filter(|collision| collision.blocking)
+            .count();
+        if hard_blockers > MAX_HUMAN_BLOCKERS {
+            output.push_str(&format!(
+                "  (+{} more; complete collisions are covered by the plan hash)\n",
+                hard_blockers - MAX_HUMAN_BLOCKERS
+            ));
         }
         output.push_str("Commands:\n");
         for (index, command) in self.commands.iter().enumerate() {
@@ -945,7 +1115,11 @@ impl ChecksummedMigrationPlan {
         output.push_str(&format!("Commands executed: {}\n", self.commands_executed));
         output.push_str(&format!(
             "Collision status: {}\n",
-            if self.blocking { "blocking" } else { "none" }
+            if self.blocking {
+                "blocking"
+            } else {
+                "compatible"
+            }
         ));
         output.push_str(&format!("Migration plan hash: {}\n", self.plan_hash));
         output.push_str(if self.blocking {
@@ -1181,22 +1355,12 @@ fn accepted_backup_paths(
 fn validate_backup_binding(
     backup_manifest: &QuiescedBackupManifest,
     source_instance_id: &str,
-    target_instance_id: &str,
-    target_name: &str,
-    manifest_digest: &Digest,
-    creation_plan_hash: Option<&Digest>,
     accepted_backup_sha256: &Digest,
 ) -> Result<(), MigrationError> {
     if backup_manifest.source_instance_id != source_instance_id
-        || backup_manifest.target_instance_id != target_instance_id
-        || backup_manifest.target_name != target_name
-        || backup_manifest.manifest_digest != *manifest_digest
-        || backup_manifest.creation_plan_hash.as_ref() != creation_plan_hash
         || backup_manifest.archive_sha256 != *accepted_backup_sha256
     {
-        return invalid(
-            "accepted backup does not match the exact source, managed target, and profile",
-        );
+        return invalid("accepted backup does not match the exact source and checksum");
     }
 
     Ok(())
@@ -1979,344 +2143,106 @@ fn read_inventory_pass(
     })
 }
 
-fn read_target_inventory_pass(
-    adapter: &dyn OpenShellAdapter,
-    target_instance_id: &str,
+fn migration_classification(path: &str, rendered_plan: &plan::Plan) -> MigrationClassification {
+    if is_credential_shaped(path) {
+        return MigrationClassification::CredentialShaped;
+    }
+    if is_manifest_managed_path(path, rendered_plan) {
+        return MigrationClassification::ManifestManaged;
+    }
+    if is_generated_tool_state_path(path) {
+        return MigrationClassification::GeneratedToolState;
+    }
+
+    MigrationClassification::UserCreated
+}
+
+fn is_manifest_managed_path(path: &str, rendered_plan: &plan::Plan) -> bool {
+    rendered_plan
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            plan::PlanCommand::UploadGuestFile { destination, .. }
+            | plan::PlanCommand::UploadRenderedFile { destination, .. } => {
+                Some(destination.as_ref())
+            }
+            _ => None,
+        })
+        .any(|destination| destination == path)
+}
+
+fn is_generated_tool_state_path(path: &str) -> bool {
+    let prefixes = [
+        "/sandbox/.cache/",
+        "/sandbox/.cargo/",
+        "/sandbox/.local/share/mise/",
+        "/sandbox/.local/share/claude/",
+        "/sandbox/.codex/packages/",
+        "/sandbox/.opencode/",
+        "/sandbox/.local/state/",
+        "/sandbox/.npm/_logs/",
+    ];
+    let names = [
+        ".bash_history",
+        ".lesshst",
+        ".node_repl_history",
+        ".python_history",
+        ".viminfo",
+        ".wget-hsts",
+        ".zsh_history",
+    ];
+    let file_name = path.rsplit('/').next().unwrap_or_default();
+
+    prefixes.iter().any(|prefix| {
+        let root = prefix.trim_end_matches('/');
+        path == root || path.starts_with(prefix)
+    }) || names.contains(&file_name)
+}
+
+fn backup_classified_records(
+    backup_manifest: &QuiescedBackupManifest,
     rendered_plan: &plan::Plan,
-    reviewed_mise_tools: &BTreeSet<String>,
-    reviewed_mise_config_destination: &GuestPath,
-) -> Result<InventoryPass, MigrationError> {
-    let pass = read_inventory_pass(adapter, target_instance_id, rendered_plan)?;
-    validate_target_symlinks(&pass, reviewed_mise_tools, reviewed_mise_config_destination)?;
-
-    Ok(pass)
-}
-
-fn validate_target_symlinks(
-    pass: &InventoryPass,
-    reviewed_mise_tools: &BTreeSet<String>,
-    reviewed_mise_config_destination: &GuestPath,
-) -> Result<(), MigrationError> {
-    let metadata_by_path = pass
-        .metadata
-        .iter()
-        .map(|entry| (entry.path.as_str(), entry))
-        .collect::<BTreeMap<_, _>>();
-    for entry in pass.metadata.iter().filter(|entry| entry.file_type == 'l') {
-        validate_symlink_target(entry)?;
-        if is_reviewed_mise_shim(entry) {
-            continue;
-        }
-        let allowed_target_roots =
-            reviewed_target_roots(entry, reviewed_mise_tools, reviewed_mise_config_destination)?;
-        let resolved_target_file_type =
-            resolve_inventory_target(entry, &metadata_by_path, &allowed_target_roots)?;
-        if is_rustup_proxy(entry) && entry.link_target != "rustup" {
-            return invalid(format!(
-                "managed target Rustup proxy has an unexpected target: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        }
-        if resolved_target_file_type != 'f' && resolved_target_file_type != 'd' {
-            return invalid(format!(
-                "managed target symlink resolves to a special file: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        }
+) -> Result<Vec<ClassifiedBackupRecord>, MigrationError> {
+    let mut records = Vec::new();
+    for record in &backup_manifest.files {
+        let path = record.path.as_ref();
+        records.push(ClassifiedBackupRecord::File(BackupFilePlanRecord {
+            path: record.path.clone(),
+            size: record.size,
+            mode: record.mode.clone(),
+            sha256: record.sha256.clone(),
+            classification: migration_classification(path, rendered_plan),
+        }));
     }
-
-    Ok(())
-}
-
-fn reviewed_mise_tools(repository_root: &Path) -> Result<BTreeSet<String>, MigrationError> {
-    let config_path = repository_root.join("guest/mise/config.toml");
-    let metadata = fs::symlink_metadata(&config_path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return invalid("reviewed Mise configuration must be a regular file, not a symlink");
-    }
-    let contents = fs::read_to_string(&config_path)?;
-    let configuration: BTreeMap<String, TomlValue> = toml::from_str(&contents)?;
-    let tools = configuration
-        .get("tools")
-        .and_then(TomlValue::as_table)
-        .ok_or_else(|| MigrationError::Validation {
-            message: "reviewed Mise configuration has no tools table".to_string(),
-        })?;
-    let mut reviewed_tools = BTreeSet::new();
-    for tool in tools.keys() {
-        if !is_safe_mise_tool_name(tool) {
-            return invalid(format!("reviewed Mise tool name is unsafe: {tool}"));
-        }
-        reviewed_tools.insert(tool.clone());
-    }
-    if reviewed_tools.is_empty() {
-        return invalid("reviewed Mise configuration has no tools");
-    }
-
-    Ok(reviewed_tools)
-}
-
-fn reviewed_mise_config_destination(manifest: &Manifest) -> Result<GuestPath, MigrationError> {
-    manifest
-        .guest_files
-        .iter()
-        .find(|guest_file| guest_file.source.as_str() == "repo://guest/mise/config.toml")
-        .map(|guest_file| guest_file.destination.clone())
-        .ok_or_else(|| MigrationError::Validation {
-            message: "reviewed manifest is missing the Mise configuration".to_string(),
-        })
-}
-
-fn is_safe_mise_tool_name(tool: &str) -> bool {
-    !tool.is_empty()
-        && tool.len() <= 128
-        && tool.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | '+')
-        })
-}
-
-fn is_reviewed_mise_shim(entry: &GuestInventoryMetadata) -> bool {
-    let Some(relative) = entry.path.strip_prefix(MISE_SHIMS_ROOT) else {
-        return false;
-    };
-    !relative.is_empty()
-        && !relative.contains('/')
-        && REVIEWED_MISE_LAUNCHERS.contains(&entry.link_target.as_str())
-}
-
-fn is_rustup_proxy(entry: &GuestInventoryMetadata) -> bool {
-    entry
-        .path
-        .strip_prefix("/sandbox/.cargo/bin/")
-        .is_some_and(|name| RUSTUP_PROXY_NAMES.contains(&name))
-}
-
-fn reviewed_target_roots(
-    entry: &GuestInventoryMetadata,
-    reviewed_mise_tools: &BTreeSet<String>,
-    reviewed_mise_config_destination: &GuestPath,
-) -> Result<Vec<String>, MigrationError> {
-    if is_rustup_proxy(entry) {
-        return Ok(vec!["/sandbox/.cargo/bin/".to_string()]);
-    }
-
-    if let Some(relative) = entry.path.strip_prefix(MISE_INSTALLS_ROOT) {
-        let mut components = relative.split('/');
-        let Some(tool) = components.next() else {
-            return invalid(format!(
-                "managed target Mise symlink has no tool: {}",
-                entry.path
-            ));
-        };
-        if components.next().is_none() || !reviewed_mise_tools.contains(tool) {
-            return invalid(format!(
-                "managed target Mise symlink is outside the reviewed tool set: {}",
-                entry.path
-            ));
-        }
-        let component_count = relative.split('/').count();
-        if tool == "rust" && entry.link_target == "/sandbox/.cargo/bin" && component_count == 2 {
-            return Ok(vec!["/sandbox/.cargo/bin/".to_string()]);
-        }
-        let tool_root = format!("{MISE_INSTALLS_ROOT}{tool}/");
-        if tool == "rust" {
-            return Ok(vec![tool_root, "/sandbox/.cargo/bin/".to_string()]);
-        }
-        return Ok(vec![tool_root]);
-    }
-
-    if let Some(relative) = entry.path.strip_prefix(MISE_TRACKED_CONFIGS_ROOT) {
-        if relative.is_empty()
-            || relative.contains('/')
-            || entry.link_target != reviewed_mise_config_destination.as_ref()
-        {
-            return invalid(format!(
-                "managed target Mise tracked-config link has an unexpected path or target: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        }
-        return Ok(vec![reviewed_mise_config_destination.as_ref().to_string()]);
-    }
-
-    if entry.path.starts_with(CODEX_STANDALONE_ROOT)
-        || (entry.path == "/sandbox/.local/bin/codex"
-            && entry
-                .link_target
-                .starts_with("/sandbox/.codex/packages/standalone/"))
-    {
-        return Ok(vec![CODEX_STANDALONE_ROOT.to_string()]);
-    }
-    if entry.path == "/sandbox/.local/bin/claude"
-        && entry
-            .link_target
-            .starts_with("/sandbox/.local/share/claude/versions/")
-    {
-        return Ok(vec![CLAUDE_VERSIONS_ROOT.to_string()]);
-    }
-
-    invalid(format!(
-        "managed target symlink is not on the reviewed toolchain allowlist: {} -> {}",
-        entry.path, entry.link_target
-    ))
-}
-
-fn resolve_inventory_target<'a>(
-    entry: &GuestInventoryMetadata,
-    metadata_by_path: &BTreeMap<&'a str, &'a GuestInventoryMetadata>,
-    allowed_target_roots: &[String],
-) -> Result<char, MigrationError> {
-    let mut current = resolve_symlink_target(entry)?;
-    let mut seen = BTreeSet::<String>::new();
-    for _ in 0..MAX_SYMLINK_CHAIN_DEPTH {
-        let Some(current_path) = current.to_str() else {
-            return invalid(format!(
-                "managed target symlink target is unsafe: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        };
-        if !seen.insert(current_path.to_string()) {
-            return invalid(format!(
-                "managed target symlink chain contains a cycle: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        }
-        if current != Path::new("/sandbox") && !current.starts_with("/sandbox/") {
-            return invalid(format!(
-                "managed target symlink target is external: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        }
-        let Some((inventory_path, target_entry)) =
-            deepest_inventory_entry(current_path, metadata_by_path)
-        else {
-            return invalid(format!(
-                "managed target symlink target is missing from the complete inventory: {} -> {}",
-                entry.path, entry.link_target
-            ));
-        };
-        let remainder = current_path
-            .strip_prefix(inventory_path)
-            .unwrap_or_default();
-        match target_entry.file_type {
-            'f' => {
-                if !remainder.is_empty() {
-                    return invalid(format!(
-                        "managed target symlink path traverses a regular file: {} -> {}",
-                        entry.path, entry.link_target
-                    ));
-                }
-                if !allowed_target_roots
-                    .iter()
-                    .any(|root| current.starts_with(root.as_str()))
-                {
-                    return invalid(format!(
-                        "managed target symlink resolves outside its reviewed toolchain root: {} -> {}",
-                        entry.path, entry.link_target
-                    ));
-                }
-                return Ok(target_entry.file_type);
-            }
-            'd' => {
-                if !remainder.is_empty() {
-                    return invalid(format!(
-                        "managed target symlink target is missing from the complete inventory: {} -> {}",
-                        entry.path, entry.link_target
-                    ));
-                }
-                if !allowed_target_roots
-                    .iter()
-                    .any(|root| current.starts_with(root.as_str()))
-                {
-                    return invalid(format!(
-                        "managed target symlink resolves outside its reviewed toolchain root: {} -> {}",
-                        entry.path, entry.link_target
-                    ));
-                }
-                return Ok(target_entry.file_type);
-            }
-            'l' => {
-                let resolved_prefix =
-                    resolve_symlink_target_for_path(inventory_path, &target_entry.link_target)?;
-                current = if remainder.is_empty() {
-                    resolved_prefix
-                } else {
-                    resolved_prefix.join(remainder.trim_start_matches('/'))
-                };
-            }
-            _ => {
-                return invalid(format!(
-                    "managed target symlink resolves to a special file: {} -> {}",
-                    entry.path, entry.link_target
-                ));
-            }
-        }
-    }
-
-    invalid(format!(
-        "managed target symlink chain exceeds the reviewed depth: {} -> {}",
-        entry.path, entry.link_target
-    ))
-}
-
-fn deepest_inventory_entry<'a>(
-    path: &str,
-    metadata_by_path: &BTreeMap<&'a str, &'a GuestInventoryMetadata>,
-) -> Option<(&'a str, &'a GuestInventoryMetadata)> {
-    let mut current = Path::new(path);
-    loop {
-        if let Some((inventory_path, entry)) =
-            metadata_by_path.get_key_value(current.to_str().unwrap_or_default())
-        {
-            return Some((inventory_path, entry));
-        }
-        if current == Path::new("/") {
-            return None;
-        }
-        current = current.parent()?;
-    }
-}
-
-fn resolve_symlink_target(entry: &GuestInventoryMetadata) -> Result<PathBuf, MigrationError> {
-    resolve_symlink_target_for_path(&entry.path, &entry.link_target)
-}
-
-fn resolve_symlink_target_for_path(
-    path: &str,
-    link_target: &str,
-) -> Result<PathBuf, MigrationError> {
-    let target = Path::new(link_target);
-    let joined = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        Path::new(path)
-            .parent()
-            .unwrap_or_else(|| Path::new("/"))
-            .join(target)
-    };
-    let mut normalized = PathBuf::from("/");
-    for component in joined.components() {
-        match component {
-            Component::RootDir => normalized = PathBuf::from("/"),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Prefix(_) | Component::Normal(_) => normalized.push(component),
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        return invalid(format!(
-            "managed target symlink target is unsafe: {path} -> {link_target}"
+    for record in &backup_manifest.directories {
+        let path = record.path.as_ref();
+        records.push(ClassifiedBackupRecord::Directory(
+            BackupDirectoryPlanRecord {
+                path: record.path.clone(),
+                mode: record.mode.clone(),
+                classification: migration_classification(path, rendered_plan),
+            },
         ));
     }
+    for record in &backup_manifest.symlinks {
+        let path = record.path.as_ref();
+        records.push(ClassifiedBackupRecord::Symlink(BackupSymlinkPlanRecord {
+            path: record.path.clone(),
+            size: record.size,
+            mode: record.mode.clone(),
+            target: record.target.clone(),
+            classification: migration_classification(path, rendered_plan),
+        }));
+    }
+    records.sort_by(|left, right| backup_record_path(left).cmp(backup_record_path(right)));
 
-    Ok(normalized)
+    Ok(records)
 }
 
-fn target_plan_records(
+fn target_classified_records(
     pass: &InventoryPass,
     rendered_plan: &plan::Plan,
-) -> Result<Vec<TargetPlanRecord>, MigrationError> {
+) -> Result<Vec<ClassifiedTargetRecord>, MigrationError> {
     let checksums = pass
         .checksums
         .iter()
@@ -2328,11 +2254,12 @@ fn target_plan_records(
             continue;
         }
         let path = GuestPath::try_from(entry.path.clone())?;
+        let classification = migration_classification(entry.path.as_str(), rendered_plan);
         match entry.file_type {
             'f' => {
-                let sha256 = if exclusion_reason(&entry.path, rendered_plan).is_some() {
-                    None
-                } else {
+                let sha256 = if classification == MigrationClassification::UserCreated
+                    || classification == MigrationClassification::GeneratedToolState
+                {
                     Some(
                         checksums
                             .get(entry.path.as_str())
@@ -2344,26 +2271,30 @@ fn target_plan_records(
                                 ),
                             })?,
                     )
+                } else {
+                    None
                 };
-                records.push(TargetPlanRecord::File(TargetFileRecord {
+                records.push(ClassifiedTargetRecord::File(TargetFilePlanRecord {
                     path,
                     size: entry.size,
                     mode: format!("{:04o}", entry.mode),
                     sha256,
-                    classification: classify_path(entry.path.as_str()),
+                    classification,
                 }));
             }
-            'd' => records.push(TargetPlanRecord::Directory(TargetDirectoryRecord {
-                path,
-                size: entry.size,
-                mode: format!("{:04o}", entry.mode),
-            })),
-            'l' => records.push(TargetPlanRecord::Symlink(TargetSymlinkRecord {
+            'd' => records.push(ClassifiedTargetRecord::Directory(
+                TargetDirectoryPlanRecord {
+                    path,
+                    mode: format!("{:04o}", entry.mode),
+                    classification,
+                },
+            )),
+            'l' => records.push(ClassifiedTargetRecord::Symlink(TargetSymlinkPlanRecord {
                 path,
                 size: entry.size,
                 mode: format!("{:04o}", entry.mode),
                 target: entry.link_target.clone(),
-                classification: classify_path(entry.path.as_str()),
+                classification,
             })),
             _ => {}
         }
@@ -2373,17 +2304,126 @@ fn target_plan_records(
     Ok(records)
 }
 
-fn target_record_path(record: &TargetPlanRecord) -> &str {
-    match record {
-        TargetPlanRecord::File(record) => record.path.as_ref(),
-        TargetPlanRecord::Directory(record) => record.path.as_ref(),
-        TargetPlanRecord::Symlink(record) => record.path.as_ref(),
+fn selected_restore_records(records: &[ClassifiedBackupRecord]) -> Vec<RestorePlanRecord> {
+    records
+        .iter()
+        .filter(|record| {
+            backup_record_classification(record) == MigrationClassification::UserCreated
+        })
+        .map(|record| match record {
+            ClassifiedBackupRecord::File(record) => RestorePlanRecord::File(record.clone()),
+            ClassifiedBackupRecord::Directory(record) => {
+                RestorePlanRecord::Directory(record.clone())
+            }
+            ClassifiedBackupRecord::Symlink(record) => RestorePlanRecord::Symlink(record.clone()),
+        })
+        .collect()
+}
+
+fn selected_restore_root_summaries(records: &[RestorePlanRecord]) -> Vec<GuestPath> {
+    let mut roots = BTreeSet::new();
+    for record in records {
+        let path = restore_record_path(record).as_ref();
+        let root = path
+            .strip_prefix("/sandbox/")
+            .and_then(|relative| relative.split('/').next())
+            .map(|component| format!("/sandbox/{component}"))
+            .unwrap_or_else(|| path.to_string());
+        roots.insert(root);
     }
+
+    roots
+        .into_iter()
+        .map(|root| GuestPath::try_from(root).expect("restore root is a validated guest path"))
+        .collect()
+}
+
+fn classification_counts(records: &[ClassifiedBackupRecord]) -> ClassificationCounts {
+    let mut counts = ClassificationCounts {
+        user_created: 0,
+        manifest_managed: 0,
+        generated_tool_state: 0,
+        credential_shaped: 0,
+        excluded: 0,
+    };
+    for record in records {
+        match backup_record_classification(record) {
+            MigrationClassification::UserCreated => counts.user_created += 1,
+            MigrationClassification::ManifestManaged => counts.manifest_managed += 1,
+            MigrationClassification::GeneratedToolState => counts.generated_tool_state += 1,
+            MigrationClassification::CredentialShaped => counts.credential_shaped += 1,
+            MigrationClassification::Excluded => counts.excluded += 1,
+        }
+    }
+
+    counts
+}
+
+fn backup_record_classification(record: &ClassifiedBackupRecord) -> MigrationClassification {
+    match record {
+        ClassifiedBackupRecord::File(record) => record.classification,
+        ClassifiedBackupRecord::Directory(record) => record.classification,
+        ClassifiedBackupRecord::Symlink(record) => record.classification,
+    }
+}
+
+fn target_record_classification(record: &ClassifiedTargetRecord) -> MigrationClassification {
+    match record {
+        ClassifiedTargetRecord::File(record) => record.classification,
+        ClassifiedTargetRecord::Directory(record) => record.classification,
+        ClassifiedTargetRecord::Symlink(record) => record.classification,
+    }
+}
+
+fn backup_record_path(record: &ClassifiedBackupRecord) -> &str {
+    match record {
+        ClassifiedBackupRecord::File(record) => record.path.as_ref(),
+        ClassifiedBackupRecord::Directory(record) => record.path.as_ref(),
+        ClassifiedBackupRecord::Symlink(record) => record.path.as_ref(),
+    }
+}
+
+fn target_record_path(record: &ClassifiedTargetRecord) -> &str {
+    match record {
+        ClassifiedTargetRecord::File(record) => record.path.as_ref(),
+        ClassifiedTargetRecord::Directory(record) => record.path.as_ref(),
+        ClassifiedTargetRecord::Symlink(record) => record.path.as_ref(),
+    }
+}
+
+fn restore_record_path(record: &RestorePlanRecord) -> &GuestPath {
+    match record {
+        RestorePlanRecord::File(record) => &record.path,
+        RestorePlanRecord::Directory(record) => &record.path,
+        RestorePlanRecord::Symlink(record) => &record.path,
+    }
+}
+
+fn target_classification_counts(records: &[ClassifiedTargetRecord]) -> ClassificationCounts {
+    let mut counts = ClassificationCounts {
+        user_created: 0,
+        manifest_managed: 0,
+        generated_tool_state: 0,
+        credential_shaped: 0,
+        excluded: 0,
+    };
+    for record in records {
+        match target_record_classification(record) {
+            MigrationClassification::UserCreated => counts.user_created += 1,
+            MigrationClassification::ManifestManaged => counts.manifest_managed += 1,
+            MigrationClassification::GeneratedToolState => counts.generated_tool_state += 1,
+            MigrationClassification::CredentialShaped => counts.credential_shaped += 1,
+            MigrationClassification::Excluded => counts.excluded += 1,
+        }
+    }
+
+    counts
 }
 
 fn migration_exclusions(
     excluded: &[ExcludedEntry],
     origin: ExclusionOrigin,
+    rendered_plan: &plan::Plan,
 ) -> Vec<MigrationExclusion> {
     excluded
         .iter()
@@ -2391,45 +2431,72 @@ fn migration_exclusions(
             origin,
             path: entry.path.clone(),
             reason: entry.reason,
+            classification: migration_classification(entry.path.as_ref(), rendered_plan),
         })
         .collect()
 }
 
-fn migration_collisions(
-    backup_manifest: &QuiescedBackupManifest,
-    target_records: &[TargetPlanRecord],
-) -> Vec<ChecksummedMigrationCollision> {
+fn classified_migration_collisions(
+    backup_records: &[ClassifiedBackupRecord],
+    target_records: &[ClassifiedTargetRecord],
+) -> Vec<ClassifiedMigrationCollision> {
     let target_by_path = target_records
         .iter()
         .map(|record| (target_record_path(record), record))
         .collect::<BTreeMap<_, _>>();
     let mut collisions = Vec::new();
-    for source in backup_plan_records(backup_manifest) {
-        let source_path = backup_record_path(&source);
+    for source in backup_records {
+        let source_path = backup_record_path(source);
         let Some(target) = target_by_path.get(source_path) else {
             continue;
         };
-        if matches!(source, BackupPlanRecord::Directory(_))
-            && matches!(target, TargetPlanRecord::Directory(_))
+
+        let source_classification = backup_record_classification(source);
+        let target_classification = target_record_classification(target);
+        let (category, remediation, blocking) = if source_classification
+            == MigrationClassification::GeneratedToolState
+            || target_classification == MigrationClassification::GeneratedToolState
         {
-            continue;
-        }
-        if let (BackupPlanRecord::Symlink(source_link), TargetPlanRecord::Symlink(target_link)) =
-            (&source, target)
+            (
+                MigrationCollisionCategory::GeneratedRootOverlap,
+                CollisionRemediation::PreserveTarget,
+                false,
+            )
+        } else if source_classification != MigrationClassification::UserCreated
+            || target_classification != MigrationClassification::UserCreated
         {
-            if source_link.path == target_link.path
-                && source_link.size == target_link.size
-                && source_link.mode == target_link.mode
-                && source_link.target == target_link.target
-            {
-                continue;
-            }
-        }
-        collisions.push(ChecksummedMigrationCollision {
+            (
+                MigrationCollisionCategory::TargetAuthoritativeOverlap,
+                CollisionRemediation::PreserveTarget,
+                false,
+            )
+        } else if !record_kinds_match(source, target) {
+            (
+                MigrationCollisionCategory::TypeMismatch,
+                CollisionRemediation::RequiresReviewedRootReplacement,
+                true,
+            )
+        } else if records_are_identical(source, target) {
+            (
+                MigrationCollisionCategory::Identical,
+                CollisionRemediation::None,
+                false,
+            )
+        } else {
+            (
+                MigrationCollisionCategory::UserCreatedMismatch,
+                CollisionRemediation::ReviewBeforeTargetReplacement,
+                true,
+            )
+        };
+
+        collisions.push(ClassifiedMigrationCollision {
             path: GuestPath::try_from(source_path.to_string()).expect("backup paths are validated"),
-            source,
+            source: source.clone(),
             target: (*target).clone(),
-            blocking: true,
+            category,
+            remediation,
+            blocking,
         });
     }
     collisions.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
@@ -2437,38 +2504,42 @@ fn migration_collisions(
     collisions
 }
 
-fn backup_plan_records(
-    backup_manifest: &QuiescedBackupManifest,
-) -> impl Iterator<Item = BackupPlanRecord> + '_ {
-    backup_manifest
-        .files
-        .iter()
-        .cloned()
-        .map(BackupPlanRecord::File)
-        .chain(
-            backup_manifest
-                .directories
-                .iter()
-                .cloned()
-                .map(BackupPlanRecord::Directory),
+fn record_kinds_match(source: &ClassifiedBackupRecord, target: &ClassifiedTargetRecord) -> bool {
+    matches!(
+        (source, target),
+        (
+            ClassifiedBackupRecord::File(_),
+            ClassifiedTargetRecord::File(_)
+        ) | (
+            ClassifiedBackupRecord::Directory(_),
+            ClassifiedTargetRecord::Directory(_)
+        ) | (
+            ClassifiedBackupRecord::Symlink(_),
+            ClassifiedTargetRecord::Symlink(_)
         )
-        .chain(
-            backup_manifest
-                .symlinks
-                .iter()
-                .cloned()
-                .map(BackupPlanRecord::Symlink),
-        )
+    )
 }
 
-fn backup_record_path(record: &BackupPlanRecord) -> &str {
-    match record {
-        BackupPlanRecord::File(record) => record.path.as_ref(),
-        BackupPlanRecord::Directory(record) => record.path.as_ref(),
-        BackupPlanRecord::Symlink(record) => record.path.as_ref(),
+fn records_are_identical(source: &ClassifiedBackupRecord, target: &ClassifiedTargetRecord) -> bool {
+    match (source, target) {
+        (ClassifiedBackupRecord::File(source), ClassifiedTargetRecord::File(target)) => {
+            source.path == target.path
+                && source.size == target.size
+                && source.mode == target.mode
+                && target.sha256.as_ref() == Some(&source.sha256)
+        }
+        (ClassifiedBackupRecord::Directory(source), ClassifiedTargetRecord::Directory(target)) => {
+            source.path == target.path && source.mode == target.mode
+        }
+        (ClassifiedBackupRecord::Symlink(source), ClassifiedTargetRecord::Symlink(target)) => {
+            source.path == target.path
+                && source.size == target.size
+                && source.mode == target.mode
+                && source.target == target.target
+        }
+        _ => false,
     }
 }
-
 fn inventory_drift_summary(before: &InventoryPass, after: &InventoryPass) -> String {
     let before_metadata = before
         .metadata
@@ -2919,9 +2990,12 @@ struct MigrationPlanHashInput<'a> {
     creation_plan_hash: Option<&'a Digest>,
     backup: &'a MigrationBackupPlan,
     target: &'a MigrationTargetPlan,
-    collisions: &'a [ChecksummedMigrationCollision],
-    commands: &'a [ChecksummedMigrationCommand],
+    collisions: &'a [ClassifiedMigrationCollision],
+    commands: &'a [MigrationCommandTemplate],
     counts: &'a MigrationPlanCounts,
+    backup_classifications: &'a ClassificationCounts,
+    target_classifications: &'a ClassificationCounts,
+    selected_restore_roots: &'a [GuestPath],
     commands_executed: u32,
     blocking: bool,
 }

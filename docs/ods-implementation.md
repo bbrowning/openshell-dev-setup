@@ -1,6 +1,6 @@
 # `ods` Implementation Tracker
 
-> **Status: M5.5 complete; M5.6 target-agnostic planning redesign required.**
+> **Status: M5.6 complete; migration execution remains unimplemented and requires separate review.**
 > This file is the durable handoff record for `ods`. A future session should be able to resume from this file, `docs/ods.md`, and the Git history without relying on chat context.
 
 ## 0. Context-Reset Handoff
@@ -8,18 +8,20 @@
 **Current checkpoint (2026-12-16):**
 
 - This worktree uses the named branch `m2.3-tier1-verification`. Do not reset or checkout another ref without preserving its commits.
-- Next action: implement M5.6 target-agnostic, classification-based, read-only migration planning.
-  M5.5 is complete but transitional: do not extend its occupied-target overlay or symlink/collision
-  model. Preserve the accepted M5.3 backup, the existing foreign `tier1`, and the managed
-  `ods-tier1-default`; never restore, migrate, adopt, mutate, or delete either sandbox without a
-  separately reviewed milestone.
+- Next action: await explicit review and authorization for migration execution. Preserve the
+  accepted M5.3 backup, foreign source instance
+  `4071fa3f-2a21-4108-8d50-d122eafac2c8`, managed default target
+  `dfbfc9dd-6aa1-48aa-97fa-81ea19747404`, and verified archive checksum
+  `sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d`;
+  never restore, migrate, adopt, mutate, or delete either sandbox without a separately reviewed
+  milestone.
 - M0.1–M1.5 are complete and committed in this checkpoint, including the Mac VM image-identity verifier.
 - Gate G1 passed on the Mac host with OpenShell `0.1.11`.
 - The existing `tier1` remains present, foreign to ODS, and image-drifted because it was created from mutable `latest`; do not mutate or adopt it during create/resume milestones.
 - The first Mac M2 attempt reached `Verifying`, but guest uploads were directories instead of regular files. OpenShell's default git-filtered upload path uses directory placement; all tracked guest uploads now use `--no-git-ignore` to force exact single-file placement. This derived argv change preserves the existing reviewed plan hash.
 - The Mac M2 retry created `ods-tier1-test`, verified all image, provider, policy, guest-file, adapter, and tool checks as healthy, and completed host state. The reported `resume` error occurred only after verification; resume is intentionally limited to incomplete transactions and now reports explicit completed-transaction guidance.
 - The current Apple Silicon release binary is `target/aarch64-apple-darwin/release/ods` with SHA-256
-  `6d1f4a6b3d905b9a4638803963a4880b80ea2c32b87c4d9eb4322979fae66f4a`. The M5.5
+  `f67569c56b625e02444d78c1d8b843e35e8b7208e5a9ae596ed2bdaa3f150b0e`. The M5.6
   `cargo zigbuild --release --target
   aarch64-apple-darwin` cross-build completed; the linker emitted the known non-fatal warning
   because this Linux builder has no macOS SDK.
@@ -63,6 +65,11 @@
   Do not add more path-specific exceptions. M5.6 must plan target-agnostic user-state migration into
   a current, complete managed target while letting the current base image, reviewed manifest,
   policies, providers, ODS-managed files, and generated tool state remain target-authoritative.
+- M5.6 now emits the required schema-v3 classified plan. It binds backup acceptance to the exact
+  source ID and archive checksum, retains historical target/profile fields as provenance, validates
+  the current managed default against the current reviewed state, selects only `user_created`
+  records for a future restore, classifies overlap content, bounds human output, and executes zero
+  commands. The accepted source, target, and backup identities above remain unchanged.
 - The Mac M5.2 migration-preflight gate returned `PASS` with OpenShell `0.1.11`. It verified the
   reviewed binary and profile, emitted a zero-command dry-run plan, and proved all gateway,
   sandbox, provider, policy, and ODS-state snapshots unchanged.
@@ -1245,13 +1252,13 @@ Validation record:
 
 ### M5.6 — Target-agnostic classified migration planning
 
-**State: required; not implemented.**
+**State: complete.**
 
 M5.6 replaces M5.5's occupied-target overlay direction with a read-only plan for migrating
 user-created state from an accepted source backup into a current managed target. It must not
 execute the migration.
 
-Required deliverables:
+Deliverables:
 
 - Treat the accepted M5.3 backup as source-bound and checksum-bound. Its recorded historical target
   ID, target name, manifest digest, and creation plan hash are provenance only; they must not reject
@@ -1296,7 +1303,7 @@ Safety boundary:
 - The accepted backup, foreign source, and managed default are preserved.
 - No migration execution, restore, deletion, or Tier2 work is implemented in M5.6.
 
-Required tests:
+Tests:
 
 - A backup recorded against an older target, manifest digest, and creation plan remains valid when
   planning against a current managed target with a different instance ID and current profile.
@@ -1309,6 +1316,60 @@ Required tests:
 - ODS state and executed-command count remain unchanged.
 - Existing malformed, partial, oversized, duplicate, unsafe-path, and unstable-inventory tests
   continue to pass.
+
+Implementation record:
+
+- The exact live planning input remains foreign source
+  `4071fa3f-2a21-4108-8d50-d122eafac2c8`, managed default target
+  `dfbfc9dd-6aa1-48aa-97fa-81ea19747404`, and accepted archive checksum
+  `sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d`.
+  No live Mac planning command was run during M5.6, so these identities and the backup remain
+  unchanged.
+- `ods t1 migration-plan` emits schema version 3. The backup's historical target ID/name, manifest
+  digest, and creation plan hash are retained in `backup.provenance`; only the source ID and
+  accepted archive checksum are binding.
+- The current target is selected through complete ODS state, current manifest/image/creation-plan
+  validation, exact occupancy, exact gateway identity, and two stable target inventory passes.
+- Backup and target records are classified as `user_created`, `manifest_managed`,
+  `generated_tool_state`, `credential_shaped`, or `excluded`. Only `user_created` records enter
+  `selected_restore`; generated roots are omitted from that selection even when present in the
+  accepted backup.
+- User-created symlinks are retained with their exact targets for future explicit recreation.
+  M5.6 does not follow or resolve target links and does not retain M5.5's symlink-family
+  allowlists.
+- Collision categories are `identical`, `generated_root_overlap`, `target_authoritative_overlap`,
+  `user_created_mismatch`, and `type_mismatch`. The last two are blocking with typed remediation;
+  future execution must fail on every blocker.
+- Human output is limited to counts, classification totals, restore-root summaries, ten blocker
+  samples, and commands. The canonical plan hash covers the complete classified backup and target
+  records, selected restore set, exclusions, collisions, counts, and command templates.
+- Future restore and verify commands bind the exact target and source IDs, accepted backup
+  checksum, and M5.6 plan hash. They remain unimplemented.
+
+Review record:
+
+- **Security — PASS:** exact-ID source selection, checksum-bound backup verification without
+  extraction, complete current-target validation, classification-based target authority, generic
+  safe symlink metadata validation, and zero command execution are enforced.
+- **UX — PASS:** one read-only command reports exact current identities, counts, classification
+  totals, restore-root summaries, bounded blockers, future commands, plan hash, and zero executed
+  commands.
+- **Reliability — PASS:** historical provenance does not block current-profile planning, two-pass
+  inventory drift detection remains fail-closed, and the canonical hash covers all selected and
+  collision data despite bounded human output.
+- **Mac integration — PASS:** the prebuilt Apple Silicon binary requires no development toolchain
+  on the Mac. No live Mac gate was required for this read-only planner redesign.
+- No blocker or should-fix finding remains open.
+
+Validation record:
+
+- `cargo fmt --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo test --all-targets`
+- `git diff --check`
+- `cargo zigbuild --release --target aarch64-apple-darwin` (known missing-SDK linker warning)
+- Apple Silicon `target/aarch64-apple-darwin/release/ods` SHA-256:
+  `f67569c56b625e02444d78c1d8b843e35e8b7208e5a9ae596ed2bdaa3f150b0e`
 
 ## 4. Progress Ledger
 
@@ -1339,7 +1400,7 @@ Required tests:
 | M5.3 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Mac M5.3 positive gate `PASS` | Await explicit authorization for the next coherent slice; preserve the backup and both sandboxes; do not restore, migrate, adopt, delete, or start Tier2 |
 | M5.4 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Superseded by the M5.6 redesign; preserve the accepted backup, foreign source, and managed default; do not restore, migrate, adopt, delete, or start Tier2 |
 | M5.5 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Superseded by the M5.6 redesign; do not extend the M5.5 overlay or symlink-allowlist model, preserve the accepted backup and both sandboxes, and do not execute any mutation |
-| M5.6 | Required | — | Planned: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin` | Implement target-agnostic classified read-only planning; do not extend M5.5's occupied-target overlay model or execute any mutation |
+| M5.6 | Complete | This changeset | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --all-targets`; `git diff --check`; `cargo zigbuild --release --target aarch64-apple-darwin`; Apple Silicon SHA-256 `f67569c56b625e02444d78c1d8b843e35e8b7208e5a9ae596ed2bdaa3f150b0e` | Await explicit review and authorization for migration execution; preserve the accepted backup, foreign source, and managed default; do not restore, migrate, adopt, delete, or start Tier2 |
 
 ## 5. Session Reset Protocol
 

@@ -612,11 +612,9 @@ inventory passes must fail closed; quiescence is a prerequisite, not an optional
 
 ### `ods t1 migration-plan`
 
-The current implementation is M5.5. It is complete but transitional: its occupied-target overlay
-model and closed managed-toolchain symlink allowlists are not the final migration design. Do not
-extend those allowlists or treat every same-path file overlap as a user-data collision. M5.6 will
-replace this behavior with target-agnostic, classification-based, read-only planning while leaving
-migration execution unimplemented.
+The current implementation is M5.6. It replaces M5.5's occupied-target overlay and symlink
+allowlists with target-agnostic, classification-based, read-only planning. Migration execution
+remains unimplemented.
 
 Render a read-only, checksum-bound migration plan:
 
@@ -637,13 +635,16 @@ ods t1 migration-plan \
 The command locates the backup only at the fixed ODS backup root using the exact source instance ID
 and accepted archive checksum. It verifies the backup manifest's canonical hash, archive size,
 archive checksum, file modes, file sizes, file checksums, directory set, exclusions, and archive
-membership without extracting the archive. It also verifies that the backup binds to the exact
-foreign source ID, the exact managed-default target ID and name, the reviewed manifest digest, and
-the creation plan hash.
+membership without extracting the archive. It verifies only that the backup binds to the exact
+foreign source ID and accepted archive checksum. The historical target ID and name, manifest
+digest, and creation plan hash recorded by M5.3 remain provenance; they do not reject the current
+managed target or a purposeful reviewed image/profile update.
 
-The source is selected only by its exact gateway instance ID. M5.5 never inventories or reads guest
+The source is selected only by its exact gateway instance ID. M5.6 never inventories or reads guest
 content from the foreign source, so it does not assume that the live source is quiescent. The
-managed default is resolved only from complete ODS state plus exact occupancy checks.
+current managed default is resolved only from complete ODS state plus exact occupancy checks and
+must match the current reviewed manifest, image digest, and creation plan. It may have a different
+instance ID from the target recorded in the accepted backup.
 
 The command performs two complete managed-target metadata-and-checksum passes. Both passes must
 match, and the target fails closed on unsafe paths, nested directory mount points, special files,
@@ -652,39 +653,32 @@ above the reviewed 250,000-record or 64 MiB limits. Target files, directories, a
 recorded with paths, sizes, modes, classifications where applicable, checksums for eligible files,
 exact targets for symlinks, credential-shaped exclusions, and Tier1-managed exclusions.
 
-Target symlinks are eligible only when their path and target match one of these closed reviewed
-managed-toolchain families:
+Every backup and target record is classified as `user_created`, `manifest_managed`,
+`generated_tool_state`, `credential_shaped`, or `excluded`. Only `user_created` records are
+selected for a future restore. The current base image, reviewed profile, policies, provider
+identity, ODS-managed files, and generated tool state are target-authoritative and are reinstalled
+or reconciled from the current reviewed profile rather than restored from the old source. Backup
+records in generated roots remain usable but are excluded from restore selection. A user-created
+symlink is recorded with its exact target and planned for explicit future recreation without
+following the link. Credential-shaped paths remain excluded and require a separate secure-handling
+design.
 
-- the standard Rustup proxies under `/sandbox/.cargo/bin/`, each with target `rustup`;
-- installations of the tools declared by the reviewed `guest/mise/config.toml`, where a link must
-  resolve within that tool's `/sandbox/.local/share/mise/installs/<tool>/` root; a Rust version
-  directory may instead resolve to `/sandbox/.cargo/bin`;
-- Mise tracked-config links under `/sandbox/.local/state/mise/tracked-configs/`, each pointing
-  exactly to the reviewed Mise configuration destination;
-- Mise shims under `/sandbox/.local/share/mise/shims/`, each with the exact reviewed base-image
-  launcher target `/usr/local/bin/mise` or `/usr/local/sbin/mise`;
-- Codex standalone-package links under `/sandbox/.codex/packages/standalone/` or
-  `/sandbox/.local/bin/codex`, resolving within the standalone package root; and
-- the `/sandbox/.local/bin/claude` launcher, resolving within
-  `/sandbox/.local/share/claude/versions/`.
+Overlaps are classified rather than treated uniformly as blockers: identical records are
+compatible; generated-root overlap is target-authoritative and nonblocking; current
+manifest/credential state is target-authoritative; differing `user_created` records block unless a
+future reviewed remediation is explicit; and type mismatches block unless covered by a future
+reviewed root-level replacement. Collisions do not prevent M5.6 from emitting a plan, but every
+future migration executor must treat a blocking collision as a precondition failure.
 
-An internal target link must recursively resolve through complete inventory state to an existing
-regular file or directory, remain inside its family root, and avoid cycles and special files.
-External targets are rejected except for the exact reviewed Mise launcher pair above. Unsafe,
-unknown, external, special, duplicate, incomplete, or oversized target state fails closed.
-
-Any backup content path that collides with an incompatible existing target path is reported as a
-blocking collision. Identical backup and target directory paths are not collisions because the
-future restore can populate the existing directory. Identical backup and target symlink records
-are not collisions. Collisions do not prevent M5.5 from emitting a plan, but every future
-migration executor must treat a blocking collision as a precondition failure.
-
-The output is a canonical typed plan containing the exact source and target identities, reviewed
-and creation hashes, accepted archive and backup hashes, backup counts, target counts, backup and
-target exclusions, blocking collisions, exact future restore and verification commands, and a
-canonical plan hash. M5.5 executes zero commands. It does not extract, restore, copy, upload,
+The output is a canonical typed schema-v3 plan containing exact current source-backup and target
+identities, current manifest and creation hashes, archive and backup hashes, classification counts,
+selected restore records, exclusions, collision categories, bounded remediation details, exact
+future restore and verification commands, and a canonical plan hash. Human-readable output is
+bounded to counts, root summaries, and a small blocker sample; the canonical hash still covers the
+complete classified plan. M5.6 executes zero commands. It does not extract, restore, copy, upload,
 adopt, reconcile, mutate, stop, or delete either sandbox, and it does not make `default` deletable.
-The planned `migration-restore` and `migration-verify` commands are unimplemented future commands.
+The planned `migration-restore` and `migration-verify` commands bind to the plan hash and accepted
+backup checksum but remain unimplemented future commands.
 
 ### `ods t1 verify`
 
@@ -828,7 +822,7 @@ The tier1 rule is narrower still: ordinary tier1 deletion is never implemented. 
 Migration execution remains a future phase. M5.1 supplies the read-only preflight and M5.3 supplies
 the quiesced backup described in the command surface.
 
-M5.6 must replace the transitional M5.5 occupied-target overlay direction with target-agnostic,
+M5.6 replaces the transitional M5.5 occupied-target overlay direction with target-agnostic,
 classification-based planning:
 
 - backup must use a fixed destination root and allowlisted source paths,

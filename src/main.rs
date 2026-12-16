@@ -118,7 +118,7 @@ enum Tier1Command {
         #[arg(long)]
         instance: String,
     },
-    /// Render a read-only checksummed migration plan
+    /// Render a read-only classified migration plan
     MigrationPlan {
         /// Exact foreign gateway sandbox instance ID
         #[arg(long)]
@@ -463,7 +463,7 @@ fn run_migration_plan(
         host_config.vm.clone(),
         &repository_root,
     );
-    let plan = migration::checksummed_migration_plan(
+    let plan = migration::classified_migration_plan(
         &repository_root,
         &manifest,
         &host_config,
