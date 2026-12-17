@@ -58,8 +58,8 @@ fn preflight_inventories_excludes_classifies_and_reports_collisions_without_muta
     assert_eq!(plan.target_instance_id, TARGET_INSTANCE_ID);
     assert_eq!(plan.target_name, "ods-tier1-default");
     assert_eq!(plan.commands, Vec::<PlanCommand>::new());
-    assert_eq!(plan.inventory.len(), 4);
-    assert_eq!(plan.excluded.len(), 2);
+    assert_eq!(plan.inventory.len(), 5);
+    assert_eq!(plan.excluded.len(), 1);
     assert_eq!(plan.collisions.len(), 1);
 
     let by_path = plan
@@ -95,12 +95,12 @@ fn preflight_inventories_excludes_classifies_and_reports_collisions_without_muta
         .map(|entry| (entry.path.as_ref(), entry.reason))
         .collect::<std::collections::BTreeMap<_, _>>();
     assert_eq!(
-        excluded_by_path["/sandbox/.ssh/id_rsa"],
-        migration::ExclusionReason::CredentialShaped
-    );
-    assert_eq!(
         excluded_by_path["/sandbox/.bashrc"],
         migration::ExclusionReason::ManifestManaged
+    );
+    assert!(
+        !excluded_by_path.contains_key("/sandbox/.ssh/id_rsa"),
+        "credential-shaped files are ordinary backup content"
     );
     assert_eq!(
         plan.collisions[0].path.as_ref(),
@@ -200,27 +200,30 @@ fn quiesced_backup_creates_and_verifies_an_atomic_host_artifact() {
     assert_eq!(backup.manifest.target_name, "ods-tier1-default");
     assert_eq!(backup.manifest.source_root, "/sandbox");
     assert_eq!(backup.manifest.quiescence_passes, 3);
-    assert_eq!(backup.manifest.files.len(), 4);
+    assert_eq!(backup.manifest.files.len(), 5);
     assert_eq!(backup.manifest.directories.len(), 5);
-    assert_eq!(backup.manifest.excluded.len(), 2);
-    assert!(backup
+    assert_eq!(backup.manifest.excluded.len(), 1);
+    assert!(!backup
         .manifest
         .excluded
         .iter()
-        .any(|entry| entry.path.as_ref() == "/sandbox/.ssh/id_rsa"
-            && entry.reason == migration::ExclusionReason::CredentialShaped));
+        .any(|entry| entry.path.as_ref() == "/sandbox/.ssh/id_rsa"));
     assert!(backup
         .manifest
         .excluded
         .iter()
         .any(|entry| entry.path.as_ref() == "/sandbox/.bashrc"
             && entry.reason == migration::ExclusionReason::ManifestManaged));
+    assert!(backup
+        .manifest
+        .files
+        .iter()
+        .any(|record| record.path.as_ref() == "/sandbox/.ssh/id_rsa"));
     assert!(!backup
         .manifest
         .files
         .iter()
-        .any(|record| record.path.as_ref() == "/sandbox/.ssh/id_rsa"
-            || record.path.as_ref() == "/sandbox/.bashrc"));
+        .any(|record| record.path.as_ref() == "/sandbox/.bashrc"));
     assert!(backup.manifest.archive_size > 0);
 
     let archive_metadata = fs::metadata(&backup.archive_path).expect("archive metadata");
@@ -441,16 +444,16 @@ fn classified_migration_plan_selects_user_state_and_reports_hard_blockers() {
     assert_eq!(
         plan.counts,
         migration::MigrationPlanCounts {
-            backup_files: 6,
+            backup_files: 7,
             backup_directories: 5,
             backup_symlinks: 1,
-            backup_excluded: 2,
+            backup_excluded: 1,
             target_files: 6,
             target_directories: 4,
             target_symlinks: 2,
-            target_excluded: 2,
-            selected_restore_records: 7,
-            collisions: 8,
+            target_excluded: 1,
+            selected_restore_records: 9,
+            collisions: 9,
             hard_blockers: 2,
             commands: 2,
         }
@@ -458,21 +461,17 @@ fn classified_migration_plan_selects_user_state_and_reports_hard_blockers() {
     assert_eq!(
         plan.backup_classifications,
         migration::ClassificationCounts {
-            user_created: 7,
+            user_created: 9,
             manifest_managed: 0,
             generated_tool_state: 4,
-            credential_shaped: 1,
-            excluded: 0,
         }
     );
     assert_eq!(
         plan.target_classifications,
         migration::ClassificationCounts {
-            user_created: 6,
+            user_created: 8,
             manifest_managed: 1,
             generated_tool_state: 3,
-            credential_shaped: 2,
-            excluded: 0,
         }
     );
     assert_eq!(
@@ -483,6 +482,7 @@ fn classified_migration_plan_selects_user_state_and_reports_hard_blockers() {
         vec![
             "/sandbox/.editorconfig".to_string(),
             "/sandbox/.editorconfig-parent".to_string(),
+            "/sandbox/.ssh".to_string(),
             "/sandbox/project".to_string(),
         ]
     );
@@ -490,14 +490,11 @@ fn classified_migration_plan_selects_user_state_and_reports_hard_blockers() {
         |record| matches!(record, migration::RestorePlanRecord::Symlink(record)
             if record.target == "../.editorconfig")
     ));
-    assert!(plan
+    assert!(!plan
         .backup
         .excluded
         .iter()
-        .any(
-            |exclusion| exclusion.path.as_ref() == "/sandbox/.ssh/id_rsa"
-                && exclusion.classification == migration::MigrationClassification::CredentialShaped
-        ));
+        .any(|exclusion| exclusion.path.as_ref() == "/sandbox/.ssh/id_rsa"));
     assert!(plan
         .backup
         .excluded
@@ -510,7 +507,7 @@ fn classified_migration_plan_selects_user_state_and_reports_hard_blockers() {
         .iter()
         .any(|exclusion| exclusion.path.as_ref() == "/sandbox/.bashrc"));
     assert!(plan.blocking);
-    assert_eq!(plan.collisions.len(), 8);
+    assert_eq!(plan.collisions.len(), 9);
     assert!(plan.collisions.iter().any(|collision| {
         collision.path.as_ref() == "/sandbox/project/notes.txt"
             && collision.category == migration::MigrationCollisionCategory::UserCreatedMismatch
@@ -574,12 +571,12 @@ fn classified_migration_plan_selects_user_state_and_reports_hard_blockers() {
     assert!(adapter.executed_plan_commands().is_empty());
     let human = plan.human_readable();
     assert!(human.contains("Mode: read-only planning; no commands executed"));
-    assert!(human.contains("Selected restore records: 7"));
+    assert!(human.contains("Selected restore records: 9"));
     assert!(human.contains("Hard blockers: 2"));
     assert!(human.contains("Collision status: blocking"));
     assert!(human.contains("Commands executed: 0"));
     assert!(human.contains(&plan.plan_hash.to_string()));
-    assert!(!human.contains("/sandbox/.ssh/id_rsa"));
+    assert!(human.contains("/sandbox/.ssh"));
 }
 
 #[test]
@@ -681,9 +678,9 @@ fn classified_migration_plan_bounds_human_output_while_hashing_complete_plan() {
     assert_eq!(displayed_blockers, 10);
     assert!(human.contains("(+6 more; complete collisions are covered by the plan hash)"));
     assert!(!human.contains("/sandbox/project/block-15"));
-    assert_eq!(plan.counts.selected_restore_records, 19);
+    assert_eq!(plan.counts.selected_restore_records, 21);
     assert_eq!(plan.counts.hard_blockers, 16);
-    assert_eq!(plan.backup.selected_restore.len(), 19);
+    assert_eq!(plan.backup.selected_restore.len(), 21);
     assert_eq!(plan.collisions.len(), 17);
     assert!(plan
         .commands
@@ -1207,7 +1204,7 @@ fn source_pass() -> GuestInventory {
             file("/sandbox/.editorconfig", 2, 0o600, 1),
             file("/sandbox/.cache/tool/cache.bin", 3, 0o600, 1),
             file("/sandbox/.local/state/app/state.json", 4, 0o600, 1),
-            file("/sandbox/.ssh/id_rsa", 10, 0o600, 1),
+            file("/sandbox/.ssh/id_rsa", "private key".len() as u64, 0o600, 1),
             file("/sandbox/.bashrc", 10, 0o644, 1),
         ],
         checksums: vec![
@@ -1215,6 +1212,7 @@ fn source_pass() -> GuestInventory {
             checksum("/sandbox/.editorconfig", "dotfile"),
             checksum("/sandbox/.cache/tool/cache.bin", "cache"),
             checksum("/sandbox/.local/state/app/state.json", "state"),
+            checksum("/sandbox/.ssh/id_rsa", "private key"),
         ],
     }
 }
@@ -1247,7 +1245,7 @@ fn backup_source_pass() -> GuestInventory {
                 0o600,
                 1,
             ),
-            file("/sandbox/.ssh/id_rsa", 10, 0o600, 1),
+            file("/sandbox/.ssh/id_rsa", "private key".len() as u64, 0o600, 1),
             file("/sandbox/.bashrc", 10, 0o644, 1),
         ],
         checksums: vec![
@@ -1255,6 +1253,7 @@ fn backup_source_pass() -> GuestInventory {
             checksum("/sandbox/.editorconfig", "dotfile"),
             checksum("/sandbox/.cache/tool/cache.bin", "cache"),
             checksum("/sandbox/.local/state/app/state.json", "state"),
+            checksum("/sandbox/.ssh/id_rsa", "private key"),
         ],
     }
 }
@@ -1396,6 +1395,8 @@ fn content_for_checksum(checksum: &GuestChecksum) -> Vec<u8> {
         "same".to_string()
     } else if checksum.path == "/sandbox/project/type-clash" {
         "source type".to_string()
+    } else if checksum.path == "/sandbox/.ssh/id_rsa" {
+        "private key".to_string()
     } else {
         panic!("unexpected backup checksum path: {}", checksum.path);
     };
@@ -1445,9 +1446,12 @@ fn target_with_migration_cases() -> GuestInventory {
     inventory
         .metadata
         .push(file("/sandbox/.bashrc", 10, 0o644, 1));
-    inventory
-        .metadata
-        .push(file("/sandbox/.ssh/id_rsa", 10, 0o600, 1));
+    inventory.metadata.push(file(
+        "/sandbox/.ssh/id_rsa",
+        "private key".len() as u64,
+        0o600,
+        1,
+    ));
     inventory
         .metadata
         .push(file("/sandbox/project/same.txt", 4, 0o644, 1));
@@ -1463,6 +1467,9 @@ fn target_with_migration_cases() -> GuestInventory {
     inventory
         .checksums
         .push(checksum("/sandbox/project/same.txt", "same"));
+    inventory
+        .checksums
+        .push(checksum("/sandbox/.ssh/id_rsa", "private key"));
     inventory
 }
 

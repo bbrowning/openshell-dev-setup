@@ -9,7 +9,7 @@
 - Never infer ownership from a name, physical-name prefix, role, or tier.
 - Make backups target-independent; a backup binds to its exact source instance and archive checksum, not a destination sandbox.
 - Never adopt, mutate, or delete a foreign sandbox through `ods`; foreign sources are read-only backup inputs.
-- Do not add path-specific migration exceptions. Restore planning must be classification- and manifest-driven.
+- Do not add path-specific migration exceptions. Restore planning must be manifest-driven.
 - Update the target design docs whenever a command, invariant, state schema, or migration workflow changes.
 - New lifecycle and migration tests must cover zero, one, and multiple tier1 records, rename/recreate, foreign-source preservation, and exact-instance safety.
 

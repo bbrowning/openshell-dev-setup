@@ -100,7 +100,6 @@ pub struct ExcludedEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExclusionReason {
-    CredentialShaped,
     ManifestManaged,
 }
 
@@ -380,8 +379,6 @@ pub struct ClassificationCounts {
     pub user_created: usize,
     pub manifest_managed: usize,
     pub generated_tool_state: usize,
-    pub credential_shaped: usize,
-    pub excluded: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -390,8 +387,6 @@ pub enum MigrationClassification {
     UserCreated,
     ManifestManaged,
     GeneratedToolState,
-    CredentialShaped,
-    Excluded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1573,14 +1568,6 @@ impl ClassifiedMigrationPlan {
             self.backup_classifications.generated_tool_state
         ));
         output.push_str(&format!(
-            "  Backup credential-shaped: {}\n",
-            self.backup_classifications.credential_shaped
-        ));
-        output.push_str(&format!(
-            "  Backup excluded: {}\n",
-            self.backup_classifications.excluded
-        ));
-        output.push_str(&format!(
             "  Target user-created: {}\n",
             self.target_classifications.user_created
         ));
@@ -1591,14 +1578,6 @@ impl ClassifiedMigrationPlan {
         output.push_str(&format!(
             "  Target generated-tool-state: {}\n",
             self.target_classifications.generated_tool_state
-        ));
-        output.push_str(&format!(
-            "  Target credential-shaped: {}\n",
-            self.target_classifications.credential_shaped
-        ));
-        output.push_str(&format!(
-            "  Target excluded: {}\n",
-            self.target_classifications.excluded
         ));
         output.push_str("Selected restore roots:\n");
         for root in self.selected_restore_roots.iter().take(MAX_HUMAN_ROOTS) {
@@ -3472,9 +3451,6 @@ fn read_inventory_pass(
 }
 
 fn migration_classification(path: &str, rendered_plan: &plan::Plan) -> MigrationClassification {
-    if is_credential_shaped(path) {
-        return MigrationClassification::CredentialShaped;
-    }
     if is_manifest_managed_path(path, rendered_plan) {
         return MigrationClassification::ManifestManaged;
     }
@@ -3671,16 +3647,12 @@ fn classification_counts(records: &[ClassifiedBackupRecord]) -> ClassificationCo
         user_created: 0,
         manifest_managed: 0,
         generated_tool_state: 0,
-        credential_shaped: 0,
-        excluded: 0,
     };
     for record in records {
         match backup_record_classification(record) {
             MigrationClassification::UserCreated => counts.user_created += 1,
             MigrationClassification::ManifestManaged => counts.manifest_managed += 1,
             MigrationClassification::GeneratedToolState => counts.generated_tool_state += 1,
-            MigrationClassification::CredentialShaped => counts.credential_shaped += 1,
-            MigrationClassification::Excluded => counts.excluded += 1,
         }
     }
 
@@ -3732,16 +3704,12 @@ fn target_classification_counts(records: &[ClassifiedTargetRecord]) -> Classific
         user_created: 0,
         manifest_managed: 0,
         generated_tool_state: 0,
-        credential_shaped: 0,
-        excluded: 0,
     };
     for record in records {
         match target_record_classification(record) {
             MigrationClassification::UserCreated => counts.user_created += 1,
             MigrationClassification::ManifestManaged => counts.manifest_managed += 1,
             MigrationClassification::GeneratedToolState => counts.generated_tool_state += 1,
-            MigrationClassification::CredentialShaped => counts.credential_shaped += 1,
-            MigrationClassification::Excluded => counts.excluded += 1,
         }
     }
 
@@ -4164,19 +4132,11 @@ fn excluded_entries(
 }
 
 fn exclusion_reason(path: &str, managed_paths: &BTreeSet<String>) -> Option<ExclusionReason> {
-    if is_credential_shaped(path) {
-        return Some(ExclusionReason::CredentialShaped);
-    }
-
     if managed_paths.contains(path) {
         return Some(ExclusionReason::ManifestManaged);
     }
 
     None
-}
-
-fn is_credential_shaped(path: &str) -> bool {
-    crate::status::is_credential_shaped_guest_path(path)
 }
 
 fn classify_path(path: &str) -> ContentClassification {

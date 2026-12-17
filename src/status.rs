@@ -540,48 +540,6 @@ pub fn expected_vm_image_identity(
     )
 }
 
-pub fn is_credential_shaped_guest_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let file_name = lower.rsplit('/').next().unwrap_or_default();
-    let credential_directories = [
-        ".ssh", ".gnupg", ".aws", ".azure", ".gcloud", ".docker", ".kube",
-    ];
-    if lower
-        .split('/')
-        .any(|component| credential_directories.contains(&component))
-    {
-        return true;
-    }
-
-    let credential_file_names = [
-        ".env",
-        ".git-credentials",
-        ".llm.env",
-        ".netrc",
-        ".npmrc",
-        ".pypirc",
-        "auth.json",
-        "credentials",
-        "credentials.json",
-        "id_ecdsa",
-        "id_ed25519",
-        "id_rsa",
-        "token.json",
-        "token.txt",
-    ];
-    let private_key_extensions = [".key", ".p12", ".pfx"];
-    if credential_file_names.contains(&file_name)
-        || private_key_extensions
-            .iter()
-            .any(|extension| file_name.ends_with(extension))
-        || file_name.starts_with(".env.")
-    {
-        return true;
-    }
-
-    false
-}
-
 fn write_inventory_metadata(
     entry: &GuestInventoryMetadata,
     writer: &mut dyn Write,
