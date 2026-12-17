@@ -1266,7 +1266,10 @@ pub fn restore_preflight(
     let backup_directory = backup_root.join(backup_id);
     let archive_path = backup_directory.join(BACKUP_ARCHIVE_NAME);
     let manifest_path = backup_directory.join(BACKUP_MANIFEST_NAME);
-    let manifest = verify_source_backup(&archive_path, &manifest_path)?;
+    // Read and validate only the small manifest up front; defer archive
+    // verification until after the inexpensive target and identity checks so
+    // an unusable invocation fails fast instead of re-hashing the archive.
+    let manifest = read_source_backup_manifest(&manifest_path).map_err(as_backup_validation)?;
 
     let state = Tier1StateStore::for_home(home)
         .read()
@@ -1310,6 +1313,10 @@ pub fn restore_preflight(
             target.instance_id, target_summary.name, target.gateway_name
         ));
     }
+
+    // The archive integrity check streams and re-hashes the full archive; run
+    // it only after the exact source and target identities are known-good.
+    verify_source_backup_file(&archive_path, &manifest).map_err(as_backup_validation)?;
 
     let findings = classify_source_backup_archive(&archive_path)?;
     let plan_hash = canonical_restore_plan_hash(RestorePlanHashInput {

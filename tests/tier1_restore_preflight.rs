@@ -189,6 +189,46 @@ fn restore_preflight_enforces_exact_instance_and_source_identity() {
     );
 }
 
+#[test]
+fn restore_preflight_fails_fast_on_unmanaged_target_before_archive_verification() {
+    let environment = environment();
+    let inventory = ordinary_inventory();
+    let adapter = build_adapter(
+        &environment,
+        vec![
+            gateway(SOURCE_INSTANCE_ID, "source"),
+            gateway("target-instance", "ods-target"),
+        ],
+    )
+    .with_guest_inventories(
+        SOURCE_INSTANCE_ID,
+        vec![inventory.clone(), inventory.clone(), inventory.clone()],
+    )
+    .with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&inventory));
+    let backup = tier1::backup(
+        environment.home.path(),
+        Tier1BackupSelector::Instance(SOURCE_INSTANCE_ID),
+        &adapter,
+    )
+    .expect("foreign source backup");
+
+    fs::write(&backup.backup.archive_path, b"corrupt").expect("corrupt archive");
+
+    let error = migration::restore_preflight(
+        environment.home.path(),
+        &backup.backup.manifest.backup_id,
+        "foo",
+        &adapter,
+    )
+    .expect_err("unmanaged target must fail closed");
+    assert!(
+        error
+            .to_string()
+            .contains("tier1 sandbox name 'foo' is not managed"),
+        "{error}"
+    );
+}
+
 fn assert_preflight_review(plan: &migration::RestorePreflightPlan) {
     assert_eq!(plan.source_instance_id, SOURCE_INSTANCE_ID);
     assert_eq!(plan.target_instance_id, "target-instance");
