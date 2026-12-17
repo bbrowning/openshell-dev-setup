@@ -408,6 +408,7 @@ fn managed_record(name: &str, gateway_name: &str, instance_id: &str) -> Tier1San
         provider_identities: Vec::new(),
         approved_requests: Vec::new(),
         backup: None,
+        restore: None,
         created_at: timestamp,
         updated_at: timestamp,
     }

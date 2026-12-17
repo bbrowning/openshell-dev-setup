@@ -293,6 +293,7 @@ fn managed_sandbox_with_gateway(name: &str, instance_id: &str, gateway_name: &st
         provider_identities: Vec::new(),
         approved_requests: Vec::new(),
         backup: None,
+        restore: None,
         created_at: timestamp,
         updated_at: timestamp,
     }

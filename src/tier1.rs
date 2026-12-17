@@ -11,7 +11,7 @@ use sha2::{Digest as Sha256Digest, Sha256};
 use crate::execution::{ExecutionContext, ExecutionError, ExecutionOutcome, PlanExecutor};
 use crate::host_state::{
     ApprovedRequest, BackupMetadata, HostStateError, HostStateStore, Provenance, ProviderIdentity,
-    Timestamp, TransactionPhase,
+    RestoreMetadata, Timestamp, TransactionPhase,
 };
 use crate::lifecycle;
 use crate::manifest::{
@@ -160,6 +160,7 @@ pub struct Tier1Sandbox {
     pub provider_identities: Vec<ProviderIdentity>,
     pub approved_requests: Vec<ApprovedRequest>,
     pub backup: Option<BackupMetadata>,
+    pub restore: Option<RestoreMetadata>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -340,6 +341,9 @@ impl Tier1Sandbox {
         }
         if let Some(backup) = &self.backup {
             backup.created_at.validate()?;
+        }
+        if let Some(restore) = &self.restore {
+            restore.created_at.validate()?;
         }
 
         Ok(())
@@ -855,6 +859,7 @@ pub fn create(
                 )?,
                 approved_requests: Vec::new(),
                 backup: None,
+                restore: None,
                 created_at: timestamp,
                 updated_at: timestamp,
             };
@@ -1213,6 +1218,170 @@ pub fn backup(
         instance_id: source_instance_id.clone(),
         backup,
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tier1RestoreSummary {
+    pub backup_id: String,
+    pub backup_hash: Digest,
+    pub archive_sha256: Digest,
+    pub source_instance_id: String,
+    pub source_name: String,
+    pub target_managed_id: String,
+    pub target_name: String,
+    pub target_gateway_name: String,
+    pub target_instance_id: String,
+    pub directories: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub symlinks: u64,
+    pub pinned_skipped: u64,
+    pub plan_hash: Digest,
+    pub verification: Tier1VerificationReport,
+}
+
+impl Tier1RestoreSummary {
+    pub fn human_readable(&self) -> String {
+        let mut output = String::from("ods tier1 restore\n");
+        output.push_str(&format!(
+            "Status: restore applied; verification {}\n",
+            self.verification.status.label()
+        ));
+        output.push_str("Mode: plan-hash-gated; exact-instance target\n");
+        output.push_str("Schema version: 2\n");
+        output.push_str(&format!("Backup ID: {}\n", self.backup_id));
+        output.push_str(&format!("Backup hash: {}\n", self.backup_hash));
+        output.push_str(&format!("Archive SHA-256: {}\n", self.archive_sha256));
+        output.push_str(&format!(
+            "Source instance ID: {}\n",
+            self.source_instance_id
+        ));
+        output.push_str(&format!("Source physical name: {}\n", self.source_name));
+        output.push_str(&format!("Target managed ID: {}\n", self.target_managed_id));
+        output.push_str(&format!("Target logical name: {}\n", self.target_name));
+        output.push_str(&format!(
+            "Target gateway name: {}\n",
+            self.target_gateway_name
+        ));
+        output.push_str(&format!(
+            "Target instance ID: {}\n",
+            self.target_instance_id
+        ));
+        output.push_str(&format!("Directories restored: {}\n", self.directories));
+        output.push_str(&format!("Files restored: {}\n", self.files));
+        output.push_str(&format!("Bytes restored: {}\n", self.bytes));
+        output.push_str(&format!("Symlinks restored: {}\n", self.symlinks));
+        output.push_str(&format!(
+            "Pinned files skipped: {} (target-managed, untouched)\n",
+            self.pinned_skipped
+        ));
+        output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
+        output.push_str(&self.verification.human_readable());
+
+        output
+    }
+}
+
+pub fn restore(
+    repository_root: &Path,
+    templates: &Tier1TemplateManifest,
+    host_config: &HostConfig,
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    backup_id: &str,
+    target_name: &str,
+    plan_hash: &Digest,
+) -> Result<Tier1RestoreSummary, Tier1Error> {
+    // Recompute and fully re-verify the restore plan before any write; the
+    // operator-accepted plan hash must match or restore fails closed.
+    let plan = migration::restore_plan(repository_root, home, backup_id, target_name, adapter)?;
+    if &plan.plan_hash != plan_hash {
+        return invalid_lifecycle(format!(
+            "the supplied plan hash {plan_hash} does not match the restore plan {}; restore was not started",
+            plan.plan_hash
+        ));
+    }
+    let counts = migration::restore_apply(home, &plan, adapter)?;
+    adapter.sync_guest(&plan.target_instance_id)?;
+
+    // Record the backup and the accepted restore plan before verification so
+    // tier1 state is truthful even if verification reports drift.
+    let timestamp = Timestamp::now()?;
+    let recorded = record_restore(home, &plan, timestamp);
+    if let Err(error) = recorded {
+        return invalid_lifecycle(format!(
+            "restore was applied to '{target_name}' but recording the restore in tier1 state failed: {error}; inspect 'ods t1 show --name {target_name}' and rerun 'ods t1 restore' once state is healthy"
+        ));
+    }
+
+    let verification = verify(
+        repository_root,
+        templates,
+        host_config,
+        home,
+        adapter,
+        target_name,
+    )?;
+
+    Ok(Tier1RestoreSummary {
+        backup_id: plan.backup_id,
+        backup_hash: plan.backup_hash,
+        archive_sha256: plan.archive_sha256,
+        source_instance_id: plan.source_instance_id,
+        source_name: plan.source_name,
+        target_managed_id: plan.target_managed_id,
+        target_name: plan.target_name,
+        target_gateway_name: plan.target_gateway_name,
+        target_instance_id: plan.target_instance_id,
+        directories: counts.directories,
+        files: counts.files,
+        bytes: counts.bytes,
+        symlinks: counts.symlinks,
+        pinned_skipped: counts.pinned_skipped,
+        plan_hash: plan.plan_hash,
+        verification,
+    })
+}
+
+fn record_restore(
+    home: &Path,
+    plan: &migration::RestorePlan,
+    timestamp: Timestamp,
+) -> Result<(), Tier1Error> {
+    let store = Tier1StateStore::for_home(home);
+    let _guard = store.inner.try_acquire_mutation_lock()?;
+    let mut state = store.read()?.ok_or_else(|| Tier1Error::NameNotFound {
+        name: plan.target_name.clone(),
+    })?;
+    let target = state
+        .sandboxes
+        .iter_mut()
+        .find(|candidate| candidate.managed_id == plan.target_managed_id)
+        .ok_or_else(|| Tier1Error::ManagedIdNotFound {
+            managed_id: plan.target_managed_id.clone(),
+        })?;
+    if target.name != plan.target_name
+        || target.gateway_name != plan.target_gateway_name
+        || target.instance_id != plan.target_instance_id
+    {
+        return invalid_lifecycle(
+            "the managed restore target record changed before the restore was recorded",
+        );
+    }
+    target.backup = Some(BackupMetadata {
+        backup_id: plan.backup_id.clone(),
+        checksum: plan.archive_sha256.clone(),
+        created_at: timestamp,
+    });
+    target.restore = Some(RestoreMetadata {
+        backup_id: plan.backup_id.clone(),
+        plan_hash: plan.plan_hash.clone(),
+        created_at: timestamp,
+    });
+    target.updated_at = timestamp;
+    store.write(&state)?;
+
+    Ok(())
 }
 
 #[derive(Serialize)]

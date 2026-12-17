@@ -734,6 +734,7 @@ fn managed_record(
         provider_identities: Vec::new(),
         approved_requests: Vec::new(),
         backup: None,
+        restore: None,
         created_at: timestamp,
         updated_at: timestamp,
     }

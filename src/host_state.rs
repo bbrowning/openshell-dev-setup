@@ -106,6 +106,14 @@ pub struct BackupMetadata {
     pub created_at: Timestamp,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreMetadata {
+    pub backup_id: String,
+    pub plan_hash: Digest,
+    pub created_at: Timestamp,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd)]
 #[serde(deny_unknown_fields)]
 pub struct Timestamp {

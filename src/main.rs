@@ -175,6 +175,18 @@ enum Tier1Command {
         #[arg(long)]
         target_name: String,
     },
+    /// Restore a source backup into the exact managed restore target
+    Restore {
+        /// Exact source backup ID
+        #[arg(long)]
+        backup: String,
+        /// Exact managed logical sandbox name
+        #[arg(long)]
+        target_name: String,
+        /// Operator-accepted plan hash from 'ods t1 preflight'
+        #[arg(long)]
+        plan_hash: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
@@ -187,7 +199,7 @@ fn main() {
     let cli = Cli::parse();
 
     if let Err(message) = run(cli) {
-        if message.starts_with("ods tier1 verify\n") {
+        if message.starts_with("ods tier1 verify\n") || message.starts_with("ods tier1 restore\n") {
             eprint!("{message}");
             std::process::exit(1);
         }
@@ -440,6 +452,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 backup,
                 target_name,
             } => run_restore_preflight(&backup, &target_name).map(|output| print!("{output}")),
+            Tier1Command::Restore {
+                backup,
+                target_name,
+                plan_hash,
+            } => run_restore(&backup, &target_name, &plan_hash).map(|output| print!("{output}")),
         },
     }
 }
@@ -818,6 +835,47 @@ fn backup_failure(
     )
 }
 
+fn run_restore(backup_id: &str, target_name: &str, plan_hash: &str) -> Result<String, String> {
+    let plan_hash = Digest::try_from(plan_hash.to_string()).map_err(|error| error.to_string())?;
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let repository_root = std::env::current_dir().map_err(|_| {
+        "Failed to run the tier1 restore.\nReason: the current working directory is unavailable.\nFix: rerun the command from an accessible working directory.\n"
+            .to_string()
+    })?;
+    let templates = tier1::Tier1TemplateManifest::load_transitional(&repository_root)
+        .map_err(|error| format!("Failed to run the tier1 restore.\nRepository: {}\nReason: {error}\nFix: rerun the command from the profile repository used to create the target.\n", repository_root.display()))?;
+    let adapter = status::RealOpenShell::with_vm_and_root(
+        "openshell",
+        host_config.vm.clone(),
+        &repository_root,
+    );
+    let summary = tier1::restore(
+        &repository_root,
+        &templates,
+        &host_config,
+        &home,
+        &adapter,
+        backup_id,
+        target_name,
+        &plan_hash,
+    )
+    .map_err(|error| {
+        format!(
+            "Failed to restore the tier1 backup.\nRepository: {}\nState: {}\nReason: {error}\nFix: resolve the reported backup, plan hash, or exact target issue; restore does not use an ODS profile.\n",
+            repository_root.display(),
+            home.join(".local/state/ods/state.yaml").display()
+        )
+    })?;
+    let output = summary.human_readable();
+
+    if summary.verification.status != tier1::Tier1VerificationStatus::Healthy {
+        return Err(output);
+    }
+
+    Ok(output)
+}
+
 fn run_restore_preflight(backup_id: &str, target_name: &str) -> Result<String, String> {
     let home = home_directory()?;
     let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
@@ -1118,6 +1176,43 @@ mod tests {
             "foreign-instance-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         );
         assert_eq!(target_name, "tier");
+    }
+
+    #[test]
+    fn restore_requires_backup_target_name_and_plan_hash() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "restore",
+            "--backup",
+            "foreign-instance-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--target-name",
+            "tier",
+            "--plan-hash",
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        ])
+        .expect("restore command should parse");
+        let Command::T1 {
+            command:
+                Tier1Command::Restore {
+                    backup,
+                    target_name,
+                    plan_hash,
+                },
+        } = cli.command
+        else {
+            panic!("expected restore command");
+        };
+
+        assert_eq!(
+            backup,
+            "foreign-instance-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(target_name, "tier");
+        assert_eq!(
+            plan_hash,
+            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        );
     }
 
     #[test]

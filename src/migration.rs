@@ -1224,6 +1224,35 @@ pub fn restore_preflight(
     target_name: &str,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<RestorePreflightPlan, MigrationError> {
+    let plan = restore_plan(repository_root, home, backup_id, target_name, adapter)?;
+    Ok(RestorePreflightPlan {
+        schema_version: plan.schema_version,
+        backup_id: plan.backup_id,
+        backup_hash: plan.backup_hash,
+        archive_sha256: plan.archive_sha256,
+        source_instance_id: plan.source_instance_id,
+        source_name: plan.source_name,
+        target_managed_id: plan.target_managed_id,
+        target_name: plan.target_name,
+        target_gateway_name: plan.target_gateway_name,
+        target_instance_id: plan.target_instance_id,
+        target_manifest_digest: plan.target_manifest_digest,
+        target_template_digest: plan.target_template_digest,
+        target_creation_plan_hash: plan.target_creation_plan_hash,
+        review: plan.review,
+        review_path: plan.review_path,
+        pinned_identical: plan.pinned_identical,
+        plan_hash: plan.plan_hash,
+    })
+}
+
+pub(crate) fn restore_plan(
+    repository_root: &Path,
+    home: &Path,
+    backup_id: &str,
+    target_name: &str,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<RestorePlan, MigrationError> {
     validate_backup_id(backup_id)?;
     let backup_root = ensure_fixed_backup_root(home)?;
     let backup_directory = backup_root.join(backup_id);
@@ -1233,6 +1262,7 @@ pub fn restore_preflight(
     // verification until after the inexpensive target and identity checks so
     // an unusable invocation fails fast instead of re-hashing the archive.
     let manifest = read_source_backup_manifest(&manifest_path).map_err(as_backup_validation)?;
+    let backup_manifest = manifest.clone();
 
     let state = Tier1StateStore::for_home(home)
         .read()
@@ -1279,7 +1309,10 @@ pub fn restore_preflight(
 
     // The archive integrity check streams and re-hashes the full archive; run
     // it only after the exact source and target identities are known-good.
-    verify_source_backup_file(&archive_path, &manifest).map_err(as_backup_validation)?;
+    // The same pass collects the archive entry metadata restore execution
+    // needs, so restore performs no additional full archive read.
+    let records = verify_source_backup_file_collecting(&archive_path, &manifest)
+        .map_err(as_backup_validation)?;
 
     let templates = Tier1TemplateManifest::load_transitional(repository_root).map_err(|error| {
         MigrationError::Validation {
@@ -1304,6 +1337,10 @@ pub fn restore_preflight(
         ));
     }
     let managed_digests = managed_guest_digests(&templates);
+    let managed_paths = managed_digests
+        .keys()
+        .cloned()
+        .collect::<BTreeSet<String>>();
     let checksums_path = backup_directory.join(&manifest.checksums_name);
     let backup_digests = backup_regular_file_digests(&checksums_path, &managed_digests)?;
     let mut collisions = Vec::new();
@@ -1356,7 +1393,26 @@ pub fn restore_preflight(
         .join(SOURCE_REVIEW_NAME);
     write_restore_review(&review_path, &review)?;
 
-    Ok(RestorePreflightPlan {
+    let mut skipped_pinned = 0_u64;
+    let restore_files = records
+        .files
+        .into_iter()
+        .filter(|record| {
+            if managed_paths.contains(record.path.as_ref()) {
+                skipped_pinned += 1;
+                false
+            } else {
+                true
+            }
+        })
+        .collect::<Vec<_>>();
+    let restore_symlinks = restore_symlink_records(
+        &backup_directory.join(&backup_manifest.inventory_name),
+        &managed_paths,
+        &mut skipped_pinned,
+    )?;
+
+    Ok(RestorePlan {
         schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
         backup_id: manifest.backup_id,
         backup_hash: manifest.backup_hash,
@@ -1374,13 +1430,20 @@ pub fn restore_preflight(
         review_path,
         pinned_identical,
         plan_hash,
+        manifest: backup_manifest,
+        backup_directory,
+        managed_paths,
+        directories: records.directories,
+        files: restore_files,
+        symlinks: restore_symlinks,
+        skipped_pinned,
     })
 }
 
 impl RestorePreflightPlan {
     pub fn human_readable(&self) -> String {
         let mut output = String::from("ods tier1 preflight\n");
-        output.push_str("Status: reviewed; restore is not implemented\n");
+        output.push_str("Status: reviewed; ready for restore\n");
         output.push_str("Mode: read-only source; exact-instance target planning\n");
         output.push_str(&format!("Schema version: {}\n", self.schema_version));
         output.push_str(&format!("Backup ID: {}\n", self.backup_id));
@@ -1426,11 +1489,572 @@ impl RestorePreflightPlan {
         output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
         output.push_str("Commands: 0\n");
         output.push_str(
-            "Next action: collisions preserve the managed target; accept the plan hash before restore implementation.\n",
+            "Next action: collisions preserve the managed target; accept the plan hash and run 'ods t1 restore --backup <backup-id> --target-name <name> --plan-hash <plan-hash>'.\n",
         );
 
         output
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreRecordMeta {
+    pub path: GuestPath,
+    pub mode: u32,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreSymlinkMeta {
+    pub path: GuestPath,
+    pub mode: u32,
+    pub target: String,
+}
+
+#[derive(Debug, Default)]
+struct SourceArchiveRecords {
+    directories: Vec<RestoreRecordMeta>,
+    files: Vec<RestoreRecordMeta>,
+}
+
+pub(crate) struct RestorePlan {
+    pub schema_version: u32,
+    pub backup_id: String,
+    pub backup_hash: Digest,
+    pub archive_sha256: Digest,
+    pub source_instance_id: String,
+    pub source_name: String,
+    pub target_managed_id: String,
+    pub target_name: String,
+    pub target_gateway_name: String,
+    pub target_instance_id: String,
+    pub target_manifest_digest: Digest,
+    pub target_template_digest: Digest,
+    pub target_creation_plan_hash: Option<Digest>,
+    pub review: Vec<RestoreReviewEntry>,
+    pub review_path: PathBuf,
+    pub pinned_identical: usize,
+    pub plan_hash: Digest,
+    pub manifest: SourceBackupManifest,
+    pub backup_directory: PathBuf,
+    pub managed_paths: BTreeSet<String>,
+    pub directories: Vec<RestoreRecordMeta>,
+    pub files: Vec<RestoreRecordMeta>,
+    pub symlinks: Vec<RestoreSymlinkMeta>,
+    pub skipped_pinned: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreCounts {
+    pub directories: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub symlinks: u64,
+    pub pinned_skipped: u64,
+}
+
+enum RestoreEntryKind {
+    Directory,
+    File,
+    Symlink,
+}
+
+fn restore_prefixes(path: &str) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    let mut current = BACKUP_SOURCE_ROOT.to_string();
+    for component in path[BACKUP_SOURCE_ROOT.len()..]
+        .split('/')
+        .filter(|part| !part.is_empty())
+    {
+        let next = format!("{current}/{component}");
+        if next.len() == path.len() {
+            break;
+        }
+        prefixes.push(next.clone());
+        current = next;
+    }
+    prefixes
+}
+
+fn restore_symlink_records(
+    inventory_path: &Path,
+    managed_paths: &BTreeSet<String>,
+    skipped_pinned: &mut u64,
+) -> Result<Vec<RestoreSymlinkMeta>, MigrationError> {
+    let file = File::open(inventory_path)?;
+    let mut reader = BufReader::new(file);
+    let mut previous_path = Option::<String>::None;
+    let mut symlinks = Vec::new();
+    while let Some(entry) = read_metadata_record(&mut reader, &mut previous_path)? {
+        if entry.file_type != 'l' {
+            continue;
+        }
+        if managed_paths.contains(&entry.path) {
+            *skipped_pinned += 1;
+            continue;
+        }
+        symlinks.push(RestoreSymlinkMeta {
+            path: GuestPath::try_from(entry.path)?,
+            mode: entry.mode,
+            target: entry.link_target,
+        });
+    }
+
+    Ok(symlinks)
+}
+
+fn check_restore_topology(
+    plan: &RestorePlan,
+    target_kind: &BTreeMap<String, char>,
+) -> Result<(), MigrationError> {
+    let directories: BTreeSet<&str> = plan
+        .directories
+        .iter()
+        .map(|record| record.path.as_ref())
+        .collect();
+    let files: BTreeSet<&str> = plan
+        .files
+        .iter()
+        .map(|record| record.path.as_ref())
+        .collect();
+    let symlinks: BTreeSet<&str> = plan
+        .symlinks
+        .iter()
+        .map(|record| record.path.as_ref())
+        .collect();
+    for overlap in directories
+        .intersection(&files)
+        .chain(directories.intersection(&symlinks))
+        .chain(files.intersection(&symlinks))
+    {
+        return invalid(format!(
+            "restore records contain a duplicate path: {overlap}"
+        ));
+    }
+
+    let check = |path: &str, kind: RestoreEntryKind| -> Result<(), MigrationError> {
+        for prefix in restore_prefixes(path) {
+            if directories.contains(prefix.as_str()) {
+                continue;
+            }
+            if let Some(&target) = target_kind.get(&prefix) {
+                if target == 'd' {
+                    continue;
+                }
+                if target == 'l' {
+                    return invalid(format!(
+                        "restore path '{path}' traverses the target symlink '{prefix}'"
+                    ));
+                }
+                return invalid(format!(
+                    "restore path '{path}' has a non-directory parent in the target: '{prefix}'"
+                ));
+            }
+            if files.contains(prefix.as_str()) {
+                return invalid(format!(
+                    "restore path '{path}' traverses a restored file '{prefix}'"
+                ));
+            }
+            if symlinks.contains(prefix.as_str()) {
+                return invalid(format!(
+                    "restore path '{path}' traverses a restored symlink '{prefix}'"
+                ));
+            }
+            return invalid(format!(
+                "restore path '{path}' is missing its parent directory '{prefix}'"
+            ));
+        }
+        match (kind, target_kind.get(path)) {
+            (RestoreEntryKind::Directory, Some(&target)) if target != 'd' => invalid(format!(
+                "restore would place a directory at '{path}' where the target has a non-directory"
+            )),
+            (RestoreEntryKind::File, Some(&target))
+            | (RestoreEntryKind::Symlink, Some(&target))
+                if target == 'd' =>
+            {
+                invalid(format!(
+                    "restore would replace the target directory '{path}' with a non-directory"
+                ))
+            }
+            _ => Ok(()),
+        }
+    };
+    for record in &plan.directories {
+        check(record.path.as_ref(), RestoreEntryKind::Directory)?;
+    }
+    for record in &plan.files {
+        check(record.path.as_ref(), RestoreEntryKind::File)?;
+    }
+    for record in &plan.symlinks {
+        check(record.path.as_ref(), RestoreEntryKind::Symlink)?;
+    }
+
+    Ok(())
+}
+
+pub(crate) fn restore_apply(
+    home: &Path,
+    plan: &RestorePlan,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<RestoreCounts, MigrationError> {
+    // Revalidate the exact managed target record and the gateway identity
+    // before any write; the logical name alone never authorizes a mutation.
+    let state = Tier1StateStore::for_home(home)
+        .read()
+        .map_err(|error| MigrationError::Validation {
+            message: error.to_string(),
+        })?
+        .unwrap_or_else(Tier1State::empty);
+    let target = state
+        .sandboxes
+        .iter()
+        .find(|candidate| candidate.managed_id == plan.target_managed_id)
+        .ok_or_else(|| MigrationError::Validation {
+            message: format!(
+                "the managed restore target '{}' is no longer present in tier1 state",
+                plan.target_managed_id
+            ),
+        })?;
+    if target.name != plan.target_name
+        || target.gateway_name != plan.target_gateway_name
+        || target.instance_id != plan.target_instance_id
+    {
+        return invalid(
+            "the managed restore target record changed after the restore plan was computed",
+        );
+    }
+    if target.transaction_phase != TransactionPhase::Complete {
+        return invalid(format!(
+            "sandbox '{}' is in an incomplete transaction phase",
+            target.name
+        ));
+    }
+    let summaries = adapter.list_sandboxes()?;
+    crate::status::validate_gateway_summaries(&summaries).map_err(|error| {
+        MigrationError::Validation {
+            message: format!("{error:?}"),
+        }
+    })?;
+    let target_summary = require_exact_sandbox(&summaries, &plan.target_instance_id)?;
+    if target_summary.name != plan.target_gateway_name {
+        return invalid(format!(
+            "restore target '{}' has physical name '{}' instead of '{}'",
+            target_summary.id, target_summary.name, plan.target_gateway_name
+        ));
+    }
+
+    // Topology precheck against the live target inventory: no restore path
+    // may traverse a target or restored symlink or a non-directory parent,
+    // no restore directory may land on a target non-directory, and no
+    // restore file or symlink may land on a target directory. Runs before
+    // any guest write.
+    let target_entries = adapter.read_guest_inventory_metadata(&plan.target_instance_id)?;
+    let mut target_kind = BTreeMap::<String, char>::new();
+    for entry in &target_entries {
+        validate_inventory_path(&entry.path)?;
+        if target_kind
+            .insert(entry.path.clone(), entry.file_type)
+            .is_some()
+        {
+            return invalid(format!(
+                "target inventory contains a duplicate path: {}",
+                entry.path
+            ));
+        }
+    }
+    check_restore_topology(plan, &target_kind)?;
+
+    let archive_path = plan.backup_directory.join(&plan.manifest.archive_name);
+
+    // Phase 1 uploads the already-verified archive and extracts it inside the
+    // guest. The gateway exec stdin pipe is capped at a few MiB, so streaming
+    // is impossible; the upload lands at a backup-derived path under /sandbox,
+    // is re-hashed in the guest before extraction, and is always removed
+    // afterwards. Pinned managed files and the source root are excluded from
+    // the extraction so the target-managed files stay untouched.
+    let short_hash = plan
+        .archive_sha256
+        .as_ref()
+        .strip_prefix("sha256:")
+        .unwrap_or_default()
+        .chars()
+        .take(16)
+        .collect::<String>();
+    let temp_basename = format!(".ods-restore-{short_hash}.tar");
+    let temp_remote = format!("/sandbox/{temp_basename}");
+    let temp_path =
+        GuestPath::try_from(temp_remote.clone()).map_err(|error| MigrationError::Validation {
+            message: error.to_string(),
+        })?;
+    if plan
+        .directories
+        .iter()
+        .map(|record| &record.path)
+        .chain(plan.files.iter().map(|record| &record.path))
+        .chain(plan.symlinks.iter().map(|record| &record.path))
+        .any(|path| path == &temp_path)
+    {
+        return invalid(format!(
+            "the backup contains a restore staging path at '{temp_remote}'; refusing to restore"
+        ));
+    }
+    let df_output = adapter.exec_guest(
+        &plan.target_instance_id,
+        &[
+            "df".to_string(),
+            "--output=avail".to_string(),
+            "-k".to_string(),
+            "/sandbox".to_string(),
+        ],
+    )?;
+    let available_kib = parse_df_avail_kib(&df_output)?;
+    let needed_bytes = plan
+        .manifest
+        .archive_size
+        .saturating_mul(2)
+        .saturating_add(512 * 1024 * 1024);
+    if available_kib.saturating_mul(1024) < needed_bytes {
+        return invalid(format!(
+            "the target lacks free space in /sandbox to restore: need about {} MiB for the staged archive and the extracted content, have about {} MiB",
+            needed_bytes / (1024 * 1024),
+            available_kib.saturating_mul(1024) / (1024 * 1024)
+        ));
+    }
+    let mut excludes = Vec::new();
+    for path in &plan.managed_paths {
+        let Some(relative) = path.strip_prefix("/sandbox/") else {
+            continue;
+        };
+        excludes.push(format!("./{relative}"));
+        excludes.push(relative.to_string());
+    }
+    excludes.push(format!("./{temp_basename}"));
+    excludes.push(temp_basename.clone());
+    let manifest_hex = plan
+        .archive_sha256
+        .as_ref()
+        .strip_prefix("sha256:")
+        .unwrap_or_default()
+        .to_string();
+    stage_extract_in_guest(
+        adapter,
+        StagedExtract {
+            target_instance_id: &plan.target_instance_id,
+            local_path: &archive_path,
+            remote_path: &temp_remote,
+            expected_sha256_hex: &manifest_hex,
+            excludes,
+            label: "the staged archive",
+        },
+    )?;
+
+    let mut counts = RestoreCounts {
+        directories: 0,
+        files: 0,
+        bytes: 0,
+        symlinks: 0,
+        pinned_skipped: plan.skipped_pinned,
+    };
+    counts.directories = plan.directories.len() as u64;
+    counts.files = plan.files.len() as u64;
+    counts.bytes = plan.files.iter().map(|record| record.size).sum();
+
+    // Phase 2 recreates the recorded symlinks last, so the extraction never
+    // writes through a restored symlink. The symlink archive is staged with
+    // the same upload path as the restore archive; the gateway exec stdin
+    // pipe is capped at a few MiB.
+    if !plan.symlinks.is_empty() {
+        let mut staged = tempfile::NamedTempFile::new().map_err(MigrationError::Io)?;
+        pump_symlink_archive(&plan.symlinks, staged.as_file_mut())?;
+        let staged_hex = format!(
+            "{:x}",
+            Sha256::digest(fs::read(staged.path()).map_err(MigrationError::Io)?)
+        );
+        let links_basename = format!(".ods-restore-{short_hash}-links.tar");
+        let links_remote = format!("/sandbox/{links_basename}");
+        let links_path = GuestPath::try_from(links_remote.clone()).map_err(|error| {
+            MigrationError::Validation {
+                message: error.to_string(),
+            }
+        })?;
+        if plan
+            .directories
+            .iter()
+            .map(|record| &record.path)
+            .chain(plan.files.iter().map(|record| &record.path))
+            .chain(plan.symlinks.iter().map(|record| &record.path))
+            .any(|path| path == &links_path)
+        {
+            return invalid(format!(
+                "the backup contains a restore staging path at '{links_remote}'; refusing to restore"
+            ));
+        }
+        stage_extract_in_guest(
+            adapter,
+            StagedExtract {
+                target_instance_id: &plan.target_instance_id,
+                local_path: staged.path(),
+                remote_path: &links_remote,
+                expected_sha256_hex: &staged_hex,
+                excludes: vec![format!("./{links_basename}"), links_basename.clone()],
+                label: "the staged symlink archive",
+            },
+        )?;
+        counts.symlinks = plan.symlinks.len() as u64;
+    }
+
+    Ok(counts)
+}
+
+struct StagedExtract<'a> {
+    target_instance_id: &'a str,
+    local_path: &'a Path,
+    remote_path: &'a str,
+    expected_sha256_hex: &'a str,
+    excludes: Vec<String>,
+    label: &'a str,
+}
+
+fn stage_extract_in_guest(
+    adapter: &dyn crate::status::OpenShellAdapter,
+    staged: StagedExtract,
+) -> Result<(), MigrationError> {
+    adapter.upload_file(
+        staged.target_instance_id,
+        staged.local_path,
+        staged.remote_path,
+    )?;
+    let remove_staged = |adapter: &dyn crate::status::OpenShellAdapter| {
+        let _ = adapter.exec_guest(
+            staged.target_instance_id,
+            &[
+                "/usr/bin/rm".to_string(),
+                "-f".to_string(),
+                staged.remote_path.to_string(),
+            ],
+        );
+    };
+    let remote_sum = adapter.exec_guest(
+        staged.target_instance_id,
+        &[
+            "/usr/bin/sha256sum".to_string(),
+            staged.remote_path.to_string(),
+        ],
+    );
+    let remote_sum = match remote_sum {
+        Ok(output) => output,
+        Err(error) => {
+            remove_staged(adapter);
+            return Err(error.into());
+        }
+    };
+    let remote_hex = remote_sum
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    if remote_hex != staged.expected_sha256_hex {
+        remove_staged(adapter);
+        return invalid(format!(
+            "the sha256 of {} {remote_hex} does not match the expected sha256 {}; the restore was not applied",
+            staged.label, staged.expected_sha256_hex
+        ));
+    }
+    // Normalize a leading "./" away from every member (member spellings vary
+    // between tar implementations); the source root member becomes empty and
+    // is skipped, so the target's /sandbox directory keeps its own mode.
+    // Exclude patterns match the stored member names.
+    let mut extract_args = vec![
+        "/usr/bin/tar".to_string(),
+        "--extract".to_string(),
+        "--preserve-permissions".to_string(),
+        "--no-same-owner".to_string(),
+        "--delay-directory-restore".to_string(),
+        "--anchored".to_string(),
+        "--transform".to_string(),
+        r"s|^\./||".to_string(),
+    ];
+    for member in &staged.excludes {
+        extract_args.push("--exclude".to_string());
+        extract_args.push(member.clone());
+    }
+    extract_args.push("--file".to_string());
+    extract_args.push(staged.remote_path.to_string());
+    extract_args.push("-C".to_string());
+    extract_args.push("/sandbox".to_string());
+    let extract_result = adapter.exec_guest(staged.target_instance_id, &extract_args);
+    // The staged archive is removed whatever happened during extraction.
+    let remove_result = adapter.exec_guest(
+        staged.target_instance_id,
+        &[
+            "/usr/bin/rm".to_string(),
+            "-f".to_string(),
+            staged.remote_path.to_string(),
+        ],
+    );
+    match (extract_result, remove_result) {
+        (Err(error), Err(remove_error)) => {
+            return invalid(format!(
+                "{error}; {} could not be removed: {remove_error}",
+                staged.label
+            ));
+        }
+        (Err(error), Ok(_)) => return Err(error.into()),
+        (Ok(_), Err(remove_error)) => {
+            return invalid(format!(
+                "the restore completed but removing {} from the target failed: {remove_error}",
+                staged.remote_path
+            ));
+        }
+        (Ok(_), Ok(_)) => {}
+    }
+
+    Ok(())
+}
+
+fn parse_df_avail_kib(output: &str) -> Result<u64, MigrationError> {
+    let line = output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| MigrationError::Validation {
+            message: "the guest df output was empty".to_string(),
+        })?;
+    line.parse::<u64>().map_err(|_| MigrationError::Validation {
+        message: format!("the guest df output is not a number: '{line}'"),
+    })
+}
+
+fn pump_symlink_archive(
+    symlinks: &[RestoreSymlinkMeta],
+    writer: &mut dyn Write,
+) -> Result<(), MigrationError> {
+    let mut builder = tar::Builder::new(writer);
+    for symlink in symlinks {
+        let relative = symlink
+            .path
+            .as_ref()
+            .strip_prefix("/sandbox/")
+            .ok_or_else(|| MigrationError::Validation {
+                message: format!(
+                    "restore symlink path is outside /sandbox: {}",
+                    symlink.path.as_ref()
+                ),
+            })?;
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(symlink.mode);
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        builder
+            .append_link(&mut header, relative, Path::new(&symlink.target))
+            .map_err(MigrationError::Io)?;
+    }
+    builder.into_inner()?;
+
+    Ok(())
 }
 
 fn as_backup_validation(error: MigrationError) -> MigrationError {
@@ -2823,6 +3447,13 @@ fn verify_source_backup_file(
     archive_path: &Path,
     manifest: &SourceBackupManifest,
 ) -> Result<(), MigrationError> {
+    verify_source_backup_file_collecting(archive_path, manifest).map(|_| ())
+}
+
+fn verify_source_backup_file_collecting(
+    archive_path: &Path,
+    manifest: &SourceBackupManifest,
+) -> Result<SourceArchiveRecords, MigrationError> {
     let metadata = fs::symlink_metadata(archive_path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return invalid("source backup archive must be a regular file, not a symlink");
@@ -2853,7 +3484,15 @@ fn verify_source_backup_file(
         &manifest.checksums_sha256,
         manifest.checksums_size,
     )?;
-    verify_source_backup_archive(archive_path, manifest, &inventory_path, &checksums_path)
+    let mut records = SourceArchiveRecords::default();
+    verify_source_backup_archive(
+        archive_path,
+        manifest,
+        &inventory_path,
+        &checksums_path,
+        Some(&mut records),
+    )?;
+    Ok(records)
 }
 
 fn verify_source_backup_archive(
@@ -2861,6 +3500,7 @@ fn verify_source_backup_archive(
     manifest: &SourceBackupManifest,
     inventory_path: &Path,
     checksums_path: &Path,
+    mut records: Option<&mut SourceArchiveRecords>,
 ) -> Result<(), MigrationError> {
     validate_source_backup_manifest(manifest)?;
     let counts = validate_inventory_pass(inventory_path, checksums_path)?;
@@ -2922,6 +3562,15 @@ fn verify_source_backup_archive(
                         source.path
                     ));
                 }
+                if let Some(records) = records.as_mut() {
+                    if source.path != BACKUP_SOURCE_ROOT {
+                        records.directories.push(RestoreRecordMeta {
+                            path: GuestPath::try_from(source.path.clone())?,
+                            mode,
+                            size: 0,
+                        });
+                    }
+                }
             }
             tar::EntryType::Regular => {
                 if source.file_type != 'f' {
@@ -2942,6 +3591,13 @@ fn verify_source_backup_archive(
                         "source backup archive file mode differs: {}",
                         source.path
                     ));
+                }
+                if let Some(records) = records.as_mut() {
+                    records.files.push(RestoreRecordMeta {
+                        path: GuestPath::try_from(source.path.clone())?,
+                        mode,
+                        size,
+                    });
                 }
                 let digest = entry_sha256(&mut entry, size)?;
                 let Some(checksum) =

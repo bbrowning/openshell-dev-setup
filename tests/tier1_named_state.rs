@@ -107,6 +107,7 @@ fn records_can_be_renamed_and_the_freed_name_can_be_recreated() {
         provider_identities: Vec::new(),
         approved_requests: Vec::new(),
         backup: None,
+        restore: None,
         created_at: timestamp(),
         updated_at: timestamp(),
     };
@@ -165,6 +166,7 @@ fn state_indexes_fail_closed_on_duplicate_names_instances_and_managed_ids() {
         provider_identities: Vec::new(),
         approved_requests: Vec::new(),
         backup: None,
+        restore: None,
         created_at: timestamp(),
         updated_at: timestamp(),
     };
@@ -216,6 +218,7 @@ fn name_lookup_fails_closed_on_ambiguity() {
         provider_identities: Vec::new(),
         approved_requests: Vec::new(),
         backup: None,
+        restore: None,
         created_at: timestamp(),
         updated_at: timestamp(),
     };

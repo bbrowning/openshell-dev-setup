@@ -10,15 +10,15 @@ fixed `default`/`test` role pair with an experimental foreign-to-`default` migra
 legacy migration path is not the target.** Do not extend it with more path-specific exceptions.
 
 The historical gate scripts and progress ledgers were removed so this document is the single
-source of truth. The named state and CLI vertical slice is implemented; the migration runbook is
-still blocked by restore and managed exact-ID deletion.
+source of truth. The named state and CLI vertical slice is implemented; the migration runbook
+still lacks managed exact-ID deletion.
 
 The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
 It supports zero, one, or many tier1 records and the named lifecycle commands `list`, `show`,
-`create`, `rename`, `verify`, `reconcile`, `backup`, and `preflight`. Schema-v1 host state is
-unsupported. The fixed-role plan, resume, delete, and migration commands remain legacy transition
-tools and are not used by the named model. Profile-free source-only backup and restore preflight
-are implemented; restore and managed exact-ID deletion are not implemented.
+`create`, `rename`, `verify`, `reconcile`, `backup`, `preflight`, and `restore`. Schema-v1 host
+state is unsupported. The fixed-role plan, resume, delete, and migration commands remain legacy
+transition tools and are not used by the named model. Profile-free source-only backup and restore
+preflight and plan-hash-gated restore are implemented; managed exact-ID deletion is not.
 
 ## Profile selection
 
@@ -32,9 +32,9 @@ During the transition, a development profile may contain the checked-in schema-v
 `ods.lock.yaml`; named commands roll that manifest up to one tier1 template. This manifest
 transition does not make schema-v1 host state acceptable.
 
-`backup` and `preflight` are profile-free. A profile describes the managed target and is selected
-when creating, verifying, or reconciling that target; restore preflight uses the exact target
-record in schema-v2 host state rather than a profile.
+`backup`, `preflight`, and `restore` are profile-free. A profile describes the managed target and
+is selected when creating, verifying, or reconciling that target; restore preflight and restore use
+the exact target record in schema-v2 host state rather than a profile.
 
 ## Core model
 
@@ -64,8 +64,8 @@ sandboxes:
     resolved_image_digest: sha256:...
 ```
 
-Every record also carries provider identities, approved requests, backup metadata where present,
-and creation/update timestamps. The internal `managed_id` is `t1_` followed by 64 lowercase
+Every record also carries provider identities, approved requests, backup and restore metadata
+where present, and creation/update timestamps. The internal `managed_id` is `t1_` followed by 64 lowercase
 hexadecimal characters. State validation enforces unique `managed_id`, logical-name, and
 instance-ID indexes. Name lookup fails closed on absence or ambiguity, while rename and recreate
 use the exact `managed_id` of the selected record.
@@ -128,9 +128,10 @@ exact gateway ID without using a logical or physical name as an ownership signal
 present in tier1 state, ODS records the accepted backup metadata on that managed record; otherwise
 the source remains foreign and host state is unchanged.
 
-`list`, `show`, `rename`, and `backup` remain profile-free: they operate on host state and gateway
-summaries without loading a reviewed profile. `create`, `verify`, and `reconcile` require an
-explicit profile selection because they validate or execute the reviewed template.
+`list`, `show`, `rename`, `backup`, `preflight`, and `restore` remain profile-free: they operate
+on host state, the backup, and gateway summaries without loading a reviewed profile. `create`,
+`verify`, and `reconcile` require an explicit profile selection because they validate or execute
+the reviewed template.
 
 ## Safety invariants
 
@@ -210,7 +211,7 @@ Source backup has these operational limits:
   backing up the source.
 - Paths and symlink targets must be valid UTF-8 and cannot contain control characters. A `0x1e`
   byte also cannot be represented in inventory framing.
-- Symlinks are recorded but not archived. A future restore recreates them from recorded targets.
+- Symlinks are recorded but not archived. Restore recreates them from the recorded targets.
 - Hard-linked regular files are archived as independent regular files.
 - Extended attributes and POSIX ACLs are not preserved.
 - Drift checks compare paths, file types, sizes, modes, and content checksums, but not mtimes.
@@ -253,9 +254,36 @@ The restore policy is deliberately simple:
 - Fail closed on unsafe paths, symlink topology, special files, missing parents, or an unmatched
   plan hash.
 
-`restore` executes only after the operator supplies the accepted `--plan-hash`. It recreates missing
-directories, files, modes, and symlinks; syncs the target; runs the normal tier1 verification; and
-records the backup ID and restore plan in host state.
+`restore` executes only after the operator supplies the accepted `--plan-hash`. It:
+
+1. Recomputes and fully re-verifies the restore plan from the backup, re-hashing the archive.
+   The supplied hash must match or restore fails closed before any write. A drifted target
+   profile/manifest digest also fails closed.
+2. Revalidates the exact managed target record (managed ID, name, physical name, instance ID,
+   complete transaction phase) and the gateway identity before any write; the logical name alone
+   never authorizes a mutation.
+3. Checks restore topology against the live target inventory before any write: no restore path may
+   traverse a target or restored symlink or a non-directory parent, no restore directory may land
+   on a target non-directory, and no restore file or symlink may land on a target directory.
+   Missing parents fail closed.
+4. Uploads the already-verified archive into the guest (the gateway `exec` stdin pipe is capped at
+   a few MiB, so streaming is impossible) to a backup-derived staging path under `/sandbox`,
+   re-hashes it inside the guest and fails closed unless it equals the backup archive SHA-256, then
+   extracts it, skipping the pinned managed files (the target copies stay untouched) and never
+   applying the source root's mode. The staged archive is always removed afterwards. Directory
+   modes and file contents are restored faithfully.
+5. Recreates the recorded symlinks last, after every archive member is in place, so the extraction
+   never writes through a restored symlink.
+6. Syncs the target, records the backup metadata and the accepted restore plan (backup ID, plan
+   hash, timestamp) in host state schema v2, and only then runs the normal tier1 verification.
+   State is recorded before verification so it stays truthful even if verification reports drift;
+   an unhealthy post-restore verification exits non-zero.
+
+Restore recreates missing directories, files, modes, and symlinks, and ordinary unpinned files are
+overwritten with the source versions. It is re-runnable against the same target. The source
+sandbox need not exist at restore time; the verified archive is the source of truth. Restore never
+writes the pinned managed files, and it never mutates the source. The backup ID and restore plan
+are recorded in host state schema v2 as `restore` metadata on the target record.
 
 ## Replacement workflow
 
@@ -298,8 +326,8 @@ source sandbox.
    `reconcile` against arbitrary named records.
 5. **Complete: source-only backup** — decouple backup from any target and implement the
    stable-inventory contract.
-6. **Restore:** implement preflight, managed-collision planning, plan-hash execution, and
-   post-restore verification.
+6. **Complete: restore** — implement preflight, managed-collision planning, plan-hash execution,
+   symlink recreation, and post-restore verification.
 7. **Replacement safety:** implement managed exact-ID delete and transactional retirement of old
    records.
 8. **Acceptance:** exercise zero, one, and multiple tier1 records; foreign source preservation;

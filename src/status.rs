@@ -526,6 +526,13 @@ pub trait OpenShellAdapter {
         managed_exclusions: &[GuestPath],
         writer: &mut dyn Write,
     ) -> Result<(), StatusError>;
+    fn upload_file(
+        &self,
+        instance_id: &str,
+        local_path: &Path,
+        remote_path: &str,
+    ) -> Result<(), StatusError>;
+    fn exec_guest(&self, instance_id: &str, args: &[String]) -> Result<String, StatusError>;
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError>;
 }
 
@@ -951,6 +958,11 @@ pub struct MockOpenShell {
     guest_inventory_passes: Rc<RefCell<BTreeMap<String, VecDeque<GuestInventory>>>>,
     current_guest_inventory: Rc<RefCell<BTreeMap<String, GuestInventory>>>,
     guest_backup_streams: Rc<RefCell<BTreeMap<String, VecDeque<Vec<u8>>>>>,
+    guest_uploads: Rc<RefCell<Vec<(String, String, Vec<u8>)>>>,
+    guest_exec_calls: Rc<RefCell<Vec<(String, Vec<String>)>>>,
+    df_available_kbytes: Rc<RefCell<u64>>,
+    sha256sum_override: Rc<RefCell<Option<String>>>,
+    tar_failure: Rc<RefCell<bool>>,
     guest_sync_calls: Rc<RefCell<Vec<String>>>,
     tool_versions: Option<String>,
 }
@@ -1011,6 +1023,11 @@ impl MockOpenShell {
             guest_inventory_passes: Rc::new(RefCell::new(BTreeMap::new())),
             current_guest_inventory: Rc::new(RefCell::new(BTreeMap::new())),
             guest_backup_streams: Rc::new(RefCell::new(BTreeMap::new())),
+            guest_uploads: Rc::new(RefCell::new(Vec::new())),
+            guest_exec_calls: Rc::new(RefCell::new(Vec::new())),
+            df_available_kbytes: Rc::new(RefCell::new(549_755_813_888)),
+            sha256sum_override: Rc::new(RefCell::new(None)),
+            tar_failure: Rc::new(RefCell::new(false)),
             guest_sync_calls: Rc::new(RefCell::new(Vec::new())),
             tool_versions: None,
         })
@@ -1114,6 +1131,29 @@ impl MockOpenShell {
 
     pub fn guest_sync_calls(&self) -> Vec<String> {
         self.guest_sync_calls.borrow().clone()
+    }
+
+    pub fn guest_uploads(&self) -> Vec<(String, String, Vec<u8>)> {
+        self.guest_uploads.borrow().clone()
+    }
+
+    pub fn guest_exec_calls(&self) -> Vec<(String, Vec<String>)> {
+        self.guest_exec_calls.borrow().clone()
+    }
+
+    pub fn with_df_available_kbytes(self, kbytes: u64) -> Self {
+        *self.df_available_kbytes.borrow_mut() = kbytes;
+        self
+    }
+
+    pub fn with_sha256sum_override(self, digest_hex: impl Into<String>) -> Self {
+        *self.sha256sum_override.borrow_mut() = Some(digest_hex.into());
+        self
+    }
+
+    pub fn with_tar_failure(self) -> Self {
+        *self.tar_failure.borrow_mut() = true;
+        self
     }
 
     pub fn with_tool_versions(mut self, tool_versions: impl Into<String>) -> Self {
@@ -1347,6 +1387,97 @@ impl OpenShellAdapter for MockOpenShell {
         Ok(())
     }
 
+    fn upload_file(
+        &self,
+        instance_id: &str,
+        local_path: &Path,
+        remote_path: &str,
+    ) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot upload to an unsafe sandbox instance ID");
+        }
+        let sandboxes = self.sandboxes.borrow();
+        let matching: Vec<&GatewaySandbox> =
+            sandboxes.iter().filter(|s| s.id == instance_id).collect();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        if matching[0].phase != "Ready" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                matching[0].phase
+            ));
+        }
+        drop(sandboxes);
+        let bytes = fs::read(local_path).map_err(StatusError::Io)?;
+        self.guest_uploads.borrow_mut().push((
+            instance_id.to_string(),
+            remote_path.to_string(),
+            bytes,
+        ));
+
+        Ok(())
+    }
+
+    fn exec_guest(&self, instance_id: &str, args: &[String]) -> Result<String, StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot exec an unsafe sandbox instance ID");
+        }
+        let sandboxes = self.sandboxes.borrow();
+        let matching: Vec<&GatewaySandbox> =
+            sandboxes.iter().filter(|s| s.id == instance_id).collect();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        if matching[0].phase != "Ready" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                matching[0].phase
+            ));
+        }
+        drop(sandboxes);
+        self.guest_exec_calls
+            .borrow_mut()
+            .push((instance_id.to_string(), args.to_vec()));
+        match args {
+            [command, path] if command == "/usr/bin/sha256sum" => {
+                if let Some(digest) = self.sha256sum_override.borrow().clone() {
+                    return Ok(format!("{digest}  {path}\n"));
+                }
+                let uploads = self.guest_uploads.borrow();
+                let record = uploads
+                    .iter()
+                    .rev()
+                    .find(|(id, remote, _)| id == instance_id && remote == path);
+                match record {
+                    Some((_, _, bytes)) => Ok(format!("{:x}  {path}\n", Sha256::digest(bytes))),
+                    None => Err(StatusError::OpenShell {
+                        message: format!(
+                            "'openshell sandbox exec' failed: sha256sum: {path}: No such file or directory"
+                        ),
+                    }),
+                }
+            }
+            [df, ..] if df == "df" => Ok(format!("Avail\n{}\n", self.df_available_kbytes.borrow())),
+            [rm, flag, _path] if rm == "/usr/bin/rm" && flag == "-f" => Ok(String::new()),
+            [tar, ..] if tar == "/usr/bin/tar" => {
+                if *self.tar_failure.borrow() {
+                    return Err(StatusError::OpenShell {
+                        message:
+                            "'openshell sandbox exec' restore exec failed with status 2: tar failed"
+                                .to_string(),
+                    });
+                }
+                Ok(String::new())
+            }
+            _ => Ok(String::new()),
+        }
+    }
+
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError> {
         self.tool_versions
             .clone()
@@ -1559,6 +1690,47 @@ pub struct RealOpenShell {
 }
 
 impl RealOpenShell {
+    fn require_ready_exact(&self, instance_id: &str) -> Result<(String, String), StatusError> {
+        let summaries = self.read_sandbox_summaries()?;
+        let matching = summaries
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        let sandbox = matching[0];
+        if sandbox.phase != "Ready" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                sandbox.phase
+            ));
+        }
+
+        Ok((sandbox.name.clone(), sandbox.phase.clone()))
+    }
+
+    fn recheck_ready(&self, instance_id: &str, name: &str, phase: &str) -> Result<(), StatusError> {
+        let summaries = self.read_sandbox_summaries()?;
+        let matching = summaries
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway identity for '{instance_id}' changed during the restore stream"
+            ));
+        }
+        if matching[0].name != name || matching[0].phase != phase {
+            return invalid(format!(
+                "sandbox '{instance_id}' changed name or phase during the restore stream"
+            ));
+        }
+
+        Ok(())
+    }
     pub fn new(executable: impl Into<String>) -> Self {
         Self::with_vm(
             executable,
@@ -2455,6 +2627,106 @@ impl OpenShellAdapter for RealOpenShell {
         }
 
         Ok(())
+    }
+
+    fn upload_file(
+        &self,
+        instance_id: &str,
+        local_path: &Path,
+        remote_path: &str,
+    ) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot upload to an unsafe sandbox instance ID");
+        }
+        if remote_path.is_empty()
+            || !remote_path.starts_with('/')
+            || remote_path.contains('\0')
+            || remote_path.split('/').any(|component| component == "..")
+        {
+            return invalid(format!("unsafe upload destination '{remote_path}'"));
+        }
+        let (name, phase) = self.require_ready_exact(instance_id)?;
+        let local = local_path.to_str().ok_or_else(|| StatusError::Validation {
+            message: "restore upload source path is not valid UTF-8".to_string(),
+        })?;
+        let output = Command::new(&self.executable)
+            .args(["sandbox", "upload", name.as_str(), local, remote_path])
+            .current_dir(&self.root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|error| StatusError::OpenShell {
+                message: format!("failed to start '{}': {error}", self.executable),
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(StatusError::OpenShell {
+                message: format!(
+                    "'{} sandbox upload' failed with status {}: {}",
+                    self.executable,
+                    output.status.code().unwrap_or(-1),
+                    if stderr.is_empty() {
+                        "no stderr".to_string()
+                    } else {
+                        stderr
+                    }
+                ),
+            });
+        }
+        self.recheck_ready(instance_id, &name, &phase)
+    }
+
+    fn exec_guest(&self, instance_id: &str, args: &[String]) -> Result<String, StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot exec an unsafe sandbox instance ID");
+        }
+        let (name, phase) = self.require_ready_exact(instance_id)?;
+        let argv = vec![
+            "sandbox".to_string(),
+            "exec".to_string(),
+            "-n".to_string(),
+            name.clone(),
+            "--no-tty".to_string(),
+            "--no-login-shell".to_string(),
+            "--".to_string(),
+        ]
+        .into_iter()
+        .chain(args.iter().cloned())
+        .collect::<Vec<_>>();
+        let output = Command::new(&self.executable)
+            .args(&argv)
+            .current_dir(&self.root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|error| StatusError::OpenShell {
+                message: format!("failed to start '{}': {error}", self.executable),
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(StatusError::OpenShell {
+                message: format!(
+                    "'{} sandbox exec {}' failed with status {}: {}",
+                    self.executable,
+                    args.join(" "),
+                    output.status.code().unwrap_or(-1),
+                    if stderr.is_empty() {
+                        "no stderr".to_string()
+                    } else {
+                        stderr
+                    }
+                ),
+            });
+        }
+        self.recheck_ready(instance_id, &name, &phase)?;
+
+        String::from_utf8(output.stdout).map_err(|_| StatusError::OpenShell {
+            message: format!(
+                "'{} sandbox exec {}' returned non-UTF-8 output",
+                self.executable,
+                args.join(" ")
+            ),
+        })
     }
 
     fn read_tool_versions(&self, sandbox_name: &str) -> Result<String, StatusError> {

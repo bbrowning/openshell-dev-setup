@@ -5,9 +5,9 @@ a fresh ODS-managed tier1 sandbox while preserving `/sandbox` user content. It w
 whether the gateway has zero, one, or many tier1 sandboxes.
 
 The command names below are the target `ods` interface described in [`ods.md`](ods.md). The named
-lifecycle and source-only backup are implemented, but this workflow is not runnable end-to-end
-until restore and managed exact-ID deletion are implemented. The fixed-role migration path is
-legacy and is not part of this workflow.
+lifecycle, source-only backup, and restore are implemented, so this workflow is runnable up to
+final source retirement; managed exact-ID deletion is the one step still missing. The fixed-role
+migration path is legacy and is not part of this workflow.
 
 Normal target work uses an installed profile selected with `--profile <alias>` or `ODS_PROFILE`.
 `--profile-path <directory>` is a development override that points directly at a profile directory
@@ -73,7 +73,7 @@ record at a time. This is a stable-inventory backup, not a filesystem snapshot:
 - a nested mount under `/sandbox` on a different device fails closed; remove the mount first;
 - paths and symlink targets must be valid UTF-8 and cannot contain control characters, including a
   `0x1e` inventory delimiter;
-- symlinks are recorded but not archived, while a future restore can recreate them from targets;
+- symlinks are recorded but not archived; restore recreates them from the recorded targets;
 - hard links are archived as independent regular files;
 - extended attributes and ACLs are not preserved;
 - drift checks use paths, file types, sizes, modes, and checksums, but not mtimes;
@@ -97,7 +97,7 @@ ODS selects a unique immutable gateway physical name unless `--gateway-name` is 
 the logical name, physical name, exact instance ID, profile digest, image digest, policy, providers,
 and creation plan hash.
 
-## 5. Plan the restore (preflight implemented; restore not implemented)
+## 5. Plan the restore
 
 ```text
 ods t1 preflight --backup <backup-id> --target-name tier
@@ -122,15 +122,29 @@ ones you intend to keep.
 
 No `ODS_PROFILE`, `--profile`, or `--profile-path` option is required for this step.
 
-## 6. Restore and verify (restore not yet implemented)
+## 6. Restore and verify
 
 ```text
 ods t1 restore --backup <backup-id> --target-name tier --plan-hash <plan-hash>
 ods t1 verify --name tier
 ```
 
-The target is the only sandbox mutated. After verification, connect using the target record's SSH
-configuration and exercise representative repos, toolchains, providers, tmux sessions, and harnesses.
+`restore` re-verifies the backup and recomputes the plan hash before any write; the supplied
+`--plan-hash` must match or restore fails closed. It then revalidates the exact managed target
+record and gateway identity, checks restore topology against the live target inventory, uploads the
+verified archive into the guest (gateway `exec` stdin is capped at a few MiB), re-hashes it there
+before extracting, extracts it skipping the pinned managed files (the target copies stay
+untouched), removes the staged archive, recreates the recorded symlinks last, syncs the target,
+records the backup ID and accepted restore plan in host state schema v2, and runs the normal
+tier1 verification. It is re-runnable; ordinary unpinned files are overwritten with the
+source versions. The source sandbox need not exist at restore time; the verified archive is the
+source of truth. If post-restore verification reports drift, restore exits non-zero and the
+restore is still recorded in host state. The target is the only sandbox mutated. After
+verification, connect using the target record's SSH configuration and exercise representative
+repos, toolchains, providers, tmux sessions, and harnesses.
+
+`ods t1 verify --name tier` is run as part of restore, so the second command is only needed to
+re-check the target later.
 
 ## 7. Retain the source as rollback
 
