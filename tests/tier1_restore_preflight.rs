@@ -45,7 +45,7 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
     )
     .expect("foreign source backup");
     assert_eq!(backup.backup.manifest.schema_version, 4);
-    assert_eq!(backup.backup.manifest.file_count, 11);
+    assert_eq!(backup.backup.manifest.file_count, 14);
 
     let zero_record_error = migration::restore_preflight(
         environment.home.path(),
@@ -277,9 +277,14 @@ fn assert_preflight_review(plan: &migration::RestorePreflightPlan) {
             RestoreEvidence::JsonSessionCredential,
         ),
         (
-            "/sandbox/api_key_allocation_pins.rs",
+            "/sandbox/.netrc",
+            RestoreContentClassification::ClearCredential,
+            RestoreEvidence::NetrcLine,
+        ),
+        (
+            "/sandbox/tokens.md",
             RestoreContentClassification::Ambiguous,
-            RestoreEvidence::CredentialIndicator,
+            RestoreEvidence::KnownTokenPrefix,
         ),
     ] {
         let entry = by_path
@@ -307,6 +312,16 @@ fn assert_preflight_review(plan: &migration::RestorePreflightPlan) {
         by_path.get("/sandbox/public.pem")
     );
     assert!(!by_path.contains_key("/sandbox/public.crt"));
+    assert!(
+        !by_path.contains_key("/sandbox/router.py"),
+        "{:?}",
+        by_path.get("/sandbox/router.py")
+    );
+    assert!(
+        !by_path.contains_key("/sandbox/lib.o"),
+        "{:?}",
+        by_path.get("/sandbox/lib.o")
+    );
 
     let review = fs::read_to_string(&plan.review_path).expect("review manifest");
     for line in review.lines() {
@@ -380,8 +395,20 @@ fn credential_inventory() -> GuestInventory {
             b"{\"access_token\":\"session-value\"}\n",
         ),
         (
-            "/sandbox/api_key_allocation_pins.rs",
-            b"fn allocate_tokens() {}\n",
+            "/sandbox/tokens.md",
+            b"see ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abc for details\n",
+        ),
+        (
+            "/sandbox/router.py",
+            b"self._password = 'fixture-ish-value-not-a-secret-123'\n",
+        ),
+        (
+            "/sandbox/.netrc",
+            b"machine api.example.com login alice password correct-horse-battery-staple\n",
+        ),
+        (
+            "/sandbox/lib.o",
+            b"\x7fELF\x00token api_key secret abc123\x00\x01\x02",
         ),
         ("/sandbox/notes.txt", b"ordinary user content\n"),
     ])
@@ -448,7 +475,14 @@ fn ordinary_content(path: &str) -> Vec<u8> {
         "/sandbox/.npmrc" => b"//registry.example/:_authToken=token-value\n".to_vec(),
         "/sandbox/.llm.env" => b"LLM_API_KEY=actual-value\n".to_vec(),
         "/sandbox/session.json" => b"{\"access_token\":\"session-value\"}\n".to_vec(),
-        "/sandbox/api_key_allocation_pins.rs" => b"fn allocate_tokens() {}\n".to_vec(),
+        "/sandbox/tokens.md" => {
+            b"see ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abc for details\n".to_vec()
+        }
+        "/sandbox/router.py" => b"self._password = 'fixture-ish-value-not-a-secret-123'\n".to_vec(),
+        "/sandbox/.netrc" => {
+            b"machine api.example.com login alice password correct-horse-battery-staple\n".to_vec()
+        }
+        "/sandbox/lib.o" => b"\x7fELF\x00token api_key secret abc123\x00\x01\x02".to_vec(),
         "/sandbox/notes.txt" => b"ordinary user content\n".to_vec(),
         _ => Vec::new(),
     }

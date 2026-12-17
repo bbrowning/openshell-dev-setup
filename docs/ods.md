@@ -235,11 +235,13 @@ schema v1 and carries the plan hash, guest path, content SHA-256, classification
 evidence. The plan hash binds the backup ID, backup hash, archive checksum, exact source identity,
 exact target identity and digests, and every review decision.
 
-Clear credential material includes actual PEM/OpenSSH private keys, PKCS#12/PFX containers, npm
-authentication tokens, non-placeholder credential assignments, session credentials in JSON, and
-bearer credentials. Public certificates and public keys are ordinary. Files with
-credential-indicating text that is not confidently classified are ambiguous and require operator
-review; ambiguity alone is not a hard blocker.
+Clear credential material includes actual PEM/OpenSSH private keys (armored key blocks), PKCS#12/PFX
+containers, npm registry authentication tokens, non-placeholder credential assignments in
+environment-style files, JSON session credentials, netrc/pgpass credentials, and bearer
+authorization headers with non-placeholder values. Public certificates and public keys are
+ordinary. Files carrying a high-signal token format (for example `sk-`, `ghp_`, `AKIA`, or JWTs)
+that is not confidently classified are ambiguous and require operator review; ambiguity alone is
+not a hard blocker. Binary files are classified only by container-format evidence such as PKCS#12.
 
 The restore policy is deliberately simple:
 
