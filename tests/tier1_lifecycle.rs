@@ -233,6 +233,7 @@ fn verify_ignores_untracked_mise_install_dirs() {
     drop(repository);
 }
 
+#[test]
 fn rename_then_recreate_preserves_both_exact_instances() {
     let (repository, repository_root, manifest, host_config) = repository_fixture();
     let templates =

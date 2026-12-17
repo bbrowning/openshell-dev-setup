@@ -381,10 +381,9 @@ pub fn command_phase(command: &PlanCommand) -> TransactionPhase {
         | PlanCommand::SetGuestFileMode { .. } => TransactionPhase::Uploading,
         PlanCommand::InstallPinnedTools { .. } => TransactionPhase::Installing,
         PlanCommand::AttachProvider { .. } => TransactionPhase::AttachingProviders,
-        PlanCommand::SetSandboxPolicy { .. }
-        | PlanCommand::SandboxSync { .. }
-        | PlanCommand::SandboxStop { .. }
-        | PlanCommand::SandboxDelete { .. } => TransactionPhase::Complete,
+        PlanCommand::SetSandboxPolicy { .. } | PlanCommand::SandboxSync { .. } => {
+            TransactionPhase::Complete
+        }
     }
 }
 
@@ -642,24 +641,6 @@ impl<'a> JournalTransaction<'a> {
             crate::host_state::MAX_STATE_BYTES,
             |_| Ok(()),
         )?)
-    }
-
-    pub(crate) fn remove_lifecycle_files(&self) -> Result<(), JournalError> {
-        self.store
-            .host_store
-            .remove_yaml_file(self.store.journal_file_name)?;
-        if let Some(mut state) = self.read_host_state()? {
-            state
-                .roles
-                .retain(|role_state| role_state.role != self.store.role);
-            if state.roles.is_empty() {
-                self.store.host_store.remove_yaml_file("state.yaml")?;
-            } else {
-                self.write_host_state(&state)?;
-            }
-        }
-
-        Ok(())
     }
 
     fn required_journal(&self) -> Result<CreationJournal, JournalError> {

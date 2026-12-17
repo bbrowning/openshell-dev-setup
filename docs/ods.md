@@ -10,15 +10,15 @@ fixed `default`/`test` role pair with an experimental foreign-to-`default` migra
 legacy migration path is not the target.** Do not extend it with more path-specific exceptions.
 
 The historical gate scripts and progress ledgers were removed so this document is the single
-source of truth. The named state and CLI vertical slice is implemented; the migration runbook
-still lacks managed exact-ID deletion.
+source of truth. The named state and CLI vertical slice is implemented, including managed
+exact-ID deletion.
 
 The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
 It supports zero, one, or many tier1 records and the named lifecycle commands `list`, `show`,
-`create`, `rename`, `verify`, `reconcile`, `backup`, `preflight`, and `restore`. Schema-v1 host
-state is unsupported. The fixed-role plan, resume, delete, and migration commands remain legacy
-transition tools and are not used by the named model. Profile-free source-only backup and restore
-preflight and plan-hash-gated restore are implemented; managed exact-ID deletion is not.
+`create`, `rename`, `verify`, `reconcile`, `backup`, `preflight`, `restore`, and `delete`.
+Schema-v1 host state is unsupported. The fixed-role plan, resume, and migration commands remain
+legacy transition tools and are not used by the named model. Profile-free source-only backup and
+restore preflight and plan-hash-gated restore are implemented; managed exact-ID deletion is too.
 
 ## Profile selection
 
@@ -121,16 +121,17 @@ ods t1 ssh-config --name <name> [--write]
 
 `backup --instance` accepts any exact gateway source, managed or foreign. It never adopts or
 mutates the source. `delete` is available only for ODS-managed records and always requires the
-exact instance ID. Foreign sandboxes are retired with explicit operator-reviewed OpenShell
-commands after the managed replacement has been verified.
+exact instance ID; see the delete contract below. Foreign sandboxes are retired with explicit
+operator-reviewed OpenShell commands after the managed replacement has been verified.
 
 `backup --name` resolves exactly one complete ODS-managed record. `backup --instance` resolves the
 exact gateway ID without using a logical or physical name as an ownership signal. If the ID is
 present in tier1 state, ODS records the accepted backup metadata on that managed record; otherwise
 the source remains foreign and host state is unchanged.
 
-`list`, `show`, `rename`, `backup`, `preflight`, `restore`, and `ssh-config` remain profile-free:
-they operate on host state, the backup, and gateway summaries without loading a reviewed profile.
+`list`, `show`, `rename`, `backup`, `preflight`, `restore`, `delete`, and `ssh-config` remain
+profile-free: they operate on host state, the backup, and gateway summaries without loading a
+reviewed profile.
 `create`, `verify`, and `reconcile` require an explicit profile selection because they validate or
 execute the reviewed template.
 
@@ -309,6 +310,46 @@ sandbox need not exist at restore time; the verified archive is the source of tr
 writes the pinned managed files, and it never mutates the source. The backup ID and restore plan
 are recorded in host state schema v2 as `restore` metadata on the target record.
 
+## Delete contract
+
+`delete` retires one ODS-managed record together with its exact gateway sandbox. It is
+profile-free and always requires the exact gateway instance ID as the safety token:
+
+```text
+ods t1 delete --name foo-retired-20261216 --instance <retired-instance-id>
+```
+
+If the gateway no longer reports the exact instance of a `Complete` record at all — for example
+the sandbox was deleted out of band — the deletion cannot proceed, and fails closed. Pass
+`--retire-stale-record` to acknowledge that the gateway sandbox is gone and retire only the
+managed record; the recorded backup and restore pointers are discarded, no gateway mutation is
+performed, and no other safety check is relaxed. An interrupted retirement (`deleting` phase)
+always completes without the flag.
+
+It:
+
+1. Resolves the logical name to exactly one ODS-managed record in schema-v2 host state; absence
+   or ambiguity fails closed. The instance ID argument must equal the record's instance ID;
+   anything else fails closed without touching the gateway or the record.
+2. Requires a complete transaction (an interrupted retirement left in the `deleting` phase resumes
+   instead) and ODS-created provenance; anything else fails closed.
+3. Revalidates the exact identity at the gateway immediately before deleting: summaries must be
+   unambiguous, the exact instance must be present with the recorded physical name, and it must
+   be `Ready` (a `Stopped` sandbox is tolerated only when resuming a tombstoned retirement).
+4. Tombstones the record into the `deleting` phase in host state before the gateway is mutated.
+5. Runs `sync`, `stop`, and `delete` against the exact instance (a resumed retirement whose
+   sandbox is already `Stopped` runs only `delete`), revalidating the identity before and after
+   each command.
+6. Fails closed if the gateway still reports the exact instance after deletion; the tombstoned
+   record is kept and re-running the command completes the retirement.
+7. Removes the managed record from host state only after the gateway no longer reports the
+   instance, then refreshes the managed SSH fragment so the alias disappears.
+
+Deleting the last record leaves a valid empty state; the logical name is reusable afterwards.
+Foreign sandboxes are never selected, mutated, or deleted by `delete`; retire them with explicit
+operator-reviewed OpenShell commands. If a tombstoned instance is absent from the gateway, the
+deletion already happened at the gateway and re-running completes the record removal.
+
 ## Replacement workflow
 
 For a managed sandbox currently named `foo`:
@@ -352,7 +393,8 @@ source sandbox.
    stable-inventory contract.
 6. **Complete: restore** — implement preflight, managed-collision planning, plan-hash execution,
    symlink recreation, and post-restore verification.
-7. **Replacement safety:** implement managed exact-ID delete and transactional retirement of old
-   records.
+7. **Complete: replacement safety** — managed exact-ID delete with transactional retirement of
+   old records (tombstoned `deleting` phase, exact-ID revalidation at the gateway, resumable
+   after partial failure).
 8. **Acceptance:** exercise zero, one, and multiple tier1 records; foreign source preservation;
    rename/recreate; interrupted backup; corrupt archive; collision review; and rollback.

@@ -258,6 +258,19 @@ impl Tier1State {
                 managed_id: managed_id.to_string(),
             })
     }
+
+    pub fn remove(&mut self, managed_id: &str) -> Result<Tier1Sandbox, Tier1Error> {
+        let index = self
+            .sandboxes
+            .iter()
+            .position(|sandbox| sandbox.managed_id == managed_id)
+            .ok_or_else(|| Tier1Error::ManagedIdNotFound {
+                managed_id: managed_id.to_string(),
+            })?;
+        let removed = self.sandboxes.remove(index);
+        self.validate()?;
+        Ok(removed)
+    }
 }
 
 impl Tier1Sandbox {
@@ -1382,6 +1395,205 @@ fn record_restore(
     store.write(&state)?;
 
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tier1DeletionSummary {
+    pub name: String,
+    pub managed_id: String,
+    pub gateway_name: String,
+    pub instance_id: String,
+    pub deletion_plan_hash: Digest,
+    pub record_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tier1DeletionStep {
+    Sync,
+    Stop,
+    Delete,
+}
+
+impl Tier1DeletionStep {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Stop => "stop",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Tier1DeletionPlanHashInput<'a> {
+    schema_version: u32,
+    managed_id: &'a str,
+    logical_name: &'a str,
+    gateway_name: &'a str,
+    instance_id: &'a str,
+    template_digest: &'a Digest,
+    creation_plan_hash: Option<&'a Digest>,
+    attached_providers: &'a [String],
+    steps: Vec<&'static str>,
+}
+
+/// Delete one ODS-managed tier1 record together with its exact gateway sandbox.
+///
+/// The logical name resolves to exactly one managed record; the exact instance
+/// ID argument is the safety token and is checked against the record and
+/// revalidated at the gateway immediately before the deletion. The record is
+/// tombstoned into the `Deleting` phase before the gateway is mutated, so
+/// re-running after a partial failure completes the retirement. Foreign
+/// sandboxes are never touched.
+///
+/// When the record is `Complete`, the gateway no longer reports the exact
+/// instance, and `retire_stale_record` is set, the gateway sandbox is assumed
+/// to have been deleted out of band and only the managed record is removed.
+/// Without the flag the operation fails closed. An interrupted retirement in
+/// the `Deleting` phase completes without the flag.
+pub fn delete(
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    name: &str,
+    instance_id: &str,
+    retire_stale_record: bool,
+) -> Result<Tier1DeletionSummary, Tier1Error> {
+    validate_instance_id(instance_id)?;
+    let store = Tier1StateStore::for_home(home);
+    let _guard = store.inner.try_acquire_mutation_lock()?;
+    let mut state = store.read()?.ok_or_else(|| Tier1Error::NameNotFound {
+        name: name.to_string(),
+    })?;
+    let record = state.find_by_name(name)?.clone();
+
+    if record.instance_id != instance_id {
+        return invalid_lifecycle(format!(
+            "the exact instance ID '{instance_id}' does not match the managed record '{name}'"
+        ));
+    }
+    if record.provenance != Provenance::OdsCreated {
+        return invalid_lifecycle(format!(
+            "sandbox '{name}' was not created by ods; foreign sandboxes cannot be deleted"
+        ));
+    }
+    let resuming = match record.transaction_phase {
+        TransactionPhase::Complete => false,
+        TransactionPhase::Deleting => true,
+        _ => {
+            return invalid_lifecycle(format!(
+                "sandbox '{name}' is in an incomplete transaction phase"
+            ));
+        }
+    };
+
+    let summaries = adapter.list_sandboxes()?;
+    validate_gateway_summaries(&summaries)?;
+    let matching = summaries
+        .iter()
+        .filter(|summary| summary.id == instance_id)
+        .collect::<Vec<_>>();
+    if matching.len() > 1 {
+        return invalid_lifecycle("gateway sandbox identity is ambiguous");
+    }
+
+    let steps: Vec<Tier1DeletionStep> = match matching.first() {
+        Some(summary) => {
+            if summary.name != record.gateway_name {
+                return invalid_lifecycle(format!(
+                    "gateway instance '{instance_id}' has physical name '{}' instead of '{}'",
+                    summary.name, record.gateway_name
+                ));
+            }
+            match summary.phase.as_str() {
+                "Ready" => vec![
+                    Tier1DeletionStep::Sync,
+                    Tier1DeletionStep::Stop,
+                    Tier1DeletionStep::Delete,
+                ],
+                "Stopped" if resuming => vec![Tier1DeletionStep::Delete],
+                phase => {
+                    return invalid_lifecycle(format!(
+                        "gateway instance '{instance_id}' has unsupported phase '{phase}'"
+                    ));
+                }
+            }
+        }
+        None => {
+            if !resuming && !retire_stale_record {
+                return invalid_lifecycle(format!(
+                    "gateway does not report the exact instance '{instance_id}'; if the sandbox was deleted out of band, rerun with --retire-stale-record to remove only the managed record (backup and restore pointers will be discarded)"
+                ));
+            }
+            // The gateway sandbox is gone (already deleted by this transaction or out of band);
+            // complete the retirement without a gateway mutation.
+            Vec::new()
+        }
+    };
+
+    let attached_providers = matching
+        .first()
+        .map(|summary| summary.attached_providers.clone())
+        .unwrap_or_default();
+    let deletion_plan_hash =
+        Digest::from_sha256_bytes(&serde_json::to_vec(&Tier1DeletionPlanHashInput {
+            schema_version: TIER1_MANIFEST_SCHEMA_VERSION,
+            managed_id: &record.managed_id,
+            logical_name: &record.name,
+            gateway_name: &record.gateway_name,
+            instance_id: &record.instance_id,
+            template_digest: &record.template_digest,
+            creation_plan_hash: record.plan_hash.as_ref(),
+            attached_providers: &attached_providers,
+            steps: steps.iter().map(Tier1DeletionStep::label).collect(),
+        })?);
+
+    let record_only = steps.is_empty() && !resuming;
+    if !resuming && !record_only {
+        let target = state
+            .sandboxes
+            .iter_mut()
+            .find(|candidate| candidate.managed_id == record.managed_id)
+            .ok_or_else(|| Tier1Error::ManagedIdNotFound {
+                managed_id: record.managed_id.clone(),
+            })?;
+        target.transaction_phase = TransactionPhase::Deleting;
+        target.updated_at = Timestamp::now()?;
+        store.write(&state)?;
+    }
+
+    for step in &steps {
+        match step {
+            Tier1DeletionStep::Sync => adapter.sync_guest(instance_id)?,
+            Tier1DeletionStep::Stop => adapter.stop_sandbox(instance_id)?,
+            Tier1DeletionStep::Delete => adapter.delete_sandbox(instance_id)?,
+        }
+    }
+
+    let after = adapter.list_sandboxes()?;
+    validate_gateway_summaries(&after)?;
+    if after.iter().any(|sandbox| sandbox.id == instance_id) {
+        return invalid_lifecycle("gateway still reports the exact sandbox after deletion");
+    }
+
+    let removed = state.remove(&record.managed_id)?;
+    if removed.name != record.name
+        || removed.gateway_name != record.gateway_name
+        || removed.instance_id != record.instance_id
+    {
+        return invalid_lifecycle(
+            "the managed record changed during the deletion; the gateway sandbox was deleted but the record could not be retired safely",
+        );
+    }
+    store.write(&state)?;
+
+    Ok(Tier1DeletionSummary {
+        name: record.name,
+        managed_id: record.managed_id,
+        gateway_name: record.gateway_name,
+        instance_id: record.instance_id,
+        deletion_plan_hash,
+        record_only,
+    })
 }
 
 #[derive(Serialize)]

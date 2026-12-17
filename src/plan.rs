@@ -254,16 +254,6 @@ pub enum PlanCommand {
         name: String,
         providers: Vec<String>,
     },
-    SandboxStop {
-        instance_id: String,
-        name: String,
-        providers: Vec<String>,
-    },
-    SandboxDelete {
-        instance_id: String,
-        name: String,
-        providers: Vec<String>,
-    },
 }
 
 impl PlanCommand {
@@ -422,18 +412,6 @@ impl PlanCommand {
                 name.clone(),
                 "--".to_string(),
                 "sync".to_string(),
-            ]),
-            Self::SandboxStop { name, .. } => Some(vec![
-                "openshell".to_string(),
-                "sandbox".to_string(),
-                "stop".to_string(),
-                name.clone(),
-            ]),
-            Self::SandboxDelete { name, .. } => Some(vec![
-                "openshell".to_string(),
-                "sandbox".to_string(),
-                "delete".to_string(),
-                name.clone(),
             ]),
         }
     }
@@ -835,18 +813,6 @@ impl Plan {
                     instance_id, name, ..
                 } => output.push_str(&format!(
                     "{}. sync exact instance: {instance_id} ({name})\n",
-                    index + 1
-                )),
-                PlanCommand::SandboxStop {
-                    instance_id, name, ..
-                } => output.push_str(&format!(
-                    "{}. stop exact instance: {instance_id} ({name})\n",
-                    index + 1
-                )),
-                PlanCommand::SandboxDelete {
-                    instance_id, name, ..
-                } => output.push_str(&format!(
-                    "{}. delete exact instance: {instance_id} ({name})\n",
                     index + 1
                 )),
                 command => {

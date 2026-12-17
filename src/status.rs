@@ -520,6 +520,8 @@ pub trait OpenShellAdapter {
         writer: &mut dyn Write,
     ) -> Result<(), StatusError>;
     fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError>;
+    fn stop_sandbox(&self, instance_id: &str) -> Result<(), StatusError>;
+    fn delete_sandbox(&self, instance_id: &str) -> Result<(), StatusError>;
     fn stream_guest_backup(
         &self,
         instance_id: &str,
@@ -964,6 +966,8 @@ pub struct MockOpenShell {
     sha256sum_override: Rc<RefCell<Option<String>>>,
     tar_failure: Rc<RefCell<bool>>,
     guest_sync_calls: Rc<RefCell<Vec<String>>>,
+    stop_calls: Rc<RefCell<Vec<String>>>,
+    delete_calls: Rc<RefCell<Vec<String>>>,
     tool_versions: Option<String>,
 }
 
@@ -1029,6 +1033,8 @@ impl MockOpenShell {
             sha256sum_override: Rc::new(RefCell::new(None)),
             tar_failure: Rc::new(RefCell::new(false)),
             guest_sync_calls: Rc::new(RefCell::new(Vec::new())),
+            stop_calls: Rc::new(RefCell::new(Vec::new())),
+            delete_calls: Rc::new(RefCell::new(Vec::new())),
             tool_versions: None,
         })
     }
@@ -1131,6 +1137,14 @@ impl MockOpenShell {
 
     pub fn guest_sync_calls(&self) -> Vec<String> {
         self.guest_sync_calls.borrow().clone()
+    }
+
+    pub fn stop_calls(&self) -> Vec<String> {
+        self.stop_calls.borrow().clone()
+    }
+
+    pub fn delete_calls(&self) -> Vec<String> {
+        self.delete_calls.borrow().clone()
     }
 
     pub fn guest_uploads(&self) -> Vec<(String, String, Vec<u8>)> {
@@ -1368,6 +1382,64 @@ impl OpenShellAdapter for MockOpenShell {
         Ok(())
     }
 
+    fn stop_sandbox(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot stop an unsafe sandbox instance ID");
+        }
+        let mut sandboxes = self.sandboxes.borrow_mut();
+        let matching = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        if matching[0].phase != "Ready" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                matching[0].phase
+            ));
+        }
+        let sandbox = sandboxes
+            .iter_mut()
+            .find(|sandbox| sandbox.id == instance_id)
+            .expect("matched sandbox is present");
+        sandbox.phase = "Stopped".to_string();
+        self.stop_calls.borrow_mut().push(instance_id.to_string());
+        Ok(())
+    }
+
+    fn delete_sandbox(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot delete an unsafe sandbox instance ID");
+        }
+        let mut sandboxes = self.sandboxes.borrow_mut();
+        let matching = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        if matching[0].phase != "Stopped" {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                matching[0].phase
+            ));
+        }
+        let index = sandboxes
+            .iter()
+            .position(|sandbox| sandbox.id == instance_id)
+            .expect("matched sandbox is present");
+        sandboxes.remove(index);
+        self.delete_calls.borrow_mut().push(instance_id.to_string());
+        Ok(())
+    }
+
     fn stream_guest_backup(
         &self,
         instance_id: &str,
@@ -1595,32 +1667,6 @@ impl PlanExecutor for MockOpenShell {
                 let sandbox =
                     mock_exact_sandbox_mut(&mut sandboxes, instance_id, name, providers, "Ready")?;
                 sandbox.phase = "Ready".to_string();
-                Ok(ExecutionOutcome::Completed)
-            }
-            PlanCommand::SandboxStop {
-                instance_id,
-                name,
-                providers,
-            } => {
-                let mut sandboxes = self.sandboxes.borrow_mut();
-                let sandbox =
-                    mock_exact_sandbox_mut(&mut sandboxes, instance_id, name, providers, "Ready")?;
-                sandbox.phase = "Stopped".to_string();
-                Ok(ExecutionOutcome::Completed)
-            }
-            PlanCommand::SandboxDelete {
-                instance_id,
-                name,
-                providers,
-            } => {
-                let mut sandboxes = self.sandboxes.borrow_mut();
-                let index = sandboxes
-                    .iter()
-                    .position(|sandbox| sandbox.id == instance_id.as_str())
-                    .ok_or_else(|| mock_exact_sandbox_error(instance_id, "missing after stop"))?;
-                let sandbox = &sandboxes[index];
-                validate_mock_sandbox(sandbox, instance_id, name, providers, "Stopped")?;
-                sandboxes.remove(index);
                 Ok(ExecutionOutcome::Completed)
             }
             _ => Ok(ExecutionOutcome::Completed),
@@ -2517,6 +2563,55 @@ impl OpenShellAdapter for RealOpenShell {
         Ok(())
     }
 
+    fn stop_sandbox(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot stop an unsafe sandbox instance ID");
+        }
+        let sandboxes = self.list_sandboxes()?;
+        let matches = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        let name = matches[0].name.clone();
+        let providers = matches[0].attached_providers.clone();
+        self.require_exact_sandbox(instance_id, &name, &providers, "Ready")?;
+        self.run(&["sandbox".to_string(), "stop".to_string(), name.clone()])?;
+        self.require_exact_sandbox(instance_id, &name, &providers, "Stopped")?;
+        Ok(())
+    }
+
+    fn delete_sandbox(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot delete an unsafe sandbox instance ID");
+        }
+        let sandboxes = self.list_sandboxes()?;
+        let matches = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        let name = matches[0].name.clone();
+        let providers = matches[0].attached_providers.clone();
+        self.require_exact_sandbox(instance_id, &name, &providers, "Stopped")?;
+        self.run(&["sandbox".to_string(), "delete".to_string(), name])?;
+        let after = self.read_sandbox_summaries()?;
+        if after.iter().any(|sandbox| sandbox.id == instance_id) {
+            return invalid(format!(
+                "sandbox '{instance_id}' still exists after deletion"
+            ));
+        }
+        Ok(())
+    }
+
     fn stream_guest_backup(
         &self,
         instance_id: &str,
@@ -3001,30 +3096,6 @@ impl PlanExecutor for RealOpenShell {
                 providers,
                 "Ready",
                 Some("Ready"),
-            ),
-            PlanCommand::SandboxStop {
-                instance_id,
-                name,
-                providers,
-            } => self.execute_exact_id_command(
-                command,
-                instance_id,
-                name,
-                providers,
-                "Ready",
-                Some("Stopped"),
-            ),
-            PlanCommand::SandboxDelete {
-                instance_id,
-                name,
-                providers,
-            } => self.execute_exact_id_command(
-                command,
-                instance_id,
-                name,
-                providers,
-                "Stopped",
-                None,
             ),
             command => {
                 let argv =

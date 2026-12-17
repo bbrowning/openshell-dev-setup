@@ -133,14 +133,17 @@ enum Tier1Command {
         #[arg(long)]
         name: String,
     },
-    /// Delete an exact managed tier1 test sandbox
+    /// Delete an exact managed tier1 sandbox and its state record
     Delete {
-        /// Logical sandbox role
-        #[arg(long, value_enum)]
-        role: Role,
+        /// Exact current logical sandbox name
+        #[arg(long)]
+        name: String,
         /// Exact gateway sandbox instance ID
         #[arg(long)]
         instance: String,
+        /// Retire a stale managed record whose gateway sandbox is already gone
+        #[arg(long)]
+        retire_stale_record: bool,
     },
     /// Render a read-only foreign-to-managed default migration preflight
     MigrationPreflight {
@@ -443,9 +446,11 @@ fn run(cli: Cli) -> Result<(), String> {
             Tier1Command::Reconcile { name } => {
                 run_tier1_reconcile(&selection, &name).map(|output| print!("{output}"))
             }
-            Tier1Command::Delete { role, instance } => {
-                run_delete(&selection, role, &instance).map(|output| print!("{output}"))
-            }
+            Tier1Command::Delete {
+                name,
+                instance,
+                retire_stale_record,
+            } => run_delete(&name, &instance, retire_stale_record).map(|output| print!("{output}")),
             Tier1Command::MigrationPreflight { instance } => {
                 run_migration_preflight(&selection, &instance).map(|output| print!("{output}"))
             }
@@ -850,38 +855,37 @@ fn run_tier1_ssh_config(name: &str, write: bool) -> Result<String, String> {
     ))
 }
 
-fn run_delete(
-    selection: &ProfileSelection,
-    role: Role,
-    instance_id: &str,
-) -> Result<String, String> {
-    ensure_test_role(role)?;
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
+fn run_delete(name: &str, instance_id: &str, retire_stale_record: bool) -> Result<String, String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let repository_root = std::env::current_dir().map_err(|_| {
+        "Failed to delete the tier1 sandbox.\nReason: the current working directory is unavailable.\nFix: rerun the command from an accessible working directory.\n".to_string()
+    })?;
     let adapter = status::RealOpenShell::with_vm_and_root(
         "openshell",
         host_config.vm.clone(),
         &repository_root,
     );
-    let target = lifecycle::DeletionTarget {
-        role: lifecycle_role(role),
-        instance_id: instance_id.to_string(),
-    };
-    let summary = lifecycle::delete(
-        &repository_root,
-        &manifest,
-        &host_config,
-        &home,
-        target,
-        &adapter,
-        &adapter,
-    )
-    .map_err(|error| error.to_string())?;
+    let summary = tier1::delete(&home, &adapter, name, instance_id, retire_stale_record).map_err(|error| {
+        format!(
+            "Failed to delete the tier1 sandbox.\nRepository: {}\nState: {}\nReason: {error}\nFix: resolve the reported managed-record or gateway issue; delete does not use an ODS profile. The managed record is unchanged unless the gateway deletion already completed.\n",
+            repository_root.display(),
+            home.join(".local/state/ods/state.yaml").display()
+        )
+    })?;
+    refresh_ssh_fragment(&home);
 
+    let scope = if summary.record_only {
+        "Tier1 delete complete (record only; the gateway sandbox is already absent).\n"
+    } else {
+        "Tier1 delete complete.\n"
+    };
     Ok(format!(
-        "Tier1 test deletion complete.\nInstance ID: {}\nPhysical name: {}\nCreation plan hash: {}\nDeletion plan hash: {}\n",
+        "{scope}Name: {}\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nDeletion plan hash: {}\n",
+        summary.name,
+        summary.managed_id,
+        summary.gateway_name,
         summary.instance_id,
-        summary.physical_name,
-        summary.creation_plan_hash,
         summary.deletion_plan_hash
     ))
 }
@@ -1037,14 +1041,6 @@ fn run_migration_plan(
     .map_err(|error| error.to_string())?;
 
     Ok(plan.human_readable())
-}
-
-fn ensure_test_role(role: Role) -> Result<(), String> {
-    if role == Role::Test {
-        Ok(())
-    } else {
-        Err("M2.3 supports only --role test".to_string())
-    }
 }
 
 fn role_name(role: Role) -> &'static str {
@@ -1367,16 +1363,13 @@ mod tests {
             );
         }
 
-        let delete_error =
-            Cli::try_parse_from(["ods", "t1", "delete"]).expect_err("delete role is required");
+        let delete_error = Cli::try_parse_from(["ods", "t1", "delete", "--name", "foo"])
+            .expect_err("delete instance is required");
 
         assert_eq!(
             delete_error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
-
-        assert!(ensure_test_role(Role::Default).is_err());
-        assert!(ensure_test_role(Role::Test).is_ok());
     }
 
     #[test]
@@ -1454,32 +1447,47 @@ mod tests {
     }
 
     #[test]
-    fn delete_parses_the_exact_instance_id() {
+    fn delete_parses_the_exact_name_and_instance_id() {
         let cli = Cli::try_parse_from([
             "ods",
             "t1",
             "delete",
-            "--role",
-            "test",
+            "--name",
+            "foo-retired-20261216",
             "--instance",
             "exact-instance-id",
         ])
         .expect("delete command should parse");
         let Command::T1 {
-            command: Tier1Command::Delete { role, instance },
+            command:
+                Tier1Command::Delete {
+                    name,
+                    instance,
+                    retire_stale_record,
+                },
         } = cli.command
         else {
             panic!("expected tier1 delete command");
         };
 
-        assert_eq!(role, Role::Test);
+        assert_eq!(name, "foo-retired-20261216");
         assert_eq!(instance, "exact-instance-id");
+        assert!(!retire_stale_record);
     }
 
     #[test]
     fn delete_has_no_all_selector() {
-        let error = Cli::try_parse_from(["ods", "t1", "delete", "--role", "test", "--all"])
-            .expect_err("--all must not exist");
+        let error = Cli::try_parse_from([
+            "ods",
+            "t1",
+            "delete",
+            "--name",
+            "foo",
+            "--instance",
+            "exact-instance-id",
+            "--all",
+        ])
+        .expect_err("--all must not exist");
 
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
@@ -1510,8 +1518,9 @@ mod tests {
         .is_err());
         assert!(run(Command::T1 {
             command: Tier1Command::Delete {
-                role: Role::Default,
+                name: "foo".to_string(),
                 instance: "exact-instance-id".to_string(),
+                retire_stale_record: false,
             }
         })
         .is_err());

@@ -5,9 +5,9 @@ a fresh ODS-managed tier1 sandbox while preserving `/sandbox` user content. It w
 whether the gateway has zero, one, or many tier1 sandboxes.
 
 The command names below are the target `ods` interface described in [`ods.md`](ods.md). The named
-lifecycle, source-only backup, and restore are implemented, so this workflow is runnable up to
-final source retirement; managed exact-ID deletion is the one step still missing. The fixed-role
-migration path is legacy and is not part of this workflow.
+lifecycle, source-only backup, restore, and managed exact-ID deletion are implemented, so this
+workflow is runnable end to end. The fixed-role migration path is legacy and is not part of this
+workflow.
 
 Normal target work uses an installed profile selected with `--profile <alias>` or `ODS_PROFILE`.
 `--profile-path <directory>` is a development override that points directly at a profile directory
@@ -177,6 +177,16 @@ Only after acceptance:
 ```text
 ods t1 delete --name foo-retired-20261216 --instance <retired-instance-id>
 ```
+
+`delete` is profile-free. It resolves `foo-retired-20261216` to exactly one managed record,
+requires the exact retired instance ID, tombstones the record into the `deleting` phase, deletes
+the gateway sandbox only if that exact instance is still reported with the recorded physical
+name, removes the record, and refreshes the managed SSH fragment. If the command is interrupted,
+re-run it with the same `--name` and `--instance`; a tombstoned record whose gateway instance is
+already gone is completed by the re-run. If the gateway sandbox is deleted out of band before
+`delete` runs, the record is orphaned and `delete` fails closed; pass `--retire-stale-record` to
+acknowledge the loss and retire only the managed record, discarding its backup and restore
+pointers. The foreign source is never touched by `delete`.
 
 This sequence preserves the stable `foo` name in tooling while every mutation remains bound to the
 exact instance ID of the specific old or new sandbox.
