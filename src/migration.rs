@@ -1290,6 +1290,23 @@ pub fn restore_preflight(
             message: error.to_string(),
         }
     })?;
+    // Bind collision planning to the exact profile content the managed target was
+    // created from; a drifted profile must fail closed rather than report a
+    // collision set that does not describe the target.
+    let manifest_digest =
+        templates
+            .semantic_digest()
+            .map_err(|error| MigrationError::Validation {
+                message: format!("tier1 template manifest digest is unavailable: {error}"),
+            })?;
+    if manifest_digest != target.manifest_digest {
+        return invalid(format!(
+            "the profile at {} has manifest digest {manifest_digest}, but the managed record for '{}' was created from {}; rerun preflight from the profile content used at create time",
+            repository_root.display(),
+            target.name,
+            target.manifest_digest
+        ));
+    }
     let managed_paths = managed_guest_paths(&templates);
     let inventory_path = backup_directory.join(SOURCE_INVENTORY_NAME);
     let backup_files = backup_regular_file_paths(&inventory_path)?;

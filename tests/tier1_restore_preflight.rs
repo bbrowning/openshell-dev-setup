@@ -13,7 +13,7 @@ use ods::{
     status::{
         GatewaySandbox, GuestChecksum, GuestInventory, GuestInventoryMetadata, MockOpenShell,
     },
-    tier1::{self, Tier1BackupSelector, Tier1Sandbox, Tier1State},
+    tier1::{self, Tier1BackupSelector, Tier1Sandbox, Tier1State, Tier1TemplateManifest},
 };
 use sha2::{Digest as Sha256Digest, Sha256};
 
@@ -62,9 +62,16 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
         "{zero_record_error}"
     );
 
+    let (manifest_digest, template_digest) = fixture_digests();
     let mut one_state = Tier1State::empty();
     one_state
-        .insert(managed_record("tier", "ods-target", "target-instance"))
+        .insert(managed_record(
+            "tier",
+            "ods-target",
+            "target-instance",
+            manifest_digest.clone(),
+            template_digest.clone(),
+        ))
         .expect("insert target");
     write_state(environment.home.path(), &one_state);
     let first = migration::restore_preflight(
@@ -79,7 +86,13 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
 
     let mut many_state = one_state;
     many_state
-        .insert(managed_record("other", "ods-other", "other-instance"))
+        .insert(managed_record(
+            "other",
+            "ods-other",
+            "other-instance",
+            manifest_digest.clone(),
+            template_digest.clone(),
+        ))
         .expect("insert second target");
     write_state(environment.home.path(), &many_state);
     let repeated = migration::restore_preflight(
@@ -105,6 +118,8 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
             "tier",
             "ods-recreated",
             "recreated-instance",
+            manifest_digest,
+            template_digest,
         ))
         .expect("insert recreated target");
     write_state(environment.home.path(), &renamed);
@@ -150,8 +165,15 @@ fn restore_preflight_enforces_exact_instance_and_source_identity() {
     .expect("foreign source backup");
 
     let mut state = Tier1State::empty();
+    let (manifest_digest, template_digest) = fixture_digests();
     state
-        .insert(managed_record("tier", "ods-target", "target-instance"))
+        .insert(managed_record(
+            "tier",
+            "ods-target",
+            "target-instance",
+            manifest_digest,
+            template_digest,
+        ))
         .expect("insert target");
     write_state(environment.home.path(), &state);
 
@@ -235,6 +257,54 @@ fn restore_preflight_fails_fast_on_unmanaged_target_before_archive_verification(
             .contains("tier1 sandbox name 'foo' is not managed"),
         "{error}"
     );
+}
+
+#[test]
+fn restore_preflight_fails_closed_when_profile_drifted_since_create() {
+    let environment = environment();
+    let inventory = ordinary_inventory();
+    let adapter = build_adapter(
+        &environment,
+        vec![
+            gateway(SOURCE_INSTANCE_ID, "source"),
+            gateway("target-instance", "ods-target"),
+        ],
+    )
+    .with_guest_inventories(
+        SOURCE_INSTANCE_ID,
+        vec![inventory.clone(), inventory.clone(), inventory.clone()],
+    )
+    .with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&inventory));
+    let backup = tier1::backup(
+        environment.home.path(),
+        Tier1BackupSelector::Instance(SOURCE_INSTANCE_ID),
+        &adapter,
+    )
+    .expect("foreign source backup");
+
+    // The managed record was created from a different profile content, so its
+    // recorded digests differ from the current repository fixture.
+    let mut state = Tier1State::empty();
+    state
+        .insert(managed_record(
+            "tier",
+            "ods-target",
+            "target-instance",
+            digest(b"other-profile"),
+            digest(b"other-template"),
+        ))
+        .expect("insert target");
+    write_state(environment.home.path(), &state);
+
+    let error = migration::restore_preflight(
+        &environment.repository_root,
+        environment.home.path(),
+        &backup.backup.manifest.backup_id,
+        "tier",
+        &adapter,
+    )
+    .expect_err("a drifted profile must fail closed");
+    assert!(error.to_string().contains("manifest digest"), "{error}");
 }
 
 fn assert_preflight_review(plan: &migration::RestorePreflightPlan) {
@@ -519,7 +589,22 @@ fn gateway(instance_id: &str, name: &str) -> GatewaySandbox {
     }
 }
 
-fn managed_record(name: &str, gateway_name: &str, instance_id: &str) -> Tier1Sandbox {
+fn fixture_digests() -> (Digest, Digest) {
+    let templates = Tier1TemplateManifest::load_transitional(Path::new(REPOSITORY_ROOT))
+        .expect("transitional manifest");
+    (
+        templates.semantic_digest().expect("manifest digest"),
+        templates.template_digest("tier1").expect("template digest"),
+    )
+}
+
+fn managed_record(
+    name: &str,
+    gateway_name: &str,
+    instance_id: &str,
+    manifest_digest: Digest,
+    template_digest: Digest,
+) -> Tier1Sandbox {
     let profile_digest = digest(instance_id.as_bytes());
     let timestamp = Timestamp {
         unix_seconds: 1,
@@ -532,9 +617,9 @@ fn managed_record(name: &str, gateway_name: &str, instance_id: &str) -> Tier1San
         instance_id: instance_id.to_string(),
         provenance: Provenance::OdsCreated,
         transaction_phase: TransactionPhase::Complete,
-        manifest_digest: profile_digest.clone(),
+        manifest_digest,
         template_name: "tier1".to_string(),
-        template_digest: profile_digest.clone(),
+        template_digest,
         plan_hash: Some(profile_digest.clone()),
         resolved_image_digest: profile_digest,
         provider_identities: Vec::new(),
