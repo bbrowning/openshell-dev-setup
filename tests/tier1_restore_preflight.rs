@@ -307,10 +307,119 @@ fn restore_preflight_fails_closed_when_profile_drifted_since_create() {
     assert!(error.to_string().contains("manifest digest"), "{error}");
 }
 
+#[test]
+fn restore_preflight_reports_no_records_for_pinned_files_matching_the_profile() {
+    let environment = environment();
+    let pinned = [
+        ("/sandbox/.local/bin/llm-scrubd.py", "guest/llm-scrubd.py"),
+        (
+            "/sandbox/.config/mise/config.toml",
+            "guest/mise/config.toml",
+        ),
+        ("/sandbox/.bashrc", "guest/dotfiles/.bashrc"),
+        ("/sandbox/.bash_profile", "guest/dotfiles/.bash_profile"),
+        ("/sandbox/.tmux.conf", "guest/dotfiles/.tmux.conf"),
+    ];
+    let mut files = vec![("/sandbox/notes.txt", b"ordinary user content\n".as_slice())];
+    let mut contents = std::collections::BTreeMap::<String, Vec<u8>>::new();
+    for (guest_path, repo_relative) in pinned {
+        let bytes = fs::read(Path::new(REPOSITORY_ROOT).join(repo_relative))
+            .expect("pinned profile artifact");
+        contents.insert(guest_path.to_string(), bytes);
+    }
+    for (path, bytes) in &contents {
+        files.push((path.as_str(), bytes.as_slice()));
+    }
+    let inventory = inventory(files);
+    // The archive stream must contain the exact bytes recorded in the
+    // inventory checksums, so build it from the same buffers.
+    let adapter = build_adapter(
+        &environment,
+        vec![
+            gateway(SOURCE_INSTANCE_ID, "source"),
+            gateway("target-instance", "ods-target"),
+        ],
+    )
+    .with_guest_inventories(
+        SOURCE_INSTANCE_ID,
+        vec![inventory.clone(), inventory.clone(), inventory.clone()],
+    )
+    .with_guest_backup_stream(
+        SOURCE_INSTANCE_ID,
+        pinned_backup_archive(&inventory, &contents),
+    );
+
+    let backup = tier1::backup(
+        environment.home.path(),
+        Tier1BackupSelector::Instance(SOURCE_INSTANCE_ID),
+        &adapter,
+    )
+    .expect("foreign source backup");
+
+    let mut state = Tier1State::empty();
+    let (manifest_digest, template_digest) = fixture_digests();
+    state
+        .insert(managed_record(
+            "tier",
+            "ods-target",
+            "target-instance",
+            manifest_digest,
+            template_digest,
+        ))
+        .expect("insert target");
+    write_state(environment.home.path(), &state);
+
+    let plan = migration::restore_preflight(
+        &environment.repository_root,
+        environment.home.path(),
+        &backup.backup.manifest.backup_id,
+        "tier",
+        &adapter,
+    )
+    .expect("preflight with identical pinned files");
+    assert_eq!(plan.pinned_identical, 5);
+    assert!(plan.review.is_empty(), "{:?}", plan.review);
+    assert_eq!(fs::read_to_string(&plan.review_path).expect("review"), "");
+}
+
+fn pinned_backup_archive(
+    inventory: &GuestInventory,
+    contents: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    append_archive_entry(
+        &mut builder,
+        &directory("/sandbox"),
+        ".".to_string(),
+        Vec::new(),
+    );
+    for entry in &inventory.metadata {
+        if entry.file_type == 'd' {
+            continue;
+        }
+        let bytes = if entry.path == "/sandbox/notes.txt" {
+            b"ordinary user content\n".to_vec()
+        } else {
+            contents
+                .get(&entry.path)
+                .unwrap_or_else(|| panic!("missing contents for {}", entry.path))
+                .clone()
+        };
+        let relative = entry
+            .path
+            .strip_prefix("/sandbox/")
+            .map(|relative| format!("./{relative}"))
+            .expect("guest path");
+        append_archive_entry(&mut builder, entry, relative, bytes);
+    }
+    builder.into_inner().expect("backup archive")
+}
+
 fn assert_preflight_review(plan: &migration::RestorePreflightPlan) {
     assert_eq!(plan.source_instance_id, SOURCE_INSTANCE_ID);
     assert_eq!(plan.target_instance_id, "target-instance");
     assert_eq!(plan.schema_version, 2);
+    assert_eq!(plan.pinned_identical, 0);
 
     let by_path = plan
         .review

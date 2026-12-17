@@ -226,8 +226,9 @@ Source backup has these operational limits:
 2. Revalidates the exact source and target gateway instance IDs and physical names.
 3. Verifies the backup manifest and archive checksum.
 4. Compares the archived regular files against the pinned target-managed guest paths and reports
-   collisions. The target-managed file is always preserved; the colliding source file is not
-   restored over it.
+   a collision for each pinned file whose bytes differ from the profile's. Pinned files whose
+   checksums match are counted, not reported. The target-managed file is always preserved; the
+   differing source file is not restored over it.
 5. Writes an informational `review.jsonl` and emits a canonical plan hash.
 
 Restore planning does not classify, scan, or redact file contents. Agents see OpenShell
@@ -239,7 +240,8 @@ The review manifest lives at
 `~/.local/state/ods/backups/tier1/restore-reviews/<plan-hash-digest>/review.jsonl`. Every line is
 schema v2 and carries the plan hash, guest path, and record kind (`managed_collision`). The plan
 hash binds the backup ID, backup hash, archive checksum, exact source identity, exact target
-identity and digests, and every reported collision.
+identity and digests, and every reported collision. Identical pinned files carry no decision and
+are only counted in the output.
 
 The restore policy is deliberately simple:
 

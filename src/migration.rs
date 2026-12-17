@@ -248,6 +248,7 @@ pub struct RestorePreflightPlan {
     pub target_creation_plan_hash: Option<Digest>,
     pub review: Vec<RestoreReviewEntry>,
     pub review_path: PathBuf,
+    pub pinned_identical: usize,
     pub plan_hash: Digest,
 }
 
@@ -1302,13 +1303,21 @@ pub fn restore_preflight(
             target.manifest_digest
         ));
     }
-    let managed_paths = managed_guest_paths(&templates);
-    let inventory_path = backup_directory.join(SOURCE_INVENTORY_NAME);
-    let backup_files = backup_regular_file_paths(&inventory_path)?;
-    let collisions = managed_paths
-        .intersection(&backup_files)
-        .cloned()
-        .collect::<Vec<String>>();
+    let managed_digests = managed_guest_digests(&templates);
+    let checksums_path = backup_directory.join(&manifest.checksums_name);
+    let backup_digests = backup_regular_file_digests(&checksums_path, &managed_digests)?;
+    let mut collisions = Vec::new();
+    let mut pinned_identical = 0_usize;
+    for (path, pinned_hash) in &managed_digests {
+        let Some(backup_hash) = backup_digests.get(path) else {
+            continue;
+        };
+        if backup_hash == pinned_hash {
+            pinned_identical += 1;
+        } else {
+            collisions.push(path.clone());
+        }
+    }
     let plan_hash = canonical_restore_plan_hash(RestorePlanHashInput {
         schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
         backup_id: &manifest.backup_id,
@@ -1363,6 +1372,7 @@ pub fn restore_preflight(
         target_creation_plan_hash: target.plan_hash,
         review,
         review_path,
+        pinned_identical,
         plan_hash,
     })
 }
@@ -1409,6 +1419,10 @@ impl RestorePreflightPlan {
         output.push_str(&format!("Review report: {}\n", self.review_path.display()));
         output.push_str(&format!("Review records: {}\n", self.review.len()));
         output.push_str(&format!("Managed path collisions: {}\n", self.review.len()));
+        output.push_str(&format!(
+            "Pinned files identical to profile: {}\n",
+            self.pinned_identical
+        ));
         output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
         output.push_str("Commands: 0\n");
         output.push_str(
@@ -2999,27 +3013,36 @@ fn next_expected_archive_record(
     Ok(None)
 }
 
-fn managed_guest_paths(manifest: &Tier1TemplateManifest) -> BTreeSet<String> {
-    let mut paths = BTreeSet::new();
-    paths.insert(manifest.guest_adapter.destination.as_ref().to_string());
+fn managed_guest_digests(manifest: &Tier1TemplateManifest) -> BTreeMap<String, Digest> {
+    let mut digests = BTreeMap::new();
+    digests.insert(
+        manifest.guest_adapter.destination.as_ref().to_string(),
+        manifest.guest_adapter.hash.clone(),
+    );
     for guest_file in &manifest.guest_files {
-        paths.insert(guest_file.destination.as_ref().to_string());
+        digests.insert(
+            guest_file.destination.as_ref().to_string(),
+            guest_file.hash.clone(),
+        );
     }
-    paths
+    digests
 }
 
-fn backup_regular_file_paths(inventory_path: &Path) -> Result<BTreeSet<String>, MigrationError> {
-    let metadata_file = File::open(inventory_path)?;
-    let mut metadata = BufReader::new(metadata_file);
+fn backup_regular_file_digests(
+    checksums_path: &Path,
+    managed_digests: &BTreeMap<String, Digest>,
+) -> Result<BTreeMap<String, Digest>, MigrationError> {
+    let checksums_file = File::open(checksums_path)?;
+    let mut checksums = BufReader::new(checksums_file);
     let mut previous_path = Option::<String>::None;
-    let mut paths = BTreeSet::new();
-    while let Some(entry) = read_metadata_record(&mut metadata, &mut previous_path)? {
-        if entry.file_type == 'f' {
-            paths.insert(entry.path);
+    let mut digests = BTreeMap::new();
+    while let Some(checksum) = read_checksum_record(&mut checksums, &mut previous_path)? {
+        if managed_digests.contains_key(&checksum.path) {
+            digests.insert(checksum.path, checksum.sha256);
         }
     }
 
-    Ok(paths)
+    Ok(digests)
 }
 
 fn entry_sha256<R: Read>(

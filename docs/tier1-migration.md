@@ -109,7 +109,8 @@ Review:
 - the informational `review.jsonl` manifest at
   `~/.local/state/ods/backups/tier1/restore-reviews/<plan-hash-digest>/review.jsonl`;
 - managed-path collisions, where the target-managed file is preserved and the source file is not
-  restored over it;
+  restored over it (only pinned files whose bytes differ from the profile are reported; matching
+  pinned files are counted, not reported);
 - the decisions bound to the plan hash;
 - the plan hash.
 
