@@ -846,7 +846,7 @@ fn run_tier1_ssh_config(name: &str, write: bool) -> Result<String, String> {
     }
     refresh_ssh_fragment(&home);
     Ok(format!(
-        "ods-managed ssh config refreshed for '{name}' (alias '{alias}').\nUse it either way (one-time, your choice):\n- Add to ~/.ssh/config:  Include ~/.config/ods/ssh_config\n- Or per command:        ssh -F ~/.config/ods/ssh_config {alias}\n- Or for git remotes:    git config --global core.sshCommand 'ssh -F ~/.config/ods/ssh_config'\nRecreate/rename re-renders the block automatically; the alias always tracks the logical name.\n"
+        "ods-managed ssh config refreshed for '{name}' (alias '{alias}').\nUse it either way (one-time, your choice):\n- First line of ~/.ssh/config:  Include /absolute/path/to/.config/ods/ssh_config\n  (tilde in the Include path is unreliable; first value obtained wins)\n- Or per command:        ssh -F ~/.config/ods/ssh_config {alias}\n- Or for git remotes:    git config --global core.sshCommand 'ssh -F ~/.config/ods/ssh_config'\nRecreate/rename re-renders the block automatically; the alias always tracks the logical name.\n"
     ))
 }
 

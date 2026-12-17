@@ -147,7 +147,9 @@ ssh-proxy` `ProxyCommand` re-verifies the gateway-published host key on every co
 recreate never leaves a stale key. `~/.ssh/config` is never modified by ODS; wiring is a one-time
 operator choice:
 
-- `Include ~/.config/ods/ssh_config` in `~/.ssh/config`, or
+- `Include /absolute/path/to/.config/ods/ssh_config` as the first line of `~/.ssh/config`
+  (tilde in the `Include` path is unreliable, and placement matters because the first value
+  obtained for a parameter wins), or
 - `ssh -F ~/.config/ods/ssh_config <alias>` per invocation, or
 - `git config --global core.sshCommand 'ssh -F ~/.config/ods/ssh_config'` for git remotes.
 

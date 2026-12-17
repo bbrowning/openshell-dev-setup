@@ -25,7 +25,8 @@ pub const MANAGED_FILE_NAME: &str = "ssh_config";
 
 const HEADER: &str = "# This file is managed by ods and regenerated from host state.\n\
 # Do not edit: manual changes are discarded on the next refresh.\n\
-# One-time setup, add to ~/.ssh/config:  Include ~/.config/ods/ssh_config\n\
+# One-time setup, first line of ~/.ssh/config:  Include /absolute/path/to/.config/ods/ssh_config\n\
+# (tilde in the Include path is unreliable; include order matters: first value obtained wins)\n\
 # Or keep entire separation:  ssh -F ~/.config/ods/ssh_config <alias>\n";
 
 const MARK_BEGIN: &str = "# >>> ods ssh ";
