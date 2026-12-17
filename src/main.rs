@@ -267,6 +267,30 @@ fn profile_selection_error(
     )
 }
 
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "/_.-@:+".contains(ch))
+    {
+        return value.to_string();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn profile_selection_args(selection: &ProfileSelection) -> String {
+    if let Some(path) = &selection.profile_path {
+        format!(
+            " --profile-path {}",
+            shell_quote(&path.display().to_string())
+        )
+    } else if let Some(alias) = &selection.profile {
+        format!(" --profile {}", shell_quote(alias))
+    } else {
+        String::new()
+    }
+}
+
 fn host_config_error(home: &std::path::Path) -> String {
     let path = home.join(".config/ods/config.yaml");
     format!(
@@ -642,13 +666,14 @@ fn run_tier1_create(
     refresh_ssh_fragment(&home);
 
     Ok(format!(
-        "Tier1 {} create reached the verifying phase.\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --name {}\n",
+        "Tier1 {} create reached the verifying phase.\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --name {}{}\n",
         summary.name,
         summary.managed_id,
         summary.gateway_name,
         summary.instance_id,
         summary.plan_hash,
-        summary.name
+        summary.name,
+        profile_selection_args(selection)
     ))
 }
 
