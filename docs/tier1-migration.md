@@ -95,7 +95,9 @@ ods t1 create --name tier
 
 ODS selects a unique immutable gateway physical name unless `--gateway-name` is supplied. It records
 the logical name, physical name, exact instance ID, profile digest, image digest, policy, providers,
-and creation plan hash.
+and creation plan hash. The record is created in the `Verifying` transaction phase; run
+`ods t1 verify --name tier` to complete it. A healthy verify flips the record to `Complete`, and
+`preflight` and `restore` fail closed on anything less than `Complete`.
 
 ## 5. Plan the restore
 
@@ -167,6 +169,7 @@ To replace a managed sandbox named `foo`:
 ods t1 rename --name foo --to foo-retired-20261216
 ods t1 backup --name foo-retired-20261216
 ods t1 create --name foo
+ods t1 verify --name foo
 ods t1 preflight --backup <backup-id> --target-name foo
 ods t1 restore --backup <backup-id> --target-name foo --plan-hash <plan-hash>
 ods t1 verify --name foo

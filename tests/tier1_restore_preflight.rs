@@ -260,6 +260,61 @@ fn restore_preflight_fails_fast_on_unmanaged_target_before_archive_verification(
 }
 
 #[test]
+fn restore_preflight_fails_closed_on_a_corrupt_archive() {
+    let environment = environment();
+    let inventory = ordinary_inventory();
+    let adapter = build_adapter(
+        &environment,
+        vec![
+            gateway(SOURCE_INSTANCE_ID, "source"),
+            gateway("target-instance", "ods-target"),
+        ],
+    )
+    .with_guest_inventories(
+        SOURCE_INSTANCE_ID,
+        vec![inventory.clone(), inventory.clone(), inventory.clone()],
+    )
+    .with_guest_backup_stream(SOURCE_INSTANCE_ID, backup_archive(&inventory));
+    let backup = tier1::backup(
+        environment.home.path(),
+        Tier1BackupSelector::Instance(SOURCE_INSTANCE_ID),
+        &adapter,
+    )
+    .expect("foreign source backup");
+
+    let mut state = Tier1State::empty();
+    let (manifest_digest, template_digest) = fixture_digests();
+    state
+        .insert(managed_record(
+            "tier",
+            "ods-target",
+            "target-instance",
+            manifest_digest,
+            template_digest,
+        ))
+        .expect("insert target");
+    write_state(environment.home.path(), &state);
+
+    corrupt_archive(&backup.backup.archive_path);
+
+    let error = migration::restore_preflight(
+        &environment.repository_root,
+        environment.home.path(),
+        &backup.backup.manifest.backup_id,
+        "tier",
+        &adapter,
+    )
+    .expect_err("a corrupt archive must fail closed");
+    assert!(
+        error
+            .to_string()
+            .contains("source backup archive checksum does not match the manifest"),
+        "{error}"
+    );
+    assert!(adapter.executed_plan_commands().is_empty());
+}
+
+#[test]
 fn restore_preflight_fails_closed_when_profile_drifted_since_create() {
     let environment = environment();
     let inventory = ordinary_inventory();
@@ -683,6 +738,13 @@ fn checksum(path: &str, contents: &[u8]) -> GuestChecksum {
 fn digest(contents: &[u8]) -> Digest {
     Digest::try_from(format!("sha256:{:x}", Sha256::digest(contents)))
         .expect("valid SHA-256 digest")
+}
+
+fn corrupt_archive(archive_path: &Path) {
+    let mut bytes = fs::read(archive_path).expect("backup archive");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(archive_path, bytes).expect("corrupt the backup archive");
 }
 
 const PKCS12_BYTES: &[u8] = &[

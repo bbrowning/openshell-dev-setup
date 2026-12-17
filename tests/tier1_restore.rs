@@ -409,6 +409,90 @@ fn restore_fails_closed_on_plan_hash_mismatch_before_any_write() {
 }
 
 #[test]
+fn restore_fails_closed_on_a_corrupt_archive_before_any_write() {
+    let environment = environment();
+    let inventory = ordinary_inventory();
+    create_target(&environment, "tier", "ods-target", TARGET_INSTANCE_ID);
+    let adapter = healthy_adapter(
+        &environment,
+        vec![
+            foreign_tier1(),
+            managed_gateway(&environment.manifest, TARGET_INSTANCE_ID, "ods-target"),
+        ],
+    )
+    .with_guest_inventories(
+        FOREIGN_INSTANCE_ID,
+        vec![inventory.clone(), inventory.clone(), inventory.clone()],
+    )
+    .with_guest_inventories(TARGET_INSTANCE_ID, vec![fresh_target_inventory()])
+    .with_guest_backup_stream(FOREIGN_INSTANCE_ID, backup_archive(&inventory));
+    tier1::verify(
+        &environment.repository_root,
+        &environment.templates,
+        &environment.host_config,
+        environment.home.path(),
+        &adapter,
+        "tier",
+    )
+    .expect("target verified");
+    let backup = tier1::backup(
+        environment.home.path(),
+        Tier1BackupSelector::Instance(FOREIGN_INSTANCE_ID),
+        &adapter,
+    )
+    .expect("foreign source backup");
+    let plan = migration::restore_preflight(
+        &environment.repository_root,
+        environment.home.path(),
+        &backup.backup.manifest.backup_id,
+        "tier",
+        &adapter,
+    )
+    .expect("accepted restore plan");
+
+    corrupt_archive(&backup.backup.archive_path);
+
+    let error = tier1::restore(
+        &environment.repository_root,
+        &environment.templates,
+        &environment.host_config,
+        environment.home.path(),
+        &adapter,
+        &backup.backup.manifest.backup_id,
+        "tier",
+        &plan.plan_hash,
+    )
+    .expect_err("a corrupt archive must fail closed");
+    assert!(
+        error
+            .to_string()
+            .contains("source backup archive checksum does not match the manifest"),
+        "{error}"
+    );
+    assert!(
+        adapter.guest_uploads().is_empty(),
+        "no archive bytes may reach the guest"
+    );
+    assert!(
+        adapter.guest_exec_calls().is_empty(),
+        "no guest command may run"
+    );
+    assert!(
+        !adapter
+            .guest_sync_calls()
+            .contains(&TARGET_INSTANCE_ID.to_string()),
+        "the target is never synced"
+    );
+    let store = tier1::Tier1StateStore::for_home(environment.home.path());
+    let state = store.read().expect("read state").expect("state");
+    assert!(state
+        .find_by_name("tier")
+        .expect("target")
+        .restore
+        .is_none());
+}
+
+#[test]
 fn restore_fails_closed_when_a_target_symlink_would_be_traversed() {
     let environment = environment();
     let inventory = traversal_inventory();
@@ -897,6 +981,13 @@ fn checksum(path: &str, contents: &[u8]) -> GuestChecksum {
 
 fn digest(contents: &[u8]) -> Digest {
     Digest::try_from(format!("sha256:{:x}", Sha256::digest(contents))).expect("valid digest")
+}
+
+fn corrupt_archive(archive_path: &Path) {
+    let mut bytes = fs::read(archive_path).expect("backup archive");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(archive_path, bytes).expect("corrupt the backup archive");
 }
 
 fn file_contents(path: &str) -> Vec<u8> {

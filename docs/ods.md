@@ -221,6 +221,10 @@ This is a stable-inventory backup, not a filesystem snapshot. A source that keep
 it fail; it cannot make it silently succeed. If OpenShell later exposes a stopped-sandbox snapshot
 API, it can replace steps 4–6 without changing the backup format.
 
+Interrupting a backup (for example with Ctrl-C or a kill) publishes nothing. At most a `.tmp*`
+staging directory holding in-progress inventory sidecars is left under the backup root; it is
+safe to remove when no backup is running.
+
 Source backup has no file-count cap. Metadata, checksums, archive creation, archive verification,
 and drift comparison stream one record at a time; growth is bounded by available host disk, guest
 sort capacity, and time rather than an inventory-entry limit.
@@ -358,6 +362,7 @@ For a managed sandbox currently named `foo`:
 rename foo -> foo-retired-20261216
 backup foo-retired-20261216
 create foo
+verify foo
 preflight backup -> foo
 restore backup into foo
 verify foo
@@ -396,5 +401,9 @@ source sandbox.
 7. **Complete: replacement safety** — managed exact-ID delete with transactional retirement of
    old records (tombstoned `deleting` phase, exact-ID revalidation at the gateway, resumable
    after partial failure).
-8. **Acceptance:** exercise zero, one, and multiple tier1 records; foreign source preservation;
-   rename/recreate; interrupted backup; corrupt archive; collision review; and rollback.
+8. **Complete: acceptance** — exercised on the real host: zero, one, and multiple managed
+   records coexisting with a foreign sandbox; foreign source preservation throughout;
+   rename/recreate with the restore bound to the recreated exact instance; interrupted backup
+   failing closed with no partial publish (only pass-1 sidecar staging files are left behind,
+   which may be removed when no backup is running); corrupt-archive fail-closed coverage in the
+   integration suite; collision review; and rollback.
