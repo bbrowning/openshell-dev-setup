@@ -13,7 +13,6 @@ use crate::host_state::{
     ApprovedRequest, BackupMetadata, HostStateError, HostStateStore, Provenance, ProviderIdentity,
     RestoreMetadata, Timestamp, TransactionPhase,
 };
-use crate::lifecycle;
 use crate::manifest::{
     Digest, Manifest as LegacyManifest, ManifestError, PolicyArtifact, PolicyVariant, Provider,
     Role as LegacyRole, RoleConfig as LegacyRoleConfig,
@@ -107,9 +106,6 @@ fn verification_error(error: VerificationError) -> Tier1Error {
         VerificationError::Status(error) => Tier1Error::Status(error),
         VerificationError::Manifest(error) => Tier1Error::Manifest(error),
         VerificationError::Plan(error) => Tier1Error::Plan(error),
-        error => Tier1Error::Validation {
-            message: error.to_string(),
-        },
     }
 }
 
@@ -886,7 +882,7 @@ pub fn create(
             validate_gateway_summaries(&summaries)?;
             exact_gateway(&summaries, current_instance_id, &gateway_name)?;
         }
-        if lifecycle::provider_setup_already_present(
+        if provider_setup_already_present(
             command,
             &plan.execution_manifest,
             LegacyRole::Default,
@@ -1692,6 +1688,47 @@ fn validate_instance_id(value: &str) -> Result<(), Tier1Error> {
         return invalid_lifecycle("gateway returned an unsafe sandbox instance ID");
     }
     Ok(())
+}
+
+pub(crate) fn provider_setup_already_present(
+    command: &PlanCommand,
+    manifest: &LegacyManifest,
+    role: LegacyRole,
+    verified_provider_ids: &BTreeSet<String>,
+) -> bool {
+    let Some(role_config) = manifest
+        .roles
+        .iter()
+        .find(|role_config| role_config.role == role)
+    else {
+        return false;
+    };
+
+    match command {
+        PlanCommand::RenderProviderProfile { source, .. } => {
+            role_config.providers.iter().any(|provider| {
+                verified_provider_ids.contains(&provider.id)
+                    && provider.source.as_str() == source.as_str()
+            })
+        }
+        PlanCommand::ProfileLint { profile_hash, .. }
+        | PlanCommand::ProfileImport { profile_hash, .. } => {
+            role_config.providers.iter().any(|provider| {
+                verified_provider_ids.contains(&provider.id)
+                    && provider.profile_hash == *profile_hash
+            })
+        }
+        PlanCommand::ProviderCreate {
+            name,
+            provider_type,
+            ..
+        } => role_config.providers.iter().any(|provider| {
+            verified_provider_ids.contains(&provider.id)
+                && provider.provider_name == *name
+                && provider.provider_type == *provider_type
+        }),
+        _ => false,
+    }
 }
 
 fn verified_provider_ids(

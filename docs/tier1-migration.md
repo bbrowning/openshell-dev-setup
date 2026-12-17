@@ -6,12 +6,12 @@ whether the gateway has zero, one, or many tier1 sandboxes.
 
 The command names below are the target `ods` interface described in [`ods.md`](ods.md). The named
 lifecycle, source-only backup, restore, and managed exact-ID deletion are implemented, so this
-workflow is runnable end to end. The fixed-role migration path is legacy and is not part of this
-workflow.
+workflow is runnable end to end. The fixed-role migration path has been removed; the named model
+is the only migration workflow.
 
 Normal target work uses an installed profile selected with `--profile <alias>` or `ODS_PROFILE`.
 `--profile-path <directory>` is a development override that points directly at a profile directory
-for `migrate-legacy` development or local checkout testing; it is not an installed-profile alias.
+for local checkout testing; it is not an installed-profile alias.
 Backup itself is profile-free and can run before any profile is selected.
 Restore preflight is also profile-free and uses the exact managed target record.
 
@@ -26,7 +26,7 @@ The migration implementation must:
 
 The foreign source remains foreign and untouched throughout the backup. ODS host state is schema v2
 only. A stale schema-v1 state file with no surviving managed records may be removed before the first
-named lifecycle operation; otherwise named lifecycle fails closed instead of adopting fixed-role
+named lifecycle operation; otherwise named lifecycle fails closed instead of adopting schema-v1
 records.
 
 ## 2. Identify the exact source

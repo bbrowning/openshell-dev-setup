@@ -1,15 +1,11 @@
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use ods::{
     execution::{ExecutionContext, ExecutionOutcome, PlanExecutor},
+    manifest::Digest,
     manifest::GuestPath,
-    manifest::{Manifest, Role},
-    plan::{self, HostConfig, PlanCommand},
+    manifest::Manifest,
+    plan::{HostConfig, PlanCommand},
     status::{
         self, GuestChecksum, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus,
         RealOpenShell,
@@ -108,14 +104,13 @@ fn real_executor_does_not_duplicate_the_openshell_program() {
     let repository_root = PathBuf::from(REPOSITORY_ROOT);
     let manifest = Manifest::load(&repository_root).expect("repository manifest");
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let rendered_plan =
-        plan::render(&repository_root, &manifest, Role::Test, &host_config).expect("rendered plan");
-    let command = rendered_plan
-        .commands
-        .iter()
-        .find(|command| matches!(command, PlanCommand::ProfileLint { .. }))
-        .cloned()
-        .expect("profile-lint command");
+    let command = PlanCommand::ProfileLint {
+        profile: "repo://profiles/tier1.profile.yaml".to_string(),
+        profile_hash: Digest::try_from(
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+        )
+        .expect("digest"),
+    };
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let outcome = adapter
@@ -190,7 +185,7 @@ fn real_adapter_translates_the_exact_id_to_the_unique_physical_name() {
 printf '%s\n' "$@" >> {}
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"/bin/sh -c"*)
     printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/user.txt
@@ -215,11 +210,11 @@ esac
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let metadata = adapter
-        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .read_guest_inventory_metadata("00000000-0000-0000-0000-000000000001")
         .expect("inventory metadata");
     let path = GuestPath::try_from("/sandbox/user.txt".to_string()).expect("guest path");
     let checksums = adapter
-        .read_guest_file_checksums("4071fa3f-2a21-4108-8d50-d122eafac2c8", &[path], &[])
+        .read_guest_file_checksums("00000000-0000-0000-0000-000000000001", &[path], &[])
         .expect("guest checksums");
 
     assert_eq!(metadata.len(), 1);
@@ -237,7 +232,7 @@ esac
     );
     let commands = fs::read_to_string(command_path).expect("recorded commands");
     let command_lines = commands.lines().collect::<Vec<_>>();
-    assert!(!command_lines.contains(&"4071fa3f-2a21-4108-8d50-d122eafac2c8"));
+    assert!(!command_lines.contains(&"00000000-0000-0000-0000-000000000001"));
     for (index, line) in command_lines.iter().enumerate() {
         if *line == "tier1" {
             assert_eq!(command_lines[index - 1], "-n");
@@ -283,7 +278,7 @@ fn real_adapter_uses_one_guest_stream_for_large_checksum_sets() {
 printf '%s\n' "$@" >> {}
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"sha256sum"*)
     printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/file-0
@@ -302,7 +297,7 @@ esac
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let checksums = adapter
-        .read_guest_file_checksums("4071fa3f-2a21-4108-8d50-d122eafac2c8", &paths, &[])
+        .read_guest_file_checksums("00000000-0000-0000-0000-000000000001", &paths, &[])
         .expect("guest checksums");
 
     assert_eq!(checksums.len(), 1);
@@ -341,7 +336,7 @@ fn real_adapter_accepts_the_observed_mac_inventory_size() {
             r#"#!/bin/sh
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"find"*)
     cat {}
@@ -360,7 +355,7 @@ esac
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let metadata = adapter
-        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .read_guest_inventory_metadata("00000000-0000-0000-0000-000000000001")
         .expect("real-sized inventory");
 
     assert_eq!(metadata.len(), 166_956);
@@ -377,7 +372,7 @@ fn real_adapter_reports_inventory_record_count_for_malformed_output() {
         r#"#!/bin/sh
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{"sandboxes":[{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}],"next_page_token":""}'
+    printf '%s\n' '{"sandboxes":[{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}],"next_page_token":""}'
     ;;
   *"find"*)
     printf '%s\0%s\0%s\0%s\0%s\0%s\0' d 4096 755 2 64768 /sandbox
@@ -394,7 +389,7 @@ esac
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let error = adapter
-        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .read_guest_inventory_metadata("00000000-0000-0000-0000-000000000001")
         .expect_err("malformed inventory output");
 
     assert!(
@@ -421,7 +416,7 @@ fn real_adapter_reports_the_seven_field_inventory_capacity() {
             r#"#!/bin/sh
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"find"*)
     cat {}
@@ -440,7 +435,7 @@ esac
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let error = adapter
-        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .read_guest_inventory_metadata("00000000-0000-0000-0000-000000000001")
         .expect_err("inventory capacity should fail");
 
     assert!(
@@ -463,7 +458,7 @@ fn real_adapter_fails_closed_when_the_exact_id_has_an_ambiguous_name() {
 printf '%s\n' "$@" >> {}
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"4071fa3f-2a21-4108-8d50-d122eafac2c8","name":"tier1","workspace":"default","phase":"Ready"}},{{"id":"other-instance","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}},{{"id":"other-instance","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *)
     exit 2
@@ -479,7 +474,7 @@ esac
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
     let error = adapter
-        .read_guest_inventory_metadata("4071fa3f-2a21-4108-8d50-d122eafac2c8")
+        .read_guest_inventory_metadata("00000000-0000-0000-0000-000000000001")
         .expect_err("duplicate physical names must fail closed");
 
     assert!(
@@ -516,46 +511,6 @@ fn real_adapter_preserves_openshell_stderr_when_a_command_fails() {
     );
 }
 
-#[test]
-fn test_role_plan_needs_no_openshell_and_writes_no_state() {
-    let home = tempfile::tempdir().expect("temporary home");
-    write_host_config(home.path());
-
-    let output = Command::new(env!("CARGO_BIN_EXE_ods"))
-        .args([
-            "--profile-path",
-            REPOSITORY_ROOT,
-            "t1",
-            "plan",
-            "--role",
-            "test",
-        ])
-        .current_dir(REPOSITORY_ROOT)
-        .env("HOME", home.path())
-        .env("PATH", "/nonexistent")
-        .output()
-        .expect("ods plan process");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8(output.stdout).expect("plan output");
-    assert!(stdout.contains("Role: test"), "{stdout}");
-    assert!(stdout.contains("Plan hash: sha256:"), "{stdout}");
-    assert!(!home.path().join(".local/state/ods").exists());
-}
-
-fn write_host_config(home: &Path) {
-    let config_directory = home.join(".config/ods");
-    fs::create_dir_all(&config_directory).expect("config directory");
-    fs::set_permissions(
-        &config_directory,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .expect("config directory mode");
-    let config_path = config_directory.join("config.yaml");
-    fs::write(&config_path, host_config_text()).expect("config");
-    fs::set_permissions(&config_path, PermissionsExt::from_mode(0o600)).expect("config mode");
-}
-
 fn inventory_record(fields: [&str; 6]) -> String {
     let mut record = String::new();
     for field in fields {
@@ -564,10 +519,4 @@ fn inventory_record(fields: [&str; 6]) -> String {
     }
     record.push('\0');
     record
-}
-
-fn host_config_text() -> String {
-    format!(
-        "llm_host: {LLM_HOST}\nvm:\n  state_dir: /opt/homebrew/var/openshell/vm-driver\n  image_account: image-account\n"
-    )
 }

@@ -293,10 +293,6 @@ impl HostStateStore {
         self.acquire_mutation_lock(false)
     }
 
-    pub(crate) fn validate_permissions(&self) -> Result<(), HostStateError> {
-        self.validate_directory_permissions()
-    }
-
     fn acquire_mutation_lock(&self, blocking: bool) -> Result<MutationLock, HostStateError> {
         self.ensure_state_directory()?;
         let lock_path = self.state_directory.join(LOCK_FILE_NAME);

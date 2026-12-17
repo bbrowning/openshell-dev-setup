@@ -1,10 +1,7 @@
 pub mod execution;
 pub mod host_state;
-pub mod journal;
-pub mod lifecycle;
 pub mod manifest;
 pub mod migration;
-pub mod occupancy;
 pub mod plan;
 pub mod profile;
 pub mod ssh_config;

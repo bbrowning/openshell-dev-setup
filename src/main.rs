@@ -2,8 +2,7 @@ use clap::{Parser, Subcommand};
 use ods::{
     execution,
     host_state::HostStateError,
-    lifecycle,
-    manifest::{Digest, Manifest, ManifestError, Role as ManifestRole},
+    manifest::{Digest, Manifest, ManifestError},
     migration, plan, profile, ssh_config, status, tier1,
     tier1::Tier1Error,
 };
@@ -91,12 +90,6 @@ enum Tier1Command {
         #[arg(long)]
         name: String,
     },
-    /// Render the typed tier1 command plan
-    Plan {
-        /// Logical sandbox role
-        #[arg(long, value_enum, default_value_t = Role::Default)]
-        role: Role,
-    },
     /// Create a tier1 sandbox
     Create {
         /// Exact logical sandbox name
@@ -114,12 +107,6 @@ enum Tier1Command {
         /// New logical sandbox name
         #[arg(long)]
         to: String,
-    },
-    /// Resume an incomplete tier1 creation
-    Resume {
-        /// Logical sandbox role
-        #[arg(long, value_enum, default_value_t = Role::Default)]
-        role: Role,
     },
     /// Verify a tier1 sandbox
     Verify {
@@ -144,21 +131,6 @@ enum Tier1Command {
         /// Retire a stale managed record whose gateway sandbox is already gone
         #[arg(long)]
         retire_stale_record: bool,
-    },
-    /// Render a read-only foreign-to-managed default migration preflight
-    MigrationPreflight {
-        /// Exact foreign gateway sandbox instance ID
-        #[arg(long)]
-        instance: String,
-    },
-    /// Render a read-only classified migration plan
-    MigrationPlan {
-        /// Exact foreign gateway sandbox instance ID
-        #[arg(long)]
-        instance: String,
-        /// Accepted backup archive SHA-256
-        #[arg(long)]
-        backup_sha256: String,
     },
     /// Create and verify a target-independent tier1 source backup
     Backup {
@@ -199,12 +171,6 @@ enum Tier1Command {
         #[arg(long)]
         write: bool,
     },
-}
-
-#[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
-enum Role {
-    Default,
-    Test,
 }
 
 fn main() {
@@ -451,18 +417,12 @@ fn run(cli: Cli) -> Result<(), String> {
             Tier1Command::Show { name } => {
                 run_tier1_show(&selection, &name).map(|output| print!("{output}"))
             }
-            Tier1Command::Plan { role } => {
-                render_plan(&selection, role).map(|output| print!("{output}"))
-            }
             Tier1Command::Create { name, gateway_name } => {
                 run_tier1_create(&selection, &name, gateway_name.as_deref())
                     .map(|output| print!("{output}"))
             }
             Tier1Command::Rename { name, to } => {
                 run_tier1_rename(&name, &to).map(|output| print!("{output}"))
-            }
-            Tier1Command::Resume { role } => {
-                run_resume(&selection, role).map(|output| print!("{output}"))
             }
             Tier1Command::Verify { name } => {
                 run_tier1_verify(&selection, &name).map(|output| print!("{output}"))
@@ -475,14 +435,6 @@ fn run(cli: Cli) -> Result<(), String> {
                 instance,
                 retire_stale_record,
             } => run_delete(&name, &instance, retire_stale_record).map(|output| print!("{output}")),
-            Tier1Command::MigrationPreflight { instance } => {
-                run_migration_preflight(&selection, &instance).map(|output| print!("{output}"))
-            }
-            Tier1Command::MigrationPlan {
-                instance,
-                backup_sha256,
-            } => run_migration_plan(&selection, &instance, &backup_sha256)
-                .map(|output| print!("{output}")),
             Tier1Command::Backup { name, instance } => {
                 run_backup(name.as_deref(), instance.as_deref()).map(|output| print!("{output}"))
             }
@@ -694,33 +646,6 @@ fn run_tier1_rename(name: &str, new_name: &str) -> Result<String, String> {
     ))
 }
 
-fn run_resume(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
-    let adapter = status::RealOpenShell::with_vm_and_root(
-        "openshell",
-        host_config.vm.clone(),
-        &repository_root,
-    );
-    let summary = lifecycle::resume(
-        &repository_root,
-        &manifest,
-        &host_config,
-        &home,
-        lifecycle_role(role),
-        &adapter,
-        &adapter,
-    )
-    .map_err(|error| error.to_string())?;
-
-    Ok(format!(
-        "Tier1 {} resume reached the verifying phase.\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --role {}\n",
-        role_name(role),
-        summary.instance_id,
-        summary.plan_hash,
-        role_name(role)
-    ))
-}
-
 fn run_tier1_verify(selection: &ProfileSelection, name: &str) -> Result<String, String> {
     let (repository_root, templates, home, host_config) = named_context(selection)?;
     let adapter = status::RealOpenShell::with_vm_and_root(
@@ -915,29 +840,6 @@ fn run_delete(name: &str, instance_id: &str, retire_stale_record: bool) -> Resul
     ))
 }
 
-fn run_migration_preflight(
-    selection: &ProfileSelection,
-    instance_id: &str,
-) -> Result<String, String> {
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
-    let adapter = status::RealOpenShell::with_vm_and_root(
-        "openshell",
-        host_config.vm.clone(),
-        &repository_root,
-    );
-    let preflight = migration::preflight(
-        &repository_root,
-        &manifest,
-        &host_config,
-        &home,
-        instance_id,
-        &adapter,
-    )
-    .map_err(|error| error.to_string())?;
-
-    Ok(preflight.human_readable())
-}
-
 fn run_backup(name: Option<&str>, instance_id: Option<&str>) -> Result<String, String> {
     let selector = match (name, instance_id) {
         (Some(_), Some(_)) => return Err("--name and --instance cannot be combined".to_string()),
@@ -1041,58 +943,6 @@ fn run_restore_preflight(backup_id: &str, target_name: &str) -> Result<String, S
     Ok(preflight.human_readable())
 }
 
-fn run_migration_plan(
-    selection: &ProfileSelection,
-    instance_id: &str,
-    backup_sha256: &str,
-) -> Result<String, String> {
-    let backup_sha256 =
-        Digest::try_from(backup_sha256.to_string()).map_err(|error| error.to_string())?;
-    let (repository_root, manifest, home, host_config) = mutation_context(selection)?;
-    let adapter = status::RealOpenShell::with_vm_and_root(
-        "openshell",
-        host_config.vm.clone(),
-        &repository_root,
-    );
-    let plan = migration::classified_migration_plan(
-        &repository_root,
-        &manifest,
-        &host_config,
-        &home,
-        instance_id,
-        &backup_sha256,
-        &adapter,
-    )
-    .map_err(|error| error.to_string())?;
-
-    Ok(plan.human_readable())
-}
-
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Default => "default",
-        Role::Test => "test",
-    }
-}
-
-fn lifecycle_role(role: Role) -> ManifestRole {
-    match role {
-        Role::Default => ManifestRole::Default,
-        Role::Test => ManifestRole::Test,
-    }
-}
-
-fn mutation_context(
-    selection: &ProfileSelection,
-) -> Result<(PathBuf, Manifest, PathBuf, plan::HostConfig), String> {
-    let repository_root = selected_profile_root(selection)?.root().to_path_buf();
-    let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
-    let home = home_directory()?;
-    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
-
-    Ok((repository_root, manifest, home, host_config))
-}
-
 fn named_context(
     selection: &ProfileSelection,
 ) -> Result<
@@ -1151,22 +1001,6 @@ fn run_status(selection: &ProfileSelection) -> Result<String, String> {
     Ok(output)
 }
 
-fn render_plan(selection: &ProfileSelection, role: Role) -> Result<String, String> {
-    let repository_root = selected_profile_root(selection)?.root().to_path_buf();
-    let manifest = Manifest::load(&repository_root).map_err(|error| error.to_string())?;
-    let home = home_directory()?;
-    let host_config = plan::HostConfig::load(&home).map_err(|error| error.to_string())?;
-    let rendered_plan = plan::render(
-        &repository_root,
-        &manifest,
-        lifecycle_role(role),
-        &host_config,
-    )
-    .map_err(|error| error.to_string())?;
-
-    Ok(rendered_plan.human_readable())
-}
-
 fn selected_profile_root(
     selection: &ProfileSelection,
 ) -> Result<profile::InstalledProfile, String> {
@@ -1217,53 +1051,6 @@ mod tests {
         let cli = Cli::try_parse_from(["ods", "status"]).expect("status command should parse");
 
         assert!(matches!(cli.command, Command::Status));
-    }
-
-    #[test]
-    fn plan_defaults_to_default_role() {
-        let cli = Cli::try_parse_from(["ods", "t1", "plan"]).expect("plan command should parse");
-        let Command::T1 {
-            command: Tier1Command::Plan { role },
-        } = cli.command
-        else {
-            panic!("expected tier1 plan command");
-        };
-
-        assert_eq!(role, Role::Default);
-    }
-
-    #[test]
-    fn plan_accepts_test_role() {
-        let cli = Cli::try_parse_from(["ods", "t1", "plan", "--role", "test"])
-            .expect("test role should parse");
-        let Command::T1 {
-            command: Tier1Command::Plan { role },
-        } = cli.command
-        else {
-            panic!("expected tier1 plan command");
-        };
-
-        assert_eq!(role, Role::Test);
-    }
-
-    #[test]
-    fn migration_preflight_accepts_exact_instance_id() {
-        let cli = Cli::try_parse_from([
-            "ods",
-            "t1",
-            "migration-preflight",
-            "--instance",
-            "4071fa3f-2a21-4108-8d50-d122eafac2c8",
-        ])
-        .expect("migration preflight command should parse");
-        let Command::T1 {
-            command: Tier1Command::MigrationPreflight { instance },
-        } = cli.command
-        else {
-            panic!("expected migration preflight command");
-        };
-
-        assert_eq!(instance, "4071fa3f-2a21-4108-8d50-d122eafac2c8");
     }
 
     #[test]
@@ -1345,36 +1132,6 @@ mod tests {
         assert_eq!(
             plan_hash,
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
-        );
-    }
-
-    #[test]
-    fn migration_plan_accepts_exact_instance_and_accepted_backup_checksum() {
-        let cli = Cli::try_parse_from([
-            "ods",
-            "t1",
-            "migration-plan",
-            "--instance",
-            "4071fa3f-2a21-4108-8d50-d122eafac2c8",
-            "--backup-sha256",
-            "sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d",
-        ])
-        .expect("migration plan command should parse");
-        let Command::T1 {
-            command:
-                Tier1Command::MigrationPlan {
-                    instance,
-                    backup_sha256,
-                },
-        } = cli.command
-        else {
-            panic!("expected tier1 migration-plan command");
-        };
-
-        assert_eq!(instance, "4071fa3f-2a21-4108-8d50-d122eafac2c8");
-        assert_eq!(
-            backup_sha256,
-            "sha256:408224de3c360eaf86ecd5bd76e2e6b8d50f3ebd97bd15eb410974f28c52269d"
         );
     }
 

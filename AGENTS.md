@@ -3,7 +3,7 @@
 ## Tier1 sandbox direction
 
 - Read `docs/ods.md` and `docs/tier1-migration.md` before changing tier1 lifecycle, backup, or migration behavior.
-- Treat `docs/ods.md` as the target model. The existing fixed `default`/`test` role implementation is legacy and must not be extended.
+- Treat `docs/ods.md` as the target model. The legacy fixed `default`/`test` role implementation has been removed; do not reintroduce it.
 - Tier1 is not a singleton: support zero, one, or many managed tier1 sandboxes.
 - A logical sandbox name is a mutable, human-friendly label. The exact gateway instance ID is the safety handle for every mutation.
 - Never infer ownership from a name, physical-name prefix, role, or tier.

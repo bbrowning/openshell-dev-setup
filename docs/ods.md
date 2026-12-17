@@ -5,28 +5,28 @@
 
 ## Current state
 
-The checked-in implementation carries both the named vertical slice described below and a legacy
-fixed `default`/`test` role pair with an experimental foreign-to-`default` migration path. **That
-legacy migration path is not the target.** Do not extend it with more path-specific exceptions.
+The named vertical slice described below is the only tier1 lifecycle implementation. The legacy
+fixed `default`/`test` role pair and its foreign-to-`default` migration path have been removed,
+along with the fixed-role `plan`, `resume`, `migration-preflight`, and `migration-plan` commands.
+Schema-v1 host state remains unsupported.
 
 The historical gate scripts and progress ledgers were removed so this document is the single
 source of truth. The named state and CLI vertical slice is implemented, including managed
 exact-ID deletion.
 
-The schema-v2 named-state and reusable-template data model is implemented as a vertical slice.
+The schema-v2 named-state and reusable-template data model is implemented.
 It supports zero, one, or many tier1 records and the named lifecycle commands `list`, `show`,
 `create`, `rename`, `verify`, `reconcile`, `backup`, `preflight`, `restore`, and `delete`.
-Schema-v1 host state is unsupported. The fixed-role plan, resume, and migration commands remain
-legacy transition tools and are not used by the named model. Profile-free source-only backup and
-restore preflight and plan-hash-gated restore are implemented; managed exact-ID deletion is too.
+Profile-free source-only backup and restore preflight and plan-hash-gated restore are implemented;
+managed exact-ID deletion is too. `ods status` remains as the transitional, schema-v1-manifest
+status report; it will move to the named model when the manifest moves to schema v2.
 
 ## Profile selection
 
 Normal work selects an installed profile with `--profile <alias>` or `ODS_PROFILE`.
 `--profile-path <directory>` is a development override that points directly at a profile
-directory; use it for `migrate-legacy` development or local checkout testing. It is not an
-installed-profile alias, and it does not change the host state or gateway identity used for
-exact-instance safety checks.
+directory; use it for local checkout testing. It is not an installed-profile alias, and it does
+not change the host state or gateway identity used for exact-instance safety checks.
 
 During the transition, a development profile may contain the checked-in schema-v1
 `ods.lock.yaml`; named commands roll that manifest up to one tier1 template. This manifest
@@ -72,7 +72,7 @@ use the exact `managed_id` of the selected record.
 
 ODS state is schema v2 only. A stale schema-v1 state file that contains no surviving managed
 records may be removed before the first named lifecycle operation; otherwise named lifecycle fails
-closed rather than adopting or inferring ownership from fixed-role records.
+closed rather than adopting or inferring ownership from schema-v1 records.
 
 There is no implicit default and no fixed count. There may be zero, one, five, or more tier1
 records. A command that accepts `--name foo` must resolve exactly one current record; ambiguity or
@@ -98,8 +98,8 @@ sandbox_templates:
 ```
 
 Template names and provider identities are unique. A template digest is the canonical SHA-256 of
-the selected template. The checked-in `ods.lock.yaml` remains schema 1 while the legacy lifecycle
-is retired; the schema-v2 parser and legacy manifest roll-up are available for the transition.
+the selected template. The checked-in `ods.lock.yaml` remains schema 1 while the manifest moves
+to schema v2; the schema-v2 parser and legacy manifest roll-up are available for the transition.
 
 ## Target commands
 
@@ -407,3 +407,7 @@ source sandbox.
    failing closed with no partial publish (only pass-1 sidecar staging files are left behind,
    which may be removed when no backup is running); corrupt-archive fail-closed coverage in the
    integration suite; collision review; and rollback.
+9. **Complete: legacy removal** — the fixed-role `default`/`test` lifecycle, creation journal,
+   occupancy gate, role-based verification, and the fixed-role `plan`, `resume`,
+   `migration-preflight`, and `migration-plan` commands were removed. The schema-v1 manifest
+   roll-up and the transitional `ods status` report remain until the manifest moves to schema v2.
