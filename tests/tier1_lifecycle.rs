@@ -186,6 +186,53 @@ fn named_lifecycle_supports_zero_one_and_many_records() {
 }
 
 #[test]
+fn verify_ignores_untracked_mise_install_dirs() {
+    let (repository, repository_root, manifest, host_config) = repository_fixture();
+    let templates =
+        Tier1TemplateManifest::load_transitional(&repository_root).expect("tier1 templates");
+    let home = tempfile::tempdir().expect("home");
+
+    let record = create_named(
+        &repository_root,
+        &templates,
+        &host_config,
+        home.path(),
+        "junk",
+        Some("ods-junk"),
+        "junk-instance",
+        vec![foreign_tier1()],
+    );
+
+    let adapter = healthy_adapter(
+        &repository_root,
+        &manifest,
+        &host_config,
+        vec![
+            foreign_tier1(),
+            managed_gateway(&manifest, &record.instance_id, "ods-junk"),
+        ],
+    )
+    .with_tool_versions(tool_json_with_untracked_install_dirs(&repository_root));
+
+    let report = tier1::verify(
+        &repository_root,
+        &templates,
+        &host_config,
+        home.path(),
+        &adapter,
+        "junk",
+    )
+    .expect("verify with untracked mise install dirs");
+    assert_eq!(
+        report.status,
+        Tier1VerificationStatus::Healthy,
+        "{}",
+        report.human_readable()
+    );
+
+    drop(repository);
+}
+
 fn rename_then_recreate_preserves_both_exact_instances() {
     let (repository, repository_root, manifest, host_config) = repository_fixture();
     let templates =
@@ -604,6 +651,28 @@ fn effective_policy_text(manifest: &Manifest) -> String {
         policy.push_str(&format!("  _provider_{key}:\n    name: _provider_{key}\n"));
     }
     policy
+}
+
+fn tool_json_with_untracked_install_dirs(repository_root: &Path) -> String {
+    let config_text =
+        fs::read_to_string(repository_root.join("guest/mise/config.toml")).expect("mise config");
+    let config: toml::Table = toml::from_str(&config_text).expect("parse mise config");
+    let tools = config
+        .get("tools")
+        .and_then(toml::Value::as_table)
+        .expect("tools table");
+    let mut output = String::from("{");
+    for (index, (name, expected)) in tools.iter().enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        let expected = expected.as_str().expect("tool version");
+        output.push_str(&format!(
+            "\"{name}\":[{{\"version\":\"global\",\"installed\":true,\"active\":false}},{{\"version\":\"latest\",\"installed\":true,\"active\":false}},{{\"version\":\"1.0.0\",\"requested_version\":\"{expected}\",\"installed\":true,\"active\":true}}]"
+        ));
+    }
+    output.push_str("}\n");
+    output
 }
 
 fn tool_json(repository_root: &Path) -> String {

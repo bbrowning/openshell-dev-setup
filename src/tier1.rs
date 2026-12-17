@@ -1809,9 +1809,8 @@ fn verify_tools(
         let ok = actual_tools
             .as_ref()
             .and_then(|tools| tools.get(&name))
-            .is_some_and(|tool| {
-                tool.installed && tool.active && tool.requested_version == expected
-            });
+            .and_then(|entries| verify::select_requested_tool(entries, &expected))
+            .is_some_and(|tool| tool.installed && tool.active);
         checks.push(Tier1VerificationCheck {
             name: format!("mise-tool:{name}"),
             status: if ok {

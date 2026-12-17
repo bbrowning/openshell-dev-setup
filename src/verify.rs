@@ -667,7 +667,7 @@ fn verify_tools(
     };
 
     for (name, expected) in &config.tools {
-        let Some(actual) = actual_tools.get(name) else {
+        let Some(entries) = actual_tools.get(name) else {
             results.push(ToolCheck {
                 name: name.clone(),
                 expected: expected.clone(),
@@ -680,25 +680,44 @@ fn verify_tools(
             continue;
         };
 
-        let status = if actual.installed && actual.active && actual.requested_version == *expected {
-            CheckStatus::Ok
-        } else {
-            CheckStatus::Drift
-        };
-        let detail = if status == CheckStatus::Ok {
-            format!("installed exact version {}", actual.version)
-        } else {
-            format!(
-                "expected requested version {expected}; found requested {}, installed {}, active {}",
-                actual.requested_version, actual.installed, actual.active
-            )
+        let actual = select_requested_tool(entries, expected);
+        let (status, actual_version, installed, active, detail) = match actual {
+            Some(tool) => {
+                let ok = tool.installed && tool.active;
+                let detail = if ok {
+                    format!("installed exact version {}", tool.version)
+                } else {
+                    format!(
+                        "expected requested version {expected}; found requested {}, installed {}, active {}",
+                        tool.requested_version.as_deref().unwrap_or("none"),
+                        tool.installed,
+                        tool.active
+                    )
+                };
+                (
+                    if ok { CheckStatus::Ok } else { CheckStatus::Drift },
+                    Some(tool.version.clone()),
+                    tool.installed,
+                    tool.active,
+                    detail,
+                )
+            }
+            None => (
+                CheckStatus::Drift,
+                None,
+                false,
+                false,
+                format!(
+                    "expected requested version {expected}; mise reports no entry with that requested version"
+                ),
+            ),
         };
         results.push(ToolCheck {
             name: name.clone(),
             expected: expected.clone(),
-            actual: Some(actual.version.clone()),
-            installed: actual.installed,
-            active: actual.active,
+            actual: actual_version,
+            installed,
+            active,
             status,
             detail,
         });
@@ -731,7 +750,7 @@ pub(crate) fn read_mise_config(manifest: &Manifest) -> Result<MiseConfig, Verifi
 pub(crate) fn read_mise_tools(
     adapter: &dyn OpenShellAdapter,
     sandbox_name: &str,
-) -> Result<Result<BTreeMap<String, MiseTool>, VerificationError>, VerificationError> {
+) -> Result<Result<BTreeMap<String, Vec<MiseTool>>, VerificationError>, VerificationError> {
     let output = match adapter.read_tool_versions(sandbox_name) {
         Ok(output) => output,
         Err(error) => return Ok(Err(error.into())),
@@ -747,14 +766,14 @@ pub(crate) struct MiseConfig {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct MiseTool {
     pub(crate) version: String,
-    pub(crate) requested_version: String,
+    pub(crate) requested_version: Option<String>,
     pub(crate) installed: bool,
     pub(crate) active: bool,
 }
 
 pub(crate) fn parse_mise_output(
     output: &str,
-) -> Result<BTreeMap<String, MiseTool>, VerificationError> {
+) -> Result<BTreeMap<String, Vec<MiseTool>>, VerificationError> {
     let value: serde_json::Value = serde_json::from_str(output)?;
     let Some(object) = value.as_object() else {
         return invalid("mise JSON output must be an object");
@@ -764,14 +783,33 @@ pub(crate) fn parse_mise_output(
         let Some(entries) = entries.as_array() else {
             return invalid(format!("mise tool '{name}' must have an array of entries"));
         };
-        let Some(entry) = entries.first() else {
+        if entries.is_empty() {
             return invalid(format!("mise tool '{name}' has no entries"));
-        };
-        let tool: MiseTool = serde_json::from_value(entry.clone())?;
-        tools.insert(name.clone(), tool);
+        }
+        let parsed = entries
+            .iter()
+            .map(|entry| serde_json::from_value(entry.clone()))
+            .collect::<Result<Vec<MiseTool>, _>>()?;
+        tools.insert(name.clone(), parsed);
     }
 
     Ok(tools)
+}
+
+pub(crate) fn select_requested_tool<'a>(
+    entries: &'a [MiseTool],
+    expected: &str,
+) -> Option<&'a MiseTool> {
+    entries
+        .iter()
+        .find(|entry| {
+            entry.requested_version.as_deref() == Some(expected) && entry.installed && entry.active
+        })
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|entry| entry.requested_version.as_deref() == Some(expected))
+        })
 }
 
 pub(crate) fn parse_sha256_output(
