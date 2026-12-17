@@ -146,6 +146,11 @@ repos, toolchains, providers, tmux sessions, and harnesses.
 `ods t1 verify --name tier` is run as part of restore, so the second command is only needed to
 re-check the target later.
 
+For a stable SSH alias that survives recreation, run `ods t1 ssh-config --name tier --write` once
+and wire `~/.config/ods/ssh_config` into your SSH setup (one `Include` line, or `ssh -F` per
+invocation). The alias `ods-<logical>` always tracks the current exact instance via the
+OpenShell-rendered proxy block; see the SSH aliases section in [`ods.md`](ods.md).
+
 ## 7. Retain the source as rollback
 
 Keep the foreign `tier` sandbox stopped or running for an agreed soak period. A successful managed

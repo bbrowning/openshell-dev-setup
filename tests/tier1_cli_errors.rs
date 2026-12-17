@@ -174,9 +174,11 @@ fn tier1_rename_without_a_profile_prints_golden_output() {
             sandboxes: vec![managed_sandbox("known", "instance-known")],
         },
     );
+    let gateway = tempfile::tempdir().expect("mock gateway");
+    write_mock_gateway(gateway.path(), false);
     let output = run_ods(
         home.path(),
-        None,
+        Some(gateway.path()),
         ["t1", "rename", "--name", "known", "--to", "renamed"],
     );
 
@@ -369,6 +371,10 @@ esac
 case "$*" in
   "sandbox list"*) echo '{"sandboxes":[{"id":"foreign-instance","name":"foreign-sandbox","workspace":"default","phase":"Ready"}],"next_page_token":""}' ;;
   "sandbox provider list"*) echo '{"providers":[],"next_page_token":""}' ;;
+  "sandbox ssh-config "*)
+    gw=$(printf '%s' "$*" | awk '{print $3}')
+    printf 'Host openshell-%s.default\n    User sandbox\n    ProxyCommand /opt/homebrew/bin/openshell ssh-proxy --gateway-name openshell --name %s --workspace default --known-hosts /tmp/kh\n' "$gw" "$gw"
+    ;;
   *) echo "unexpected mock gateway arguments: $*" >&2; exit 2 ;;
 esac
 "#

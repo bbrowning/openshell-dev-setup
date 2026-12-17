@@ -7,6 +7,7 @@ pub mod migration;
 pub mod occupancy;
 pub mod plan;
 pub mod profile;
+pub mod ssh_config;
 pub mod status;
 pub mod tier1;
 pub mod verify;

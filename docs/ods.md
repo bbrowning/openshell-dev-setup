@@ -116,6 +116,7 @@ ods t1 backup --instance <exact-instance-id>
 ods t1 preflight --backup <backup-id> --target-name <name>
 ods t1 restore --backup <backup-id> --target-name <name> --plan-hash <plan-hash>
 ods t1 delete --name <name> --instance <exact-instance-id>
+ods t1 ssh-config --name <name> [--write]
 ```
 
 `backup --instance` accepts any exact gateway source, managed or foreign. It never adopts or
@@ -128,10 +129,31 @@ exact gateway ID without using a logical or physical name as an ownership signal
 present in tier1 state, ODS records the accepted backup metadata on that managed record; otherwise
 the source remains foreign and host state is unchanged.
 
-`list`, `show`, `rename`, `backup`, `preflight`, and `restore` remain profile-free: they operate
-on host state, the backup, and gateway summaries without loading a reviewed profile. `create`,
-`verify`, and `reconcile` require an explicit profile selection because they validate or execute
-the reviewed template.
+`list`, `show`, `rename`, `backup`, `preflight`, `restore`, and `ssh-config` remain profile-free:
+they operate on host state, the backup, and gateway summaries without loading a reviewed profile.
+`create`, `verify`, and `reconcile` require an explicit profile selection because they validate or
+execute the reviewed template.
+
+## SSH aliases
+
+OpenShell renders a usable `ssh_config` block for any name it is given without verifying that the
+sandbox exists, so the immutable gateway physical name is the only safe input. ODS maintains a
+derived fragment at `~/.config/ods/ssh_config` with one `Host ods-<logical>` block per managed
+record: it is the OpenShell-rendered physical-name block with only the `Host` line rewritten,
+marker-tagged by managed ID, and regenerated from host state on `create`, `rename`, and
+`ssh-config --write`. The alias fails closed at connect time like any stale block, and recreate
+re-renders it automatically; no manual ssh_config maintenance is required. The `openshell
+ssh-proxy` `ProxyCommand` re-verifies the gateway-published host key on every connection, so
+recreate never leaves a stale key. `~/.ssh/config` is never modified by ODS; wiring is a one-time
+operator choice:
+
+- `Include ~/.config/ods/ssh_config` in `~/.ssh/config`, or
+- `ssh -F ~/.config/ods/ssh_config <alias>` per invocation, or
+- `git config --global core.sshCommand 'ssh -F ~/.config/ods/ssh_config'` for git remotes.
+
+`ods t1 ssh-config --name <name>` prints the block without writing anything; `--write`
+regenerates the fragment. Records that fail to render keep their previous block; removed records
+are dropped. The fragment contains no secrets.
 
 ## Safety invariants
 

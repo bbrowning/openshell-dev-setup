@@ -4,7 +4,7 @@ use ods::{
     host_state::HostStateError,
     lifecycle,
     manifest::{Digest, Manifest, ManifestError, Role as ManifestRole},
-    migration, plan, profile, status, tier1,
+    migration, plan, profile, ssh_config, status, tier1,
     tier1::Tier1Error,
 };
 use std::path::PathBuf;
@@ -186,6 +186,15 @@ enum Tier1Command {
         /// Operator-accepted plan hash from 'ods t1 preflight'
         #[arg(long)]
         plan_hash: String,
+    },
+    /// Print the managed ssh config block, or refresh the managed fragment
+    SshConfig {
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
+        /// Regenerate ~/.config/ods/ssh_config from host state
+        #[arg(long)]
+        write: bool,
     },
 }
 
@@ -457,6 +466,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 target_name,
                 plan_hash,
             } => run_restore(&backup, &target_name, &plan_hash).map(|output| print!("{output}")),
+            Tier1Command::SshConfig { name, write } => {
+                run_tier1_ssh_config(&name, write).map(|output| print!("{output}"))
+            }
         },
     }
 }
@@ -622,6 +634,7 @@ fn run_tier1_create(
         &adapter,
     )
     .map_err(|error| tier1_failure("create the tier1 sandbox", &repository_root, &home, error))?;
+    refresh_ssh_fragment(&home);
 
     Ok(format!(
         "Tier1 {} create reached the verifying phase.\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPlan hash: {}\nNext: ods t1 verify --name {}\n",
@@ -643,6 +656,7 @@ fn run_tier1_rename(name: &str, new_name: &str) -> Result<String, String> {
     let sandbox = tier1::rename(&store, name, new_name).map_err(|error| {
         tier1_failure("rename the tier1 sandbox", &repository_root, &home, error)
     })?;
+    refresh_ssh_fragment(&home);
 
     Ok(format!(
         "Tier1 rename complete.\nManaged ID: {}\nOld name: {}\nNew name: {}\nInstance ID: {}\n",
@@ -735,6 +749,104 @@ fn run_tier1_reconcile(selection: &ProfileSelection, name: &str) -> Result<Strin
         summary.reconciliation_plan_hash,
         summary.command_count,
         summary.report.human_readable()
+    ))
+}
+
+fn render_openshell_ssh_config(gateway_name: &str) -> Result<String, String> {
+    let output = std::process::Command::new("openshell")
+        .args(["sandbox", "ssh-config", gateway_name])
+        .output()
+        .map_err(|error| format!("failed to start 'openshell': {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!(
+            "'openshell sandbox ssh-config {gateway_name}' failed with status {}: {}",
+            output.status.code().unwrap_or(-1),
+            if stderr.is_empty() {
+                "no stderr"
+            } else {
+                stderr.as_str()
+            }
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| "openshell returned non-UTF-8 ssh config".to_string())
+}
+
+fn managed_ssh_records(state: &tier1::Tier1State) -> Vec<ssh_config::ManagedSshRecord> {
+    state
+        .sandboxes
+        .iter()
+        .map(|sandbox| ssh_config::ManagedSshRecord {
+            managed_id: sandbox.managed_id.clone(),
+            logical_name: sandbox.name.clone(),
+            gateway_name: sandbox.gateway_name.clone(),
+        })
+        .collect()
+}
+
+/// Refresh the ods-managed ssh config fragment from host state.
+/// Best effort: named lifecycle operations must not fail because of it.
+fn refresh_ssh_fragment(home: &std::path::Path) {
+    let path = ssh_config::managed_file_path(home);
+    let store = tier1::Tier1StateStore::for_home(home);
+    let state = match store.read() {
+        Ok(state) => state,
+        Err(error) => {
+            eprintln!("ods-managed ssh config: skipped refresh ({error})");
+            return;
+        }
+    };
+    let records = state.as_ref().map(managed_ssh_records).unwrap_or_default();
+    if records.is_empty() && !path.exists() {
+        return;
+    }
+    match ssh_config::refresh_fragment(home, &records, &mut render_openshell_ssh_config) {
+        Ok(report) => {
+            for block in &report.blocks {
+                if let Some(warning) = &block.warning {
+                    eprintln!(
+                        "ods-managed ssh config: warning for '{}': {warning}",
+                        block.logical_name
+                    );
+                }
+            }
+            eprintln!(
+                "ods-managed ssh config: {} record(s) in {}",
+                report.blocks.len(),
+                report.path.display()
+            );
+        }
+        Err(error) => eprintln!("ods-managed ssh config: refresh failed: {error}"),
+    }
+}
+
+fn run_tier1_ssh_config(name: &str, write: bool) -> Result<String, String> {
+    let home = home_directory()?;
+    let store = tier1::Tier1StateStore::for_home(&home);
+    let state = store.read().map_err(|error| {
+        format!("Failed to read ods host state.\nReason: {error}\nFix: resolve the reported state issue and retry.")
+    })?;
+    let state = state.ok_or_else(|| {
+        format!("Found no managed tier1 sandbox named '{name}'.\nReason: the host state is empty.\nFix: create one with 'ods t1 create --name {name}'.")
+    })?;
+    let record = state.find_by_name(name).map_err(|error| {
+        format!("Failed to select the tier1 sandbox '{name}'.\nReason: {error}\nFix: run 'ods t1 list --managed' and pass an exact logical name.")
+    })?;
+    let alias = ssh_config::alias_for(&record.name).ok_or_else(|| {
+        format!("Failed to derive an ssh alias for '{name}'.\nReason: the logical name is not safe for use as an ssh Host alias.\nFix: rename the sandbox with 'ods t1 rename --name {name} --to <alias-safe-name>'.")
+    })?;
+    if !write {
+        let rendered = render_openshell_ssh_config(&record.gateway_name)?;
+        let body = ssh_config::rewrite_host_line(&record.gateway_name, &rendered, &alias)
+            .map_err(|error| error.to_string())?;
+        return Ok(format!(
+            "ods-managed ssh config block for '{name}' (alias '{alias}')\n\n{body}"
+        ));
+    }
+    refresh_ssh_fragment(&home);
+    Ok(format!(
+        "ods-managed ssh config refreshed for '{name}' (alias '{alias}').\nUse it either way (one-time, your choice):\n- Add to ~/.ssh/config:  Include ~/.config/ods/ssh_config\n- Or per command:        ssh -F ~/.config/ods/ssh_config {alias}\n- Or for git remotes:    git config --global core.sshCommand 'ssh -F ~/.config/ods/ssh_config'\nRecreate/rename re-renders the block automatically; the alias always tracks the logical name.\n"
     ))
 }
 
@@ -1306,6 +1418,28 @@ mod tests {
         };
         assert_eq!(name, "foo");
         assert_eq!(to, "foo-retired");
+
+        let cli = Cli::try_parse_from(["ods", "t1", "ssh-config", "--name", "foo"])
+            .expect("ssh-config command should parse");
+        let Command::T1 {
+            command: Tier1Command::SshConfig { name, write },
+        } = cli.command
+        else {
+            panic!("expected tier1 ssh-config command");
+        };
+        assert_eq!(name, "foo");
+        assert!(!write);
+
+        let cli = Cli::try_parse_from(["ods", "t1", "ssh-config", "--name", "foo", "--write"])
+            .expect("ssh-config --write command should parse");
+        let Command::T1 {
+            command: Tier1Command::SshConfig { name, write },
+        } = cli.command
+        else {
+            panic!("expected tier1 ssh-config command");
+        };
+        assert_eq!(name, "foo");
+        assert!(write);
 
         let cli = Cli::try_parse_from(["ods", "t1", "list", "--foreign"])
             .expect("foreign list should parse");
