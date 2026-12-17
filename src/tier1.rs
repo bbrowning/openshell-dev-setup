@@ -2037,6 +2037,7 @@ fn verify_sandbox(
         &mut checks,
     );
     verify_tools(
+        repository_root,
         adapter,
         &plan.execution_manifest,
         &sandbox.gateway_name,
@@ -2204,12 +2205,13 @@ fn verify_guest_files(
 }
 
 fn verify_tools(
+    repository_root: &Path,
     adapter: &dyn OpenShellAdapter,
     manifest: &LegacyManifest,
     gateway_name: &str,
     checks: &mut Vec<Tier1VerificationCheck>,
 ) -> Result<(), Tier1Error> {
-    let config = verify::read_mise_config(manifest).map_err(verification_error)?;
+    let config = verify::read_mise_config(manifest, repository_root).map_err(verification_error)?;
     let actual_tools =
         match verify::read_mise_tools(adapter, gateway_name).map_err(verification_error)? {
             Ok(tools) => Some(tools),

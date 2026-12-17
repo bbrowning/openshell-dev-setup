@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::Path,
 };
 
 use serde::Deserialize;
@@ -35,7 +36,10 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, VerificationError> {
     })
 }
 
-pub(crate) fn read_mise_config(manifest: &Manifest) -> Result<MiseConfig, VerificationError> {
+pub(crate) fn read_mise_config(
+    manifest: &Manifest,
+    repository_root: &Path,
+) -> Result<MiseConfig, VerificationError> {
     let config_path = manifest
         .guest_files
         .iter()
@@ -43,16 +47,14 @@ pub(crate) fn read_mise_config(manifest: &Manifest) -> Result<MiseConfig, Verifi
         .ok_or_else(|| VerificationError::Validation {
             message: "manifest is missing the pinned mise configuration".to_string(),
         })?;
-    let config_text = fs::read_to_string(
-        manifest
-            .guest_files
-            .iter()
-            .find(|file| file.destination == config_path.destination)
-            .expect("mise configuration")
-            .source
-            .as_ref()
-            .trim_start_matches("repo://"),
-    )?;
+    let source = config_path.source.as_ref().trim_start_matches("repo://");
+    let path = repository_root.join(source);
+    let config_text = fs::read_to_string(&path).map_err(|error| VerificationError::Validation {
+        message: format!(
+            "failed to read the pinned mise configuration at {}: {error}",
+            path.display()
+        ),
+    })?;
     Ok(toml::from_str(&config_text)?)
 }
 
