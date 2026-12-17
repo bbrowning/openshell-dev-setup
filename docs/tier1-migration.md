@@ -108,14 +108,16 @@ Review:
 - source and target exact instance IDs;
 - the informational `review.jsonl` manifest at
   `~/.local/state/ods/backups/tier1/restore-reviews/<plan-hash-digest>/review.jsonl`;
-- clear credential material blocked by actual-content classification;
-- ambiguous files that require operator review;
-- decisions bound to the plan hash;
+- managed-path collisions, where the target-managed file is preserved and the source file is not
+  restored over it;
+- the decisions bound to the plan hash;
 - the plan hash.
 
-Every review line carries the plan hash, guest path, content SHA-256, classification, decision,
-and evidence. The plan hash binds the backup checksum, exact source and target identities, target
-digests, and every review decision. Do not restore while the plan reports a hard blocker.
+Every review line carries the plan hash, guest path, and record kind (`managed_collision`). The
+plan hash binds the backup checksum, exact source and target identities, target digests, and every
+reported collision. Restore performs no content classification or scanning; placeholder files such
+as `.llm.env` restore verbatim. Do not restore until the listed target-managed collisions are the
+ones you intend to keep.
 
 No `ODS_PROFILE`, `--profile`, or `--profile-path` option is required for this step.
 

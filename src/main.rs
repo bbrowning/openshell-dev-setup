@@ -830,7 +830,7 @@ fn run_restore_preflight(backup_id: &str, target_name: &str) -> Result<String, S
         host_config.vm.clone(),
         &repository_root,
     );
-    let preflight = migration::restore_preflight(&home, backup_id, target_name, &adapter)
+    let preflight = migration::restore_preflight(&repository_root, &home, backup_id, target_name, &adapter)
         .map_err(|error| {
             format!(
                 "Failed to run the tier1 preflight.\nRepository: {}\nState: {}\nReason: {error}\nFix: resolve the reported backup or exact target issue; preflight does not use an ODS profile.\n",

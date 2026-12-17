@@ -8,7 +8,7 @@ use std::{
 use ods::{
     host_state::{Provenance, Timestamp, TransactionPhase},
     manifest::{Digest, Manifest},
-    migration::{self, RestoreContentClassification, RestoreEvidence, RestoreReviewDecision},
+    migration::{self, RestoreReviewKind},
     plan::HostConfig,
     status::{
         GatewaySandbox, GuestChecksum, GuestInventory, GuestInventoryMetadata, MockOpenShell,
@@ -45,9 +45,10 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
     )
     .expect("foreign source backup");
     assert_eq!(backup.backup.manifest.schema_version, 4);
-    assert_eq!(backup.backup.manifest.file_count, 14);
+    assert_eq!(backup.backup.manifest.file_count, 16);
 
     let zero_record_error = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "tier",
@@ -67,6 +68,7 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
         .expect("insert target");
     write_state(environment.home.path(), &one_state);
     let first = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "tier",
@@ -81,6 +83,7 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
         .expect("insert second target");
     write_state(environment.home.path(), &many_state);
     let repeated = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "tier",
@@ -106,6 +109,7 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
         .expect("insert recreated target");
     write_state(environment.home.path(), &renamed);
     let recreated = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "tier",
@@ -114,9 +118,10 @@ fn restore_preflight_supports_zero_one_and_many_records_and_binds_review() {
     .expect("recreated logical name resolves the exact new record");
     assert_eq!(recreated.target_instance_id, "recreated-instance");
     assert_ne!(recreated.plan_hash, first.plan_hash);
-    assert!(recreated.review.iter().all(|entry| {
-        entry.path.as_ref() == "/sandbox/public.pem" || entry.plan_hash == recreated.plan_hash
-    }));
+    assert!(recreated
+        .review
+        .iter()
+        .all(|entry| entry.plan_hash == recreated.plan_hash));
     assert_eq!(adapter.guest_sync_calls(), vec![SOURCE_INSTANCE_ID]);
     assert!(adapter.executed_plan_commands().is_empty());
 }
@@ -151,6 +156,7 @@ fn restore_preflight_enforces_exact_instance_and_source_identity() {
     write_state(environment.home.path(), &state);
 
     let physical_name_error = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "tier",
@@ -175,6 +181,7 @@ fn restore_preflight_enforces_exact_instance_and_source_identity() {
     let adapter_with_exact_target =
         build_adapter(&environment, vec![gateway(SOURCE_INSTANCE_ID, "source")]);
     let same_instance_error = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "tier",
@@ -215,6 +222,7 @@ fn restore_preflight_fails_fast_on_unmanaged_target_before_archive_verification(
     fs::write(&backup.backup.archive_path, b"corrupt").expect("corrupt archive");
 
     let error = migration::restore_preflight(
+        &environment.repository_root,
         environment.home.path(),
         &backup.backup.manifest.backup_id,
         "foo",
@@ -232,102 +240,52 @@ fn restore_preflight_fails_fast_on_unmanaged_target_before_archive_verification(
 fn assert_preflight_review(plan: &migration::RestorePreflightPlan) {
     assert_eq!(plan.source_instance_id, SOURCE_INSTANCE_ID);
     assert_eq!(plan.target_instance_id, "target-instance");
-    assert!(plan.blocked);
-    assert!(plan.review_required);
+    assert_eq!(plan.schema_version, 2);
 
     let by_path = plan
         .review
         .iter()
         .map(|entry| (entry.path.as_ref(), entry.clone()))
         .collect::<BTreeMap<_, _>>();
-    for (path, classification, evidence) in [
-        (
-            "/sandbox/.ssh/id_rsa",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::PemPrivateKey,
-        ),
-        (
-            "/sandbox/private.key",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::PemPrivateKey,
-        ),
-        (
-            "/sandbox/bundle.p12",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::Pkcs12Container,
-        ),
-        (
-            "/sandbox/bundle.pfx",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::Pkcs12Container,
-        ),
-        (
-            "/sandbox/.npmrc",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::NpmAuthToken,
-        ),
-        (
-            "/sandbox/.llm.env",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::CredentialAssignment,
-        ),
-        (
-            "/sandbox/session.json",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::JsonSessionCredential,
-        ),
-        (
-            "/sandbox/.netrc",
-            RestoreContentClassification::ClearCredential,
-            RestoreEvidence::NetrcLine,
-        ),
-        (
-            "/sandbox/tokens.md",
-            RestoreContentClassification::Ambiguous,
-            RestoreEvidence::KnownTokenPrefix,
-        ),
-    ] {
+    let expected = ["/sandbox/.bashrc", "/sandbox/.tmux.conf"];
+    assert_eq!(by_path.len(), expected.len(), "{by_path:?}");
+    for path in expected {
         let entry = by_path
             .get(path)
             .unwrap_or_else(|| panic!("missing review entry for {path}"));
-        assert_eq!(entry.classification, classification, "{path}: {entry:?}");
-        assert_eq!(entry.evidence, evidence, "{path}");
-        assert_eq!(
-            entry.decision,
-            if matches!(
-                classification,
-                RestoreContentClassification::ClearCredential
-            ) {
-                RestoreReviewDecision::Blocked
-            } else {
-                RestoreReviewDecision::OperatorReview
-            },
-            "{path}"
-        );
+        assert_eq!(entry.schema_version, 2, "{path}");
+        assert_eq!(entry.kind, RestoreReviewKind::ManagedCollision, "{path}");
         assert_eq!(entry.plan_hash, plan.plan_hash, "{path}");
     }
-    assert!(
-        !by_path.contains_key("/sandbox/public.pem"),
-        "{:?}",
-        by_path.get("/sandbox/public.pem")
-    );
-    assert!(!by_path.contains_key("/sandbox/public.crt"));
-    assert!(
-        !by_path.contains_key("/sandbox/router.py"),
-        "{:?}",
-        by_path.get("/sandbox/router.py")
-    );
-    assert!(
-        !by_path.contains_key("/sandbox/lib.o"),
-        "{:?}",
-        by_path.get("/sandbox/lib.o")
-    );
+    for absent in [
+        "/sandbox/public.pem",
+        "/sandbox/public.crt",
+        "/sandbox/private.key",
+        "/sandbox/.ssh/id_rsa",
+        "/sandbox/bundle.p12",
+        "/sandbox/bundle.pfx",
+        "/sandbox/.npmrc",
+        "/sandbox/.llm.env",
+        "/sandbox/session.json",
+        "/sandbox/tokens.md",
+        "/sandbox/router.py",
+        "/sandbox/.netrc",
+        "/sandbox/lib.o",
+        "/sandbox/notes.txt",
+    ] {
+        assert!(
+            !by_path.contains_key(absent),
+            "{absent} is planned for verbatim restore and must not produce a review record"
+        );
+    }
 
     let review = fs::read_to_string(&plan.review_path).expect("review manifest");
     for line in review.lines() {
         let entry: migration::RestoreReviewEntry =
             serde_json::from_str(line).expect("valid review record");
         assert_eq!(entry.plan_hash, plan.plan_hash);
+        assert_eq!(entry.schema_version, 2);
+        assert_eq!(entry.kind, RestoreReviewKind::ManagedCollision);
     }
     assert_eq!(review.lines().count(), plan.review.len());
 }
@@ -379,6 +337,8 @@ fn credential_inventory() -> GuestInventory {
             "/sandbox/private.key",
             b"-----BEGIN RSA PRIVATE KEY-----\nZm9v\n-----END RSA PRIVATE KEY-----\n",
         ),
+        ("/sandbox/.bashrc", b"alias ll='ls -al'\n"),
+        ("/sandbox/.tmux.conf", b"set -g mouse on\n"),
         (
             "/sandbox/.ssh/id_rsa",
             b"-----BEGIN OPENSSH PRIVATE KEY-----\nZm9v\n-----END OPENSSH PRIVATE KEY-----\n",
@@ -458,6 +418,8 @@ fn backup_archive(inventory: &GuestInventory) -> Vec<u8> {
 
 fn ordinary_content(path: &str) -> Vec<u8> {
     match path {
+        "/sandbox/.bashrc" => b"alias ll='ls -al'\n".to_vec(),
+        "/sandbox/.tmux.conf" => b"set -g mouse on\n".to_vec(),
         "/sandbox/public.pem" => {
             b"-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n".to_vec()
         }

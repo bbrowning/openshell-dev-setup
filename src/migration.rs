@@ -13,7 +13,7 @@ use crate::{
     manifest::{Digest, GuestPath, Manifest, Role},
     occupancy, plan,
     status::{GatewaySandbox, GuestChecksum, GuestInventoryMetadata, OpenShellAdapter},
-    tier1::{Tier1State, Tier1StateStore},
+    tier1::{Tier1State, Tier1StateStore, Tier1TemplateManifest},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha256Digest, Sha256};
@@ -143,7 +143,7 @@ const BACKUP_ARCHIVE_NAME: &str = "backup.tar";
 const BACKUP_MANIFEST_NAME: &str = "backup.json";
 const SOURCE_INVENTORY_NAME: &str = "inventory.bin";
 const SOURCE_CHECKSUMS_NAME: &str = "checksums.bin";
-const SOURCE_REVIEW_SCHEMA_VERSION: u32 = 1;
+const SOURCE_REVIEW_SCHEMA_VERSION: u32 = 2;
 const SOURCE_REVIEW_NAME: &str = "review.jsonl";
 const BACKUP_QUIESCENCE_PASSES: u32 = 3;
 const MAX_INVENTORY_DRIFT_PATHS: usize = 10;
@@ -248,8 +248,6 @@ pub struct RestorePreflightPlan {
     pub target_template_digest: Digest,
     pub target_creation_plan_hash: Option<Digest>,
     pub review: Vec<RestoreReviewEntry>,
-    pub blocked: bool,
-    pub review_required: bool,
     pub review_path: PathBuf,
     pub plan_hash: Digest,
 }
@@ -260,46 +258,13 @@ pub struct RestoreReviewEntry {
     pub schema_version: u32,
     pub plan_hash: Digest,
     pub path: GuestPath,
-    pub sha256: Digest,
-    pub classification: RestoreContentClassification,
-    pub decision: RestoreReviewDecision,
-    pub evidence: RestoreEvidence,
+    pub kind: RestoreReviewKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RestoreContentClassification {
-    ClearCredential,
-    Ambiguous,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RestoreReviewDecision {
-    Blocked,
-    OperatorReview,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RestoreEvidence {
-    PemPrivateKey,
-    Pkcs12Container,
-    NpmAuthToken,
-    CredentialAssignment,
-    JsonSessionCredential,
-    AuthorizationBearer,
-    KnownTokenPrefix,
-    LargeStructuredFile,
-    NetrcLine,
-}
-
-#[derive(Serialize)]
-struct RestoreReviewFinding {
-    path: GuestPath,
-    sha256: Digest,
-    classification: RestoreContentClassification,
-    evidence: RestoreEvidence,
+pub enum RestoreReviewKind {
+    ManagedCollision,
 }
 
 #[derive(Serialize)]
@@ -317,7 +282,7 @@ struct RestorePlanHashInput<'a> {
     target_manifest_digest: &'a Digest,
     target_template_digest: &'a Digest,
     target_creation_plan_hash: Option<&'a Digest>,
-    review: &'a [RestoreReviewFinding],
+    collisions: &'a [String],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1257,6 +1222,7 @@ fn verify_source_backup_inner(
 }
 
 pub fn restore_preflight(
+    repository_root: &Path,
     home: &Path,
     backup_id: &str,
     target_name: &str,
@@ -1319,7 +1285,18 @@ pub fn restore_preflight(
     // it only after the exact source and target identities are known-good.
     verify_source_backup_file(&archive_path, &manifest).map_err(as_backup_validation)?;
 
-    let findings = classify_source_backup_archive(&archive_path)?;
+    let templates = Tier1TemplateManifest::load_transitional(repository_root).map_err(|error| {
+        MigrationError::Validation {
+            message: error.to_string(),
+        }
+    })?;
+    let managed_paths = managed_guest_paths(&templates);
+    let inventory_path = backup_directory.join(SOURCE_INVENTORY_NAME);
+    let backup_files = backup_regular_file_paths(&inventory_path)?;
+    let collisions = managed_paths
+        .intersection(&backup_files)
+        .cloned()
+        .collect::<Vec<String>>();
     let plan_hash = canonical_restore_plan_hash(RestorePlanHashInput {
         schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
         backup_id: &manifest.backup_id,
@@ -1334,23 +1311,19 @@ pub fn restore_preflight(
         target_manifest_digest: &target.manifest_digest,
         target_template_digest: &target.template_digest,
         target_creation_plan_hash: target.plan_hash.as_ref(),
-        review: &findings,
+        collisions: &collisions,
     });
-    let review = findings
+    let review = collisions
         .into_iter()
-        .map(|finding| RestoreReviewEntry {
-            schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
-            plan_hash: plan_hash.clone(),
-            path: finding.path,
-            sha256: finding.sha256,
-            classification: finding.classification,
-            decision: match finding.classification {
-                RestoreContentClassification::ClearCredential => RestoreReviewDecision::Blocked,
-                RestoreContentClassification::Ambiguous => RestoreReviewDecision::OperatorReview,
-            },
-            evidence: finding.evidence,
+        .map(|path| {
+            Ok(RestoreReviewEntry {
+                schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
+                plan_hash: plan_hash.clone(),
+                path: GuestPath::try_from(path)?,
+                kind: RestoreReviewKind::ManagedCollision,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, MigrationError>>()?;
     let review_path = backup_root
         .join("restore-reviews")
         .join(
@@ -1361,11 +1334,6 @@ pub fn restore_preflight(
         )
         .join(SOURCE_REVIEW_NAME);
     write_restore_review(&review_path, &review)?;
-
-    let blocked = review
-        .iter()
-        .any(|entry| entry.decision == RestoreReviewDecision::Blocked);
-    let review_required = !review.is_empty();
 
     Ok(RestorePreflightPlan {
         schema_version: SOURCE_REVIEW_SCHEMA_VERSION,
@@ -1382,8 +1350,6 @@ pub fn restore_preflight(
         target_template_digest: target.template_digest,
         target_creation_plan_hash: target.plan_hash,
         review,
-        blocked,
-        review_required,
         review_path,
         plan_hash,
     })
@@ -1428,37 +1394,13 @@ impl RestorePreflightPlan {
                 .map(Digest::to_string)
                 .unwrap_or_else(|| "absent".to_string())
         ));
-        output.push_str(&format!(
-            "Review manifest: {}\n",
-            self.review_path.display()
-        ));
+        output.push_str(&format!("Review report: {}\n", self.review_path.display()));
         output.push_str(&format!("Review records: {}\n", self.review.len()));
-        output.push_str(&format!(
-            "Clear credential blockers: {}\n",
-            self.review
-                .iter()
-                .filter(|entry| entry.decision == RestoreReviewDecision::Blocked)
-                .count()
-        ));
-        output.push_str(&format!(
-            "Ambiguous files for operator review: {}\n",
-            self.review
-                .iter()
-                .filter(|entry| entry.decision == RestoreReviewDecision::OperatorReview)
-                .count()
-        ));
-        output.push_str(&format!(
-            "Blocking: {}\n",
-            if self.blocked { "yes" } else { "no" }
-        ));
-        output.push_str(&format!(
-            "Operator review required: {}\n",
-            if self.review_required { "yes" } else { "no" }
-        ));
+        output.push_str(&format!("Managed path collisions: {}\n", self.review.len()));
         output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
         output.push_str("Commands: 0\n");
         output.push_str(
-            "Next action: resolve every blocker and review the manifest before restore implementation.\n",
+            "Next action: collisions preserve the managed target; accept the plan hash before restore implementation.\n",
         );
 
         output
@@ -2285,78 +2227,6 @@ mod source_backup_tests {
     use super::*;
 
     #[test]
-    #[test]
-    fn restore_classifier_detects_pem_private_keys() {
-        let mut scan = RestoreContentScan::new();
-        scan.update(
-            b"-----BEGIN OPENSSH PRIVATE KEY-----\nZm9v\n-----END OPENSSH PRIVATE KEY-----\n",
-        );
-        assert_eq!(
-            scan.finish(),
-            Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::PemPrivateKey,
-            ))
-        );
-    }
-
-    #[test]
-    fn restore_classifier_detects_private_key_in_cert_bundle() {
-        let mut scan = RestoreContentScan::new();
-        scan.update(
-            b"-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nYmFy\n-----END PRIVATE KEY-----\n",
-        );
-        assert_eq!(
-            scan.finish(),
-            Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::PemPrivateKey,
-            ))
-        );
-    }
-
-    #[test]
-    fn restore_classifier_ignores_marker_strings_in_source_code() {
-        let source = b"// parse \"-----BEGIN PRIVATE KEY-----\" markers\nlet key = load();\n";
-        let mut scan = RestoreContentScan::new();
-        scan.update(source);
-        assert_eq!(scan.finish(), None);
-    }
-
-    #[test]
-    fn restore_classifier_ignores_binary_blobs() {
-        let mut scan = RestoreContentScan::new();
-        scan.update(b"\x7fELF\x00token api_key secret abc\x00\x01\x02");
-        assert_eq!(scan.finish(), None);
-    }
-
-    #[test]
-    fn restore_classifier_flags_known_token_prefixes() {
-        let mut scan = RestoreContentScan::new();
-        scan.update(b"token for doc: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890abc\n");
-        assert_eq!(
-            scan.finish(),
-            Some((
-                RestoreContentClassification::Ambiguous,
-                RestoreEvidence::KnownTokenPrefix,
-            ))
-        );
-    }
-
-    #[test]
-    fn restore_classifier_blocks_netrc_credentials() {
-        let mut scan = RestoreContentScan::new();
-        scan.update(b"machine api.example.com login alice password correct-horse-battery-staple\n");
-        assert_eq!(
-            scan.finish(),
-            Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::NetrcLine,
-            ))
-        );
-    }
-
-    #[test]
     fn streaming_source_inventory_has_no_entry_cap() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let metadata_path = directory.path().join("inventory.bin");
@@ -3133,6 +3003,29 @@ fn next_expected_archive_record(
     Ok(None)
 }
 
+fn managed_guest_paths(manifest: &Tier1TemplateManifest) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    paths.insert(manifest.guest_adapter.destination.as_ref().to_string());
+    for guest_file in &manifest.guest_files {
+        paths.insert(guest_file.destination.as_ref().to_string());
+    }
+    paths
+}
+
+fn backup_regular_file_paths(inventory_path: &Path) -> Result<BTreeSet<String>, MigrationError> {
+    let metadata_file = File::open(inventory_path)?;
+    let mut metadata = BufReader::new(metadata_file);
+    let mut previous_path = Option::<String>::None;
+    let mut paths = BTreeSet::new();
+    while let Some(entry) = read_metadata_record(&mut metadata, &mut previous_path)? {
+        if entry.file_type == 'f' {
+            paths.insert(entry.path);
+        }
+    }
+
+    Ok(paths)
+}
+
 fn entry_sha256<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     size: u64,
@@ -3370,517 +3263,6 @@ fn ensure_review_directory(path: &Path) -> Result<(), MigrationError> {
     }
 
     Ok(())
-}
-
-fn classify_source_backup_archive(
-    archive_path: &Path,
-) -> Result<Vec<RestoreReviewFinding>, MigrationError> {
-    let file = File::open(archive_path)?;
-    let mut archive = tar::Archive::new(file);
-    let entries = archive.entries()?;
-    let mut findings = Vec::new();
-
-    for entry in entries {
-        let mut entry = entry?;
-        if entry.header().entry_type() != tar::EntryType::Regular {
-            continue;
-        }
-        let path = archive_guest_path(&entry.path()?)?;
-        let mut scan = RestoreContentScan::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let count = entry.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            scan.update(&buffer[..count]);
-        }
-        let sha256 = scan.digest();
-        if let Some((classification, evidence)) = scan.finish() {
-            findings.push(RestoreReviewFinding {
-                path: GuestPath::try_from(path)?,
-                sha256,
-                classification,
-                evidence,
-            });
-        }
-    }
-    findings.sort_by(|left, right| left.path.as_ref().cmp(right.path.as_ref()));
-
-    Ok(findings)
-}
-
-const RESTORE_REVIEW_SAMPLE_BYTES: usize = 1024 * 1024;
-const RESTORE_REVIEW_LINE_BYTES: usize = 64 * 1024;
-
-struct RestoreContentScan {
-    digest: Sha256,
-    sample: Vec<u8>,
-    sample_truncated: bool,
-    line: Vec<u8>,
-    bytes_seen: u64,
-    binary: bool,
-    armor_ok: bool,
-    armor_content_seen: bool,
-    saw_begin_private_key: bool,
-    public_certificate: bool,
-    pem_private_key: bool,
-    pkcs12_container: bool,
-    npm_auth_token: bool,
-    credential_assignment: bool,
-    json_session_credential: bool,
-    authorization_bearer: bool,
-    known_token_prefix: bool,
-    netrc_line: bool,
-}
-
-impl RestoreContentScan {
-    fn new() -> Self {
-        Self {
-            digest: Sha256::new(),
-            sample: Vec::new(),
-            sample_truncated: false,
-            line: Vec::new(),
-            bytes_seen: 0,
-            binary: false,
-            armor_ok: true,
-            armor_content_seen: false,
-            saw_begin_private_key: false,
-            public_certificate: false,
-            pem_private_key: false,
-            pkcs12_container: false,
-            npm_auth_token: false,
-            credential_assignment: false,
-            json_session_credential: false,
-            authorization_bearer: false,
-            known_token_prefix: false,
-            netrc_line: false,
-        }
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        Sha256Digest::update(&mut self.digest, bytes);
-        if self.sample.len() < RESTORE_REVIEW_SAMPLE_BYTES {
-            let remaining = RESTORE_REVIEW_SAMPLE_BYTES - self.sample.len();
-            let count = remaining.min(bytes.len());
-            self.sample.extend_from_slice(&bytes[..count]);
-            if bytes.len() > count {
-                self.sample_truncated = true;
-            }
-        } else {
-            self.sample_truncated = true;
-        }
-
-        scan_pkcs12(bytes, &mut self.pkcs12_container);
-
-        for byte in bytes {
-            if *byte == b'\0' && self.bytes_seen < BINARY_SNIFF_BYTES {
-                self.binary = true;
-            }
-            self.bytes_seen += 1;
-            if self.binary {
-                continue;
-            }
-            if *byte == b'\n' {
-                let line = std::mem::take(&mut self.line);
-                self.process_line(&line);
-            } else if self.line.len() < RESTORE_REVIEW_LINE_BYTES {
-                self.line.push(*byte);
-            }
-        }
-    }
-
-    fn digest(&self) -> Digest {
-        Digest::from_sha256_bytes(&self.digest.clone().finalize())
-    }
-
-    fn finish(mut self) -> Option<(RestoreContentClassification, RestoreEvidence)> {
-        let line = std::mem::take(&mut self.line);
-        self.process_line(&line);
-        if self.armor_ok && self.armor_content_seen && self.saw_begin_private_key {
-            self.pem_private_key = true;
-        }
-        if !self.json_session_credential && json_contains_credential_value(&self.sample) {
-            self.json_session_credential = true;
-        }
-        let structured_and_truncated = self.sample_truncated
-            && !self.binary
-            && self
-                .sample
-                .iter()
-                .find(|byte| !byte.is_ascii_whitespace())
-                .is_some_and(|byte| *byte == b'{');
-
-        if self.pem_private_key {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::PemPrivateKey,
-            ));
-        }
-        if self.pkcs12_container {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::Pkcs12Container,
-            ));
-        }
-        if self.npm_auth_token {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::NpmAuthToken,
-            ));
-        }
-        if self.credential_assignment {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::CredentialAssignment,
-            ));
-        }
-        if self.json_session_credential {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::JsonSessionCredential,
-            ));
-        }
-        if self.authorization_bearer {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::AuthorizationBearer,
-            ));
-        }
-        if self.netrc_line {
-            return Some((
-                RestoreContentClassification::ClearCredential,
-                RestoreEvidence::NetrcLine,
-            ));
-        }
-        if self.public_certificate {
-            return None;
-        }
-        if self.known_token_prefix {
-            return Some((
-                RestoreContentClassification::Ambiguous,
-                RestoreEvidence::KnownTokenPrefix,
-            ));
-        }
-        if structured_and_truncated {
-            return Some((
-                RestoreContentClassification::Ambiguous,
-                RestoreEvidence::LargeStructuredFile,
-            ));
-        }
-
-        None
-    }
-
-    fn process_line(&mut self, line: &[u8]) {
-        let lowered = String::from_utf8_lossy(line).to_ascii_lowercase();
-        let trimmed = lowered.trim();
-        if self.armor_ok && !trimmed.is_empty() {
-            self.classify_armor_line(trimmed);
-        }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            return;
-        }
-        if trimmed.starts_with("authorization:")
-            && trimmed
-                .split_once(':')
-                .map(|(_, value)| value.trim())
-                .is_some_and(|value| {
-                    value.starts_with("bearer ") && value_is_actual(value["bearer ".len()..].trim())
-                })
-        {
-            self.authorization_bearer = true;
-        }
-        if let Some((key, value)) = trimmed.split_once('=') {
-            let key = key.trim();
-            let value = value.trim();
-            if is_npm_registry_key(key) && value_is_actual(value) {
-                self.npm_auth_token = true;
-            }
-            if is_assignment_key(key) && is_credential_key(key) {
-                let value = value.trim_matches('"');
-                if value_is_actual(value) {
-                    self.credential_assignment = true;
-                }
-            }
-        }
-        if let Some((key, value)) = colon_assignment(trimmed) {
-            if is_credential_key(key) && value_is_actual(value) {
-                self.json_session_credential = true;
-            }
-        }
-        if is_netrc_line(trimmed) {
-            self.netrc_line = true;
-        }
-        if token_has_known_prefix(trimmed) {
-            self.known_token_prefix = true;
-        }
-    }
-
-    fn classify_armor_line(&mut self, trimmed: &str) {
-        self.armor_content_seen = true;
-        if trimmed.starts_with('#')
-            || trimmed.starts_with("proc-type:")
-            || trimmed.starts_with("dek-info:")
-        {
-            return;
-        }
-        if is_pem_begin_private(trimmed) {
-            self.saw_begin_private_key = true;
-            return;
-        }
-        if is_pem_end_private(trimmed) {
-            return;
-        }
-        if trimmed.starts_with("-----begin") || trimmed.starts_with("-----end") {
-            if trimmed.starts_with("-----begin certificate-----") {
-                self.public_certificate = true;
-            }
-            return;
-        }
-        let is_armor = trimmed.len() >= 4
-            && trimmed.len() <= 80
-            && trimmed
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='));
-        if !is_armor {
-            self.armor_ok = false;
-        }
-    }
-}
-
-const PKCS12_OID: &[u8] = &[
-    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x03,
-];
-
-fn scan_pkcs12(bytes: &[u8], found: &mut bool) {
-    if !*found
-        && bytes
-            .windows(PKCS12_OID.len())
-            .any(|window| window == PKCS12_OID)
-    {
-        *found = true;
-    }
-}
-
-const BINARY_SNIFF_BYTES: u64 = 8192;
-
-fn is_assignment_key(value: &str) -> bool {
-    let value = value.strip_prefix("export ").unwrap_or(value).trim();
-    !value.is_empty()
-        && !value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn is_pem_begin_private(trimmed: &str) -> bool {
-    (trimmed.starts_with("-----begin ") && trimmed.ends_with(" private key-----"))
-        || trimmed == "-----begin pgp private key block-----"
-        || trimmed == "-----begin openssh private key-----"
-}
-
-fn is_pem_end_private(trimmed: &str) -> bool {
-    (trimmed.starts_with("-----end ") && trimmed.ends_with(" private key-----"))
-        || trimmed == "-----end pgp private key block-----"
-        || trimmed == "-----end openssh private key-----"
-}
-
-fn is_npm_registry_key(value: &str) -> bool {
-    let value = value.to_ascii_lowercase();
-    value.contains("//")
-        && (value.ends_with("_authtoken")
-            || value.ends_with("_password")
-            || value.ends_with(":auth"))
-}
-
-fn is_credential_key(value: &str) -> bool {
-    let value = value.to_ascii_lowercase().replace(['-', '.'], "_");
-    let Some(final_segment) = value.rsplit('_').next() else {
-        return false;
-    };
-    matches!(
-        final_segment,
-        "token"
-            | "apikey"
-            | "key"
-            | "secret"
-            | "password"
-            | "passwd"
-            | "passphrase"
-            | "credential"
-            | "credentials"
-            | "authorization"
-            | "auth"
-            | "authtoken"
-    ) || value == "authtoken"
-        || value.ends_with("_auth_token")
-}
-
-fn is_placeholder_token(value: &str) -> bool {
-    matches!(
-        value.trim().trim_matches('"').trim_matches('\'').trim(),
-        "changeme"
-            | "example"
-            | "placeholder"
-            | "redacted"
-            | "xxx"
-            | "xxxx"
-            | "none"
-            | "null"
-            | "unset"
-            | "todo"
-            | "test"
-            | "dummy"
-            | "fake"
-            | "foo"
-            | "bar"
-            | "token"
-            | "password"
-            | "secret"
-            | "key"
-            | "bearer"
-            | "basic"
-            | "oauth"
-            | "required"
-    )
-}
-
-fn value_is_actual(value: &str) -> bool {
-    let value = value.trim().trim_matches('"').trim_matches('\'').trim();
-    !value.is_empty()
-        && !value.contains(' ')
-        && !value.contains('\t')
-        && !value.starts_with('<')
-        && !value.starts_with("${")
-        && !value.starts_with("$(")
-        && !value.starts_with("your-")
-        && !value.starts_with("your_")
-        && !value.ends_with("...")
-        && !is_placeholder_token(value)
-}
-
-fn netrc_password_is_actual(value: &str) -> bool {
-    let value = value.trim();
-    value.len() >= 4
-        && !value.starts_with('<')
-        && !value.starts_with("${")
-        && !value.starts_with("your-")
-        && !value.starts_with("your_")
-        && !is_placeholder_token(value)
-}
-
-fn colon_assignment(line: &str) -> Option<(&str, &str)> {
-    let (key, value) = line.split_once(':')?;
-    let key = key.trim().trim_matches('"').trim_matches('\'');
-    if !is_assignment_key(key) {
-        return None;
-    }
-    let value = value
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .trim_end_matches(',')
-        .trim();
-    Some((key, value))
-}
-
-fn is_netrc_line(trimmed: &str) -> bool {
-    if let Some(rest) = trimmed.strip_prefix("machine ") {
-        return rest.contains(" password ") || rest.ends_with(" password");
-    }
-    if let Some(rest) = trimmed.strip_prefix("password ") {
-        return netrc_password_is_actual(rest.trim());
-    }
-    let fields: Vec<&str> = trimmed.split(':').collect();
-    if fields.len() == 5
-        && fields
-            .iter()
-            .take(4)
-            .all(|field| !field.is_empty() && !field.contains(' ') && !field.contains('"'))
-        && fields[1]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'*')
-    {
-        return netrc_password_is_actual(fields[4].trim());
-    }
-    false
-}
-
-const TOKEN_PREFIXES: &[(&str, usize)] = &[
-    ("sk-", 12),
-    ("sk_live_", 12),
-    ("sk_test_", 12),
-    ("ghp_", 12),
-    ("gho_", 12),
-    ("ghu_", 12),
-    ("ghs_", 12),
-    ("ghr_", 12),
-    ("xoxa-", 12),
-    ("xoxb-", 12),
-    ("xoxp-", 12),
-    ("xoxr-", 12),
-    ("xoxs-", 12),
-    ("akia", 20),
-    ("asia", 20),
-    ("aiza", 20),
-    ("ya29.", 20),
-];
-
-fn token_has_known_prefix(trimmed: &str) -> bool {
-    for token in trimmed.split(|byte: char| {
-        !(byte.is_ascii_alphanumeric() || byte == '-' || byte == '_' || byte == '.')
-    }) {
-        for (prefix, min_len) in TOKEN_PREFIXES {
-            if token.len() >= *min_len && token.starts_with(prefix) {
-                return true;
-            }
-        }
-        if token.len() >= 24 && token.starts_with("eyj") && token[3..].contains('.') {
-            return true;
-        }
-    }
-    false
-}
-
-fn json_contains_credential_value(sample: &[u8]) -> bool {
-    let sample = String::from_utf8_lossy(sample).to_ascii_lowercase();
-    for key in [
-        "access_token",
-        "refresh_token",
-        "api_key",
-        "apikey",
-        "session_key",
-        "private_key",
-        "password",
-        "secret",
-        "auth_token",
-        "auth",
-    ] {
-        let key_pattern = format!("\"{key}\"");
-        let mut search_start = 0;
-        while let Some(position) = sample[search_start..].find(&key_pattern) {
-            let after_key = search_start + position + key_pattern.len();
-            let remainder = sample[after_key..].trim_start();
-            let Some(value) = remainder.strip_prefix(':') else {
-                break;
-            };
-            let value = value.trim_start();
-            if let Some(value) = value.strip_prefix('"') {
-                if let Some(end) = value.find('"') {
-                    if value_is_actual(&value[..end]) {
-                        return true;
-                    }
-                }
-            }
-            search_start = after_key;
-        }
-    }
-
-    false
 }
 
 fn validate_instance_id(value: &str) -> Result<(), MigrationError> {

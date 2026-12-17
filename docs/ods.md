@@ -225,34 +225,31 @@ Source backup has these operational limits:
 1. Resolves the target logical name to one complete ODS-managed record.
 2. Revalidates the exact source and target gateway instance IDs and physical names.
 3. Verifies the backup manifest and archive checksum.
-4. Classifies archived regular files by actual content.
-5. Blocks clear credential material and surfaces ambiguous files for operator review.
-6. Writes an informational `review.jsonl` and emits a canonical plan hash.
+4. Compares the archived regular files against the pinned target-managed guest paths and reports
+   collisions. The target-managed file is always preserved; the colliding source file is not
+   restored over it.
+5. Writes an informational `review.jsonl` and emits a canonical plan hash.
+
+Restore planning does not classify, scan, or redact file contents. Agents see OpenShell
+placeholders, never real secrets, so placeholder-heavy files such as `.llm.env` must restore
+verbatim instead of tripping content heuristics. ODS is a fleet manager, not an enforcement
+layer; secret injection and egress mediation are OpenShell's job.
 
 The review manifest lives at
 `~/.local/state/ods/backups/tier1/restore-reviews/<plan-hash-digest>/review.jsonl`. Every line is
-schema v1 and carries the plan hash, guest path, content SHA-256, classification, decision, and
-evidence. The plan hash binds the backup ID, backup hash, archive checksum, exact source identity,
-exact target identity and digests, and every review decision.
-
-Clear credential material includes actual PEM/OpenSSH private keys (armored key blocks), PKCS#12/PFX
-containers, npm registry authentication tokens, non-placeholder credential assignments in
-environment-style files, JSON session credentials, netrc/pgpass credentials, and bearer
-authorization headers with non-placeholder values. Public certificates and public keys are
-ordinary. Files carrying a high-signal token format (for example `sk-`, `ghp_`, `AKIA`, or JWTs)
-that is not confidently classified are ambiguous and require operator review; ambiguity alone is
-not a hard blocker. Binary files are classified only by container-format evidence such as PKCS#12.
+schema v2 and carries the plan hash, guest path, and record kind (`managed_collision`). The plan
+hash binds the backup ID, backup hash, archive checksum, exact source identity, exact target
+identity and digests, and every reported collision.
 
 The restore policy is deliberately simple:
 
-- Restore all safe user-created source paths.
+- Restore the archive faithfully, including placeholder credential files and session keys.
 - Preserve target-managed pinned files and providers; report source differences as reviewable
   collisions.
 - Preserve generated target state when replacing it could break architecture- or image-specific
   tooling; report the collision without a path-specific special case.
-- Never restore clear credential material.
-- Fail closed on unsafe paths, symlink topology, special files, missing parents, ambiguous records,
-  or an unmatched plan hash.
+- Fail closed on unsafe paths, symlink topology, special files, missing parents, or an unmatched
+  plan hash.
 
 `restore` executes only after the operator supplies the accepted `--plan-hash`. It recreates missing
 directories, files, modes, and symlinks; syncs the target; runs the normal tier1 verification; and
@@ -299,7 +296,7 @@ source sandbox.
    `reconcile` against arbitrary named records.
 5. **Complete: source-only backup** — decouple backup from any target and implement the
    stable-inventory contract.
-6. **Restore:** implement preflight, classified collision planning, plan-hash execution, and
+6. **Restore:** implement preflight, managed-collision planning, plan-hash execution, and
    post-restore verification.
 7. **Replacement safety:** implement managed exact-ID delete and transactional retirement of old
    records.
