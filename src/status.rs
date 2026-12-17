@@ -392,6 +392,8 @@ pub(crate) enum GatewayLookupError {
     },
 }
 
+pub(crate) const OPENSHELL_NAME_MAX_BYTES: usize = 19;
+
 pub(crate) fn validate_gateway_summaries(
     summaries: &[GatewaySandbox],
 ) -> Result<(), GatewayLookupError> {
@@ -1409,6 +1411,14 @@ impl PlanExecutor for MockOpenShell {
                 execute_internal_command(command, context)
             }
             PlanCommand::SandboxCreate { name, .. } => {
+                if name.len() > OPENSHELL_NAME_MAX_BYTES {
+                    return Err(crate::execution::ExecutionError::Validation {
+                        message: format!(
+                            "OpenShell command failed: sandbox name '{name}' exceeds maximum length ({} > {OPENSHELL_NAME_MAX_BYTES})",
+                            name.len()
+                        ),
+                    });
+                }
                 *self.created_sandbox.borrow_mut() = Some(GatewaySandbox {
                     id: self.created_instance_id.clone(),
                     name: name.clone(),

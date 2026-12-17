@@ -22,7 +22,7 @@ use crate::migration::{self, MigrationError};
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
     expected_vm_image_identity, GatewayLookupError, GatewaySandbox, OpenShellAdapter,
-    ProviderIdentityStatus, StatusError, VmImageIdentity,
+    ProviderIdentityStatus, StatusError, VmImageIdentity, OPENSHELL_NAME_MAX_BYTES,
 };
 use crate::verify::{self, parse_mode_output, parse_sha256_output, VerificationError};
 
@@ -33,6 +33,7 @@ const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_STRING_BYTES: usize = 4096;
 const MANIFEST_FILE_NAME: &str = "ods.lock.yaml";
+const GATEWAY_NAME_MIN_SUFFIX_BYTES: usize = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Tier1Error {
@@ -1265,11 +1266,25 @@ fn choose_gateway_name(
 
     if let Some(name) = explicit_name {
         validate_identifier(name, "gateway name")?;
+        if name.len() > OPENSHELL_NAME_MAX_BYTES {
+            return invalid_lifecycle(format!(
+                "gateway name '{name}' exceeds OpenShell's {OPENSHELL_NAME_MAX_BYTES}-character limit"
+            ));
+        }
         if used_by_state.contains(name) || used_by_gateway.contains(name) {
             return invalid_lifecycle(format!("gateway physical name '{name}' is already in use"));
         }
         return Ok(name.to_string());
     }
+
+    let suffix_capacity = OPENSHELL_NAME_MAX_BYTES
+        .checked_sub(prefix.len() + 1)
+        .filter(|capacity| *capacity >= GATEWAY_NAME_MIN_SUFFIX_BYTES)
+        .ok_or_else(|| Tier1Error::State {
+            message: format!(
+                "template gateway name prefix '{prefix}' leaves no room for a unique suffix within OpenShell's {OPENSHELL_NAME_MAX_BYTES}-character limit"
+            ),
+        })?;
 
     let nanoseconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1281,7 +1296,7 @@ fn choose_gateway_name(
         let seed = format!("{logical_name}:{nanoseconds}:{attempt}");
         let digest = Sha256::digest(seed.as_bytes());
         let suffix = format!("{digest:x}");
-        let candidate = format!("{prefix}-{}", &suffix[..12]);
+        let candidate = format!("{prefix}-{}", &suffix[..suffix_capacity]);
         if !used_by_state.contains(candidate.as_str())
             && !used_by_gateway.contains(candidate.as_str())
         {

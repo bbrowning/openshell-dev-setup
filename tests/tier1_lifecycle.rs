@@ -24,6 +24,31 @@ const LLM_HOST: &str = "llm.internal.example.test";
 const FOREIGN_INSTANCE_ID: &str = "pre-ods-tier1";
 
 #[test]
+fn generated_gateway_name_fits_the_openshell_limit() {
+    let (repository, repository_root, manifest, host_config) = repository_fixture();
+    let templates =
+        Tier1TemplateManifest::load_transitional(&repository_root).expect("tier1 templates");
+    let home = tempfile::tempdir().expect("home");
+    let summary = create_named(
+        &repository_root,
+        &templates,
+        &host_config,
+        home.path(),
+        "foo",
+        None,
+        "foo-instance",
+        vec![foreign_tier1()],
+    );
+    drop(repository);
+    assert!(
+        summary.gateway_name.len() <= 19,
+        "generated gateway name '{}' exceeds 19 bytes",
+        summary.gateway_name
+    );
+    assert!(summary.gateway_name.starts_with("ods-tier1-"));
+}
+
+#[test]
 fn named_lifecycle_supports_zero_one_and_many_records() {
     let (repository, repository_root, manifest, host_config) = repository_fixture();
     let templates =
