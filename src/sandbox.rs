@@ -140,6 +140,8 @@ pub struct SandboxRecord {
     pub catalog_source: String,
     pub catalog_ref: String,
     pub catalog_commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_path: Option<String>,
     pub template_name: String,
     pub template_digest: Digest,
     pub plan_hash: Option<Digest>,
@@ -293,6 +295,13 @@ impl SandboxRecord {
         validate_catalog_source(&self.catalog_source)?;
         validate_git_ref(&self.catalog_ref)?;
         validate_commit(&self.catalog_commit)?;
+        if let Some(path) = &self.catalog_path {
+            crate::profile::validate_relative_path(path, "catalog path").map_err(|error| {
+                SandboxError::State {
+                    message: format!("sandbox has an invalid catalog path: {error}"),
+                }
+            })?;
+        }
         validate_identifier(&self.name, "logical name")?;
         validate_identifier(&self.gateway_name, "gateway name")?;
         validate_identifier(&self.instance_id, "instance ID")?;
@@ -628,11 +637,18 @@ fn execution_manifest(
 }
 
 /// Fail-closed instruction for missing or mismatching installed catalog content
-/// (locked Q6): names the exact ref from the recorded state.
+/// (locked Q6): reinstalls the exact pinned commit, including the repo-relative
+/// catalog path when one was recorded, so following it always reproduces the
+/// pinned content.
 fn catalog_install_instruction(record: &SandboxRecord) -> String {
+    let path = record
+        .catalog_path
+        .as_deref()
+        .map(|path| format!(" --path {path}"))
+        .unwrap_or_default();
     format!(
-        "install the exact catalog revision with 'ods catalog install {} --git-ref {} --alias <alias>' and rerun the command",
-        record.catalog_source, record.catalog_ref
+        "install the exact catalog revision with 'ods catalog install {} --git-ref {}{} --alias <alias>' and rerun the command",
+        record.catalog_source, record.catalog_commit, path
     )
 }
 
@@ -881,6 +897,7 @@ pub fn create(
     let catalog_source = catalog_record.source().to_string();
     let catalog_ref = catalog_record.git_ref().to_string();
     let catalog_commit = catalog_record.commit().to_string();
+    let catalog_path = catalog_record.path().map(str::to_string);
 
     if adapter.cli_version()? != template.openshell_cli.version {
         return invalid_lifecycle("OpenShell CLI version does not match the reviewed template");
@@ -967,6 +984,7 @@ pub fn create(
                 catalog_source: catalog_source.clone(),
                 catalog_ref: catalog_ref.clone(),
                 catalog_commit: catalog_commit.clone(),
+                catalog_path: catalog_path.clone(),
                 template_name: plan.template_name.clone(),
                 template_digest: plan.template_digest.clone(),
                 plan_hash: Some(plan.plan_hash.clone()),

@@ -187,6 +187,7 @@ sandboxes:
     catalog_source: https://example.invalid/catalog.git
     catalog_ref: v1.0.0
     catalog_commit: <commit>
+    catalog_path: <repo-relative path, when recorded>
     template_name: tier1
     template_digest: sha256:...
     resolved_image_digest: sha256:...
@@ -288,11 +289,12 @@ Implementation tests must cover:
 - Milestone 4 complete (generic `ods sandbox` lifecycle): schema-v3 `sandboxes` state keyed by
   `sbx_<64-lowercase-hex>` managed IDs; `list`, `show`, `create`, `rename`, `verify`, `reconcile`,
   `backup`, `delete`, and `ssh-config`. `create` resolves `--catalog <alias>` through the installed
-  registry and pins the catalog source/ref/commit and digests into the record. `verify` and
+  registry and pins the catalog source/ref/commit, the optional registered repo-relative `--path`, and
+  digests into the record. `verify` and
   `reconcile` resolve installed content pinned by the record's `catalog_digest` (never a name, prefix,
-  or alias) and fail closed with the exact `ods catalog install <source> --git-ref <ref> --alias <alias>`
-  instruction when the installed catalog is missing or the recorded `template_name`/`template_digest`
-  does not re-hash. `backup` stays catalog-free and works on managed and foreign sources.
+  or alias) and fail closed with an install instruction reinstalling the pinned `catalog_commit`
+  (plus the recorded `--path` when one is recorded) when the installed catalog is missing or the
+  recorded `template_name`/`template_digest` does not re-hash. `backup` stays catalog-free and works on managed and foreign sources.
   `preflight` and `restore` remain tier1-scoped until the restore milestone. Schema-v2 `state.yaml`
   fails closed everywhere in the new surface; the one-time `ods migrate` rewrite is a later milestone.
   `ods profile`, `ods t1`, and the legacy global flags are untouched and coexist until the

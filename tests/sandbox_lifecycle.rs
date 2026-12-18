@@ -96,6 +96,7 @@ fn installed_catalog_create_records_digest_binding() {
     assert_eq!(record.catalog_source, SOURCE);
     assert_eq!(record.catalog_ref, GIT_REF);
     assert_eq!(record.catalog_commit, COMMIT);
+    assert_eq!(record.catalog_path, None);
     assert_eq!(record.template_name, TEMPLATE_NAME);
     let manifest = catalog::CatalogManifest::load(catalog.root()).expect("installed catalog");
     assert_eq!(
@@ -361,12 +362,74 @@ fn verify_fails_closed_with_install_instruction_when_catalog_is_missing() {
     let message = error.to_string();
     assert!(
         message.contains(&format!(
-            "ods catalog install {SOURCE} --git-ref {GIT_REF} --alias <alias>"
+            "ods catalog install {SOURCE} --git-ref {COMMIT} --alias <alias>"
         )),
         "unexpected error: {message}"
     );
 
     drop(fixture);
+}
+
+#[test]
+fn catalog_installed_with_path_records_it_and_reinstalls_exactly() {
+    let source = tempfile::tempdir().expect("fixture directory");
+    let subdir = source.path().join("sub/dir");
+    fs::create_dir_all(&subdir).expect("catalog subdirectory");
+    write_catalog_fixture(&subdir);
+    let home = tempfile::tempdir().expect("home");
+    let catalog = catalog::install_from_checkout(
+        home.path(),
+        source.path(),
+        SOURCE,
+        GIT_REF,
+        COMMIT,
+        Some("sub/dir"),
+        ALIAS,
+    )
+    .expect("install catalog from subdirectory");
+
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-foo");
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &host_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+
+    let record = SandboxStateStore::for_home(home.path())
+        .read()
+        .expect("read state")
+        .expect("state")
+        .find_by_name("foo")
+        .expect("record")
+        .clone();
+    assert_eq!(record.catalog_path.as_deref(), Some("sub/dir"));
+    assert_eq!(record.catalog_commit, COMMIT);
+
+    let adapter = mock_adapter(
+        &catalog,
+        &execution,
+        &host_config,
+        vec![
+            foreign_sandbox(),
+            managed_gateway(&execution, "foo-instance", "ods-foo"),
+        ],
+    );
+    fs::remove_dir_all(catalog.root()).expect("remove installed catalog");
+    let error = sandbox::verify(&host_config, home.path(), &adapter, "foo")
+        .expect_err("missing installed catalog must fail closed");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!(
+            "ods catalog install {SOURCE} --git-ref {COMMIT} --path sub/dir --alias <alias>"
+        )),
+        "unexpected error: {message}"
+    );
 }
 
 #[test]
