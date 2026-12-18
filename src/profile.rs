@@ -139,7 +139,7 @@ impl ProfileStore {
         }
 
         for (alias, record) in &self.profiles {
-            validate_alias(alias)?;
+            validate_alias(alias, "profile alias")?;
             record.validate()?;
             let profile = self.resolve(home, alias)?;
             if profile.record.as_ref() != Some(record) {
@@ -168,7 +168,7 @@ impl ProfileRecord {
         validate_git_ref(&self.git_ref)?;
         validate_commit(&self.commit)?;
         if let Some(path) = &self.path {
-            validate_relative_profile_path(path)?;
+            validate_relative_path(path, "profile path")?;
         }
         Ok(())
     }
@@ -231,9 +231,9 @@ pub fn install(
     validate_https_source(source)?;
     validate_git_ref(git_ref)?;
     if let Some(path) = profile_path {
-        validate_relative_profile_path(path)?;
+        validate_relative_path(path, "profile path")?;
     }
-    validate_alias(alias)?;
+    validate_alias(alias, "profile alias")?;
 
     let checkout_parent = tempfile::tempdir()?;
     let checkout = checkout_parent.path().join("checkout");
@@ -273,12 +273,12 @@ pub fn install_from_checkout(
     validate_git_ref(git_ref)?;
     validate_commit(commit)?;
     if let Some(path) = profile_path {
-        validate_relative_profile_path(path)?;
+        validate_relative_path(path, "profile path")?;
     }
-    validate_alias(alias)?;
+    validate_alias(alias, "profile alias")?;
 
     let mut store = ProfileStore::load(home)?;
-    let profile_root = checkout_root(checkout, profile_path)?;
+    let profile_root = checkout_root(checkout, profile_path, "profile path")?;
     let manifest = load_profile_manifest(&profile_root)?;
     let manifest_digest = manifest.semantic_digest()?;
     let destination = profile_root_path(home, &manifest_digest);
@@ -293,7 +293,7 @@ pub fn install_from_checkout(
     } else {
         let staging = tempfile::tempdir_in(&profiles_directory)?;
         let staged_profile = staging.path().join("profile");
-        copy_profile(&profile_root, &staged_profile)?;
+        copy_profile(&profile_root, &staged_profile, "profile")?;
         fs::rename(&staged_profile, &destination)?;
     }
 
@@ -330,36 +330,45 @@ fn load_profile_manifest(root: &Path) -> Result<Manifest, ProfileError> {
     Ok(Manifest::load(root)?)
 }
 
-fn checkout_root(checkout: &Path, profile_path: Option<&str>) -> Result<PathBuf, ProfileError> {
-    if profile_path.is_none() {
+pub(crate) fn checkout_root(
+    checkout: &Path,
+    path: Option<&str>,
+    label: &str,
+) -> Result<PathBuf, ProfileError> {
+    if path.is_none() {
         return Ok(checkout.to_path_buf());
     }
-    let relative = profile_path.expect("checked above");
-    validate_relative_profile_path(relative)?;
+    let relative = path.expect("checked above");
+    validate_relative_path(relative, label)?;
     let mut current = checkout.to_path_buf();
     for component in relative.split('/') {
         current.push(component);
         let metadata = fs::symlink_metadata(&current)?;
         if metadata.file_type().is_symlink() {
-            return invalid("profile path traverses a symlink");
+            return invalid(format!("{label} traverses a symlink"));
         }
     }
     if !current.is_dir() {
-        return invalid("profile path is not a directory");
+        return invalid(format!("{label} is not a directory"));
     }
     Ok(current)
 }
 
-fn copy_profile(source: &Path, destination: &Path) -> Result<(), ProfileError> {
+pub(crate) fn copy_profile(
+    source: &Path,
+    destination: &Path,
+    label: &str,
+) -> Result<(), ProfileError> {
     fs::create_dir(destination)?;
     fs::set_permissions(destination, PermissionsExt::from_mode(0o700))?;
-    copy_profile_directory(source, destination, true)
+    copy_profile_directory(source, destination, true, label)
 }
 
-fn copy_profile_directory(
+pub(crate) fn copy_profile_directory(
     source: &Path,
     destination: &Path,
     is_root: bool,
+    label: &str,
 ) -> Result<(), ProfileError> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
@@ -371,7 +380,7 @@ fn copy_profile_directory(
         let file_type = metadata.file_type();
         if file_type.is_symlink() {
             return invalid(format!(
-                "profile contains a symlink: {}",
+                "{label} contains a symlink: {}",
                 entry.path().display()
             ));
         }
@@ -380,14 +389,14 @@ fn copy_profile_directory(
         if metadata.is_dir() {
             fs::create_dir(&destination_path)?;
             fs::set_permissions(&destination_path, PermissionsExt::from_mode(0o700))?;
-            copy_profile_directory(&entry.path(), &destination_path, false)?;
+            copy_profile_directory(&entry.path(), &destination_path, false, label)?;
         } else if metadata.is_file() {
             fs::copy(entry.path(), &destination_path)?;
             let mode = metadata.permissions().mode() & 0o777;
             fs::set_permissions(&destination_path, PermissionsExt::from_mode(mode))?;
         } else {
             return invalid(format!(
-                "profile contains a non-regular file: {}",
+                "{label} contains a non-regular file: {}",
                 entry.path().display()
             ));
         }
@@ -396,7 +405,7 @@ fn copy_profile_directory(
     Ok(())
 }
 
-fn run_git(args: &[&str]) -> Result<String, ProfileError> {
+pub(crate) fn run_git(args: &[&str]) -> Result<String, ProfileError> {
     let output = Command::new("git").args(args).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -420,7 +429,7 @@ fn run_git(args: &[&str]) -> Result<String, ProfileError> {
         })
 }
 
-fn validate_https_source(source: &str) -> Result<(), ProfileError> {
+pub(crate) fn validate_https_source(source: &str) -> Result<(), ProfileError> {
     let remainder = source
         .strip_prefix("https://")
         .ok_or_else(|| ProfileError::validation("Git source must use HTTPS"))?;
@@ -474,7 +483,7 @@ fn validate_https_source(source: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
-fn validate_git_ref(value: &str) -> Result<(), ProfileError> {
+pub(crate) fn validate_git_ref(value: &str) -> Result<(), ProfileError> {
     if value.is_empty()
         || value.len() > 255
         || value.starts_with('-')
@@ -496,7 +505,7 @@ fn validate_git_ref(value: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
-fn validate_commit(value: &str) -> Result<(), ProfileError> {
+pub(crate) fn validate_commit(value: &str) -> Result<(), ProfileError> {
     if (value.len() != 40 && value.len() != 64)
         || !value
             .bytes()
@@ -508,20 +517,20 @@ fn validate_commit(value: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
-fn validate_alias(value: &str) -> Result<(), ProfileError> {
+pub(crate) fn validate_alias(value: &str, label: &str) -> Result<(), ProfileError> {
     if value.is_empty()
         || value.len() > 128
         || !value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
     {
-        return invalid("profile alias must be 1-128 lowercase name characters");
+        return invalid(format!("{label} must be 1-128 lowercase name characters"));
     }
 
     Ok(())
 }
 
-fn validate_relative_profile_path(value: &str) -> Result<(), ProfileError> {
+pub(crate) fn validate_relative_path(value: &str, label: &str) -> Result<(), ProfileError> {
     if value.is_empty()
         || value.len() > 4096
         || value.starts_with('/')
@@ -529,7 +538,7 @@ fn validate_relative_profile_path(value: &str) -> Result<(), ProfileError> {
             .split('/')
             .any(|component| component.is_empty() || component == "." || component == "..")
     {
-        return invalid("profile path must be a safe relative directory path");
+        return invalid(format!("{label} must be a safe relative directory path"));
     }
 
     Ok(())
@@ -543,7 +552,11 @@ fn profile_root(home: &Path, digest: &Digest) -> PathBuf {
     profile_root_path(home, digest)
 }
 
-fn ensure_directory_mode(path: &Path, mode: u32, label: &str) -> Result<(), ProfileError> {
+pub(crate) fn ensure_directory_mode(
+    path: &Path,
+    mode: u32,
+    label: &str,
+) -> Result<(), ProfileError> {
     let created_directly = !path.exists();
     fs::create_dir_all(path)?;
     if created_directly {
@@ -552,7 +565,11 @@ fn ensure_directory_mode(path: &Path, mode: u32, label: &str) -> Result<(), Prof
     require_directory_mode(path, mode, label)
 }
 
-fn require_directory_mode(path: &Path, mode: u32, label: &str) -> Result<(), ProfileError> {
+pub(crate) fn require_directory_mode(
+    path: &Path,
+    mode: u32,
+    label: &str,
+) -> Result<(), ProfileError> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return invalid(format!("{label} must be a directory, not a symlink"));
@@ -564,7 +581,11 @@ fn require_directory_mode(path: &Path, mode: u32, label: &str) -> Result<(), Pro
     Ok(())
 }
 
-fn require_regular_file_mode(path: &Path, mode: u32, label: &str) -> Result<(), ProfileError> {
+pub(crate) fn require_regular_file_mode(
+    path: &Path,
+    mode: u32,
+    label: &str,
+) -> Result<(), ProfileError> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return invalid(format!("{label} must be a regular file, not a symlink"));

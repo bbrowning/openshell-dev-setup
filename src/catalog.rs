@@ -1,4 +1,10 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +30,22 @@ pub enum CatalogError {
     Manifest(#[from] ManifestError),
     #[error("invalid catalog: {message}")]
     Validation { message: String },
+    #[error("git failed: {message}")]
+    Git { message: String },
+}
+
+impl From<crate::profile::ProfileError> for CatalogError {
+    fn from(error: crate::profile::ProfileError) -> Self {
+        match error {
+            crate::profile::ProfileError::Io(error) => Self::Io(error),
+            crate::profile::ProfileError::Store(error) => Self::Validation {
+                message: error.to_string(),
+            },
+            crate::profile::ProfileError::Manifest(error) => Self::Manifest(error),
+            crate::profile::ProfileError::Validation { message } => Self::Validation { message },
+            crate::profile::ProfileError::Git { message } => Self::Git { message },
+        }
+    }
 }
 
 fn invalid<T>(message: impl Into<String>) -> Result<T, CatalogError> {
@@ -235,9 +257,359 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), CatalogError> {
     Ok(())
 }
 
+const CATALOG_STORE_SCHEMA_VERSION: u8 = 1;
+const REGISTRY_FILE_NAME: &str = "catalogs.yaml";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogStore {
+    schema_version: u8,
+    catalogs: BTreeMap<String, CatalogRecord>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogRecord {
+    source: String,
+    #[serde(rename = "ref")]
+    git_ref: String,
+    commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    catalog_digest: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledCatalog {
+    alias: String,
+    root: PathBuf,
+    record: Option<CatalogRecord>,
+    catalog_digest: Digest,
+}
+
+impl CatalogRecord {
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn git_ref(&self) -> &str {
+        &self.git_ref
+    }
+
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    pub fn catalog_digest(&self) -> &Digest {
+        &self.catalog_digest
+    }
+
+    fn validate(&self) -> Result<(), CatalogError> {
+        crate::profile::validate_https_source(&self.source)?;
+        crate::profile::validate_git_ref(&self.git_ref)?;
+        crate::profile::validate_commit(&self.commit)?;
+        if let Some(path) = &self.path {
+            crate::profile::validate_relative_path(path, "catalog path")?;
+        }
+        Ok(())
+    }
+}
+
+impl InstalledCatalog {
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn record(&self) -> Option<&CatalogRecord> {
+        self.record.as_ref()
+    }
+
+    pub fn catalog_digest(&self) -> &Digest {
+        &self.catalog_digest
+    }
+}
+
+impl CatalogStore {
+    pub fn load(home: &Path) -> Result<Self, CatalogError> {
+        let config_directory = home.join(".config/ods");
+        if !config_directory.exists() {
+            return Ok(Self::default());
+        }
+        crate::profile::require_directory_mode(&config_directory, 0o700, "ods config directory")?;
+
+        let store_path = config_directory.join(REGISTRY_FILE_NAME);
+        if !store_path.exists() {
+            return Ok(Self::default());
+        }
+        crate::profile::require_regular_file_mode(&store_path, 0o600, REGISTRY_FILE_NAME)?;
+        let store: Self = serde_yaml::from_str(&fs::read_to_string(store_path)?)?;
+        store.validate(home)?;
+        Ok(store)
+    }
+
+    pub fn records(&self) -> impl Iterator<Item = (&String, &CatalogRecord)> {
+        self.catalogs.iter()
+    }
+
+    pub fn resolve(&self, home: &Path, alias: &str) -> Result<InstalledCatalog, CatalogError> {
+        let record = self
+            .catalogs
+            .get(alias)
+            .ok_or_else(|| CatalogError::Validation {
+                message: format!("catalog '{alias}' is not installed"),
+            })?;
+        let root = catalog_root_path(home, &record.catalog_digest);
+        let manifest = load_catalog_manifest(&root)?;
+        if manifest.catalog_digest()? != record.catalog_digest {
+            return invalid(format!(
+                "installed catalog '{alias}' does not match its recorded catalog digest"
+            ));
+        }
+
+        Ok(InstalledCatalog {
+            alias: alias.to_string(),
+            root,
+            record: Some(record.clone()),
+            catalog_digest: record.catalog_digest.clone(),
+        })
+    }
+
+    fn save(&self, home: &Path) -> Result<(), CatalogError> {
+        let config_directory = home.join(".config/ods");
+        crate::profile::ensure_directory_mode(&config_directory, 0o700, "ods config directory")?;
+        let store_path = config_directory.join(REGISTRY_FILE_NAME);
+        if store_path.exists() {
+            crate::profile::require_regular_file_mode(&store_path, 0o600, REGISTRY_FILE_NAME)?;
+        }
+
+        let text = serde_yaml::to_string(self)?;
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".ods-catalogs-")
+            .suffix(".tmp")
+            .permissions(PermissionsExt::from_mode(0o600))
+            .tempfile_in(&config_directory)?;
+        temporary.write_all(text.as_bytes())?;
+        temporary.flush()?;
+        temporary
+            .persist(&store_path)
+            .map_err(|error| CatalogError::Io(error.error))?;
+
+        Ok(())
+    }
+
+    fn validate(&self, home: &Path) -> Result<(), CatalogError> {
+        if self.schema_version != CATALOG_STORE_SCHEMA_VERSION {
+            return invalid(format!(
+                "unsupported catalogs.yaml schema version {}",
+                self.schema_version
+            ));
+        }
+
+        for (alias, record) in &self.catalogs {
+            crate::profile::validate_alias(alias, "catalog alias")?;
+            record.validate()?;
+            let catalog = self.resolve(home, alias)?;
+            if catalog.record.as_ref() != Some(record) {
+                return invalid(format!(
+                    "catalog '{alias}' has inconsistent stored metadata"
+                ));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Default for CatalogStore {
+    fn default() -> Self {
+        Self {
+            schema_version: CATALOG_STORE_SCHEMA_VERSION,
+            catalogs: BTreeMap::new(),
+        }
+    }
+}
+
+fn is_commit_sha(value: &str) -> bool {
+    (value.len() == 40 || value.len() == 64)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn clone_at_ref(source: &str, git_ref: &str, checkout: &Path) -> Result<(), CatalogError> {
+    if is_commit_sha(git_ref) {
+        // `git clone --branch` cannot resolve a raw commit; fetch it detached instead.
+        crate::profile::run_git(&["init", "--quiet", &checkout.to_string_lossy()])?;
+        crate::profile::run_git(&[
+            "-C",
+            &checkout.to_string_lossy(),
+            "remote",
+            "add",
+            "origin",
+            source,
+        ])?;
+        crate::profile::run_git(&[
+            "-C",
+            &checkout.to_string_lossy(),
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "origin",
+            git_ref,
+        ])?;
+        crate::profile::run_git(&[
+            "-C",
+            &checkout.to_string_lossy(),
+            "checkout",
+            "--quiet",
+            "--detach",
+            "FETCH_HEAD",
+        ])?;
+        return Ok(());
+    }
+
+    crate::profile::run_git(&[
+        "clone",
+        "--quiet",
+        "--branch",
+        git_ref,
+        "--single-branch",
+        source,
+        &checkout.to_string_lossy(),
+    ])?;
+    Ok(())
+}
+
+pub fn install(
+    home: &Path,
+    source: &str,
+    git_ref: &str,
+    catalog_path: Option<&str>,
+    alias: &str,
+) -> Result<InstalledCatalog, CatalogError> {
+    crate::profile::validate_https_source(source)?;
+    crate::profile::validate_git_ref(git_ref)?;
+    if let Some(path) = catalog_path {
+        crate::profile::validate_relative_path(path, "catalog path")?;
+    }
+    crate::profile::validate_alias(alias, "catalog alias")?;
+
+    let checkout_parent = tempfile::tempdir()?;
+    let checkout = checkout_parent.path().join("checkout");
+    clone_at_ref(source, git_ref, &checkout)?;
+    let commit =
+        crate::profile::run_git(&["-C", &checkout.to_string_lossy(), "rev-parse", "HEAD"])?;
+    crate::profile::validate_commit(&commit)?;
+
+    install_from_checkout(
+        home,
+        &checkout,
+        source,
+        git_ref,
+        &commit,
+        catalog_path,
+        alias,
+    )
+}
+
+pub fn install_from_checkout(
+    home: &Path,
+    checkout: &Path,
+    source: &str,
+    git_ref: &str,
+    commit: &str,
+    catalog_path: Option<&str>,
+    alias: &str,
+) -> Result<InstalledCatalog, CatalogError> {
+    crate::profile::validate_https_source(source)?;
+    crate::profile::validate_git_ref(git_ref)?;
+    crate::profile::validate_commit(commit)?;
+    if let Some(path) = catalog_path {
+        crate::profile::validate_relative_path(path, "catalog path")?;
+    }
+    crate::profile::validate_alias(alias, "catalog alias")?;
+
+    let mut store = CatalogStore::load(home)?;
+    let catalog_root = crate::profile::checkout_root(checkout, catalog_path, "catalog path")?;
+    let manifest = load_catalog_manifest(&catalog_root)?;
+    let catalog_digest = manifest.catalog_digest()?;
+    let destination = catalog_root_path(home, &catalog_digest);
+    let catalogs_directory = home.join(".local/share/ods/catalogs");
+    crate::profile::ensure_directory_mode(&catalogs_directory, 0o700, "ODS catalogs directory")?;
+
+    if destination.exists() {
+        let existing = load_catalog_manifest(&destination)?;
+        if existing.catalog_digest()? != catalog_digest {
+            return invalid("catalog digest collision in the installed catalog directory");
+        }
+    } else {
+        let staging = tempfile::tempdir_in(&catalogs_directory)?;
+        let staged_catalog = staging.path().join("catalog");
+        crate::profile::copy_profile(&catalog_root, &staged_catalog, "catalog")?;
+        fs::rename(&staged_catalog, &destination)?;
+    }
+
+    store.catalogs.insert(
+        alias.to_string(),
+        CatalogRecord {
+            source: source.to_string(),
+            git_ref: git_ref.to_string(),
+            commit: commit.to_string(),
+            path: catalog_path.map(str::to_string),
+            catalog_digest,
+        },
+    );
+    store.validate(home)?;
+    store.save(home)?;
+    store.resolve(home, alias)
+}
+
+pub fn validate_catalog_path(path: &Path) -> Result<(CatalogManifest, Digest), CatalogError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return invalid("catalog path must be a directory, not a symlink");
+    }
+    let manifest = load_catalog_manifest(path)?;
+    let digest = manifest.catalog_digest()?;
+    Ok((manifest, digest))
+}
+
+fn load_catalog_manifest(root: &Path) -> Result<CatalogManifest, CatalogError> {
+    let metadata = fs::symlink_metadata(root)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return invalid("installed catalog root must be a directory, not a symlink");
+    }
+    CatalogManifest::load(root)
+}
+
+fn catalog_root_path(home: &Path, digest: &Digest) -> PathBuf {
+    home.join(".local/share/ods/catalogs").join(digest.as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_sha_detection_is_strict() {
+        assert!(is_commit_sha(&"a".repeat(40)));
+        assert!(is_commit_sha(&"0123456789abcdef".repeat(4)));
+        assert!(!is_commit_sha(&"A".repeat(40)));
+        assert!(!is_commit_sha(&"a".repeat(39)));
+        assert!(!is_commit_sha(&"a".repeat(41)));
+        assert!(!is_commit_sha("main"));
+        assert!(!is_commit_sha("v1.0.0"));
+        assert!(!is_commit_sha(&format!("{}g", "a".repeat(39))));
+    }
 
     use std::fs;
 

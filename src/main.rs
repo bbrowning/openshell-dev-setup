@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use ods::{
-    execution,
+    catalog, execution,
     host_state::HostStateError,
     manifest::{Digest, Manifest, ManifestError},
     migration, plan, profile, ssh_config, status, tier1,
@@ -39,6 +39,11 @@ enum Command {
         #[command(subcommand)]
         command: ProfileCommand,
     },
+    /// Catalog management commands
+    Catalog {
+        #[command(subcommand)]
+        command: CatalogCommand,
+    },
     /// Show sandbox and provider status
     Status,
     /// Tier1 lifecycle commands
@@ -69,6 +74,31 @@ enum ProfileCommand {
     /// Validate a profile
     Validate {
         /// Optional development profile directory
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CatalogCommand {
+    /// Install a catalog from an HTTPS Git source
+    Install {
+        /// HTTPS Git repository URL
+        git_url: String,
+        /// Git ref (tag, branch, or commit SHA) that resolves to an exact commit
+        #[arg(long)]
+        git_ref: String,
+        /// Catalog directory inside the repository
+        #[arg(long)]
+        path: Option<String>,
+        /// Friendly catalog alias
+        #[arg(long)]
+        alias: String,
+    },
+    /// List installed catalogs
+    List,
+    /// Validate a catalog
+    Validate {
+        /// Optional catalog directory (defaults to the current directory)
         path: Option<PathBuf>,
     },
 }
@@ -307,6 +337,48 @@ fn profile_failure(
     )
 }
 
+fn catalog_failure(
+    operation: &str,
+    path: &std::path::Path,
+    error: catalog::CatalogError,
+) -> String {
+    let reason = match &error {
+        catalog::CatalogError::Io(_) => {
+            "an I/O operation failed while reading, installing, or saving the catalog".to_string()
+        }
+        catalog::CatalogError::Yaml(_) => {
+            "the catalog YAML is missing, unreadable, or invalid".to_string()
+        }
+        catalog::CatalogError::Json(_) => "the catalog manifest data is not valid JSON".to_string(),
+        catalog::CatalogError::Manifest(_) => {
+            "the catalog manifest could not be read or validated".to_string()
+        }
+        error => error.to_string(),
+    };
+    let fix = match &error {
+        catalog::CatalogError::Git { .. } => {
+            "correct --git-url or --git-ref and rerun 'ods catalog install'".to_string()
+        }
+        catalog::CatalogError::Yaml(_) | catalog::CatalogError::Io(_)
+            if path.ends_with("catalogs.yaml") =>
+        {
+            "fix the reported issue in catalogs.yaml (back it up first) and rerun the command"
+                .to_string()
+        }
+        _ if operation == "validate the catalog" => format!(
+            "fix the reported issue in the catalog at {} and rerun 'ods catalog validate {}'",
+            path.display(),
+            path.display()
+        ),
+        _ => "fix the reported issue; if an installed catalog no longer matches its recorded catalog digest, reinstall it with 'ods catalog install <git-url> --git-ref <ref> --alias <alias>'".to_string(),
+    };
+
+    format!(
+        "Failed to {operation}.\nPath: {}\nReason: {reason}\nFix: {fix}\n",
+        path.display()
+    )
+}
+
 fn home_directory_error() -> String {
     "Failed to locate the user home directory.\nReason: HOME is not set.\nFix: set HOME to the user's home directory and rerun the command.\n".to_string()
 }
@@ -409,6 +481,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Profile { command } => {
             run_profile(command, &selection).map(|output| print!("{output}"))
         }
+        Command::Catalog { command } => run_catalog(command).map(|output| print!("{output}")),
         Command::Status => run_status(&selection).map(|output| print!("{output}")),
         Command::T1 { command } => match command {
             Tier1Command::List { managed, foreign } => {
@@ -508,6 +581,73 @@ fn run_profile(command: ProfileCommand, selection: &ProfileSelection) -> Result<
                 .map_err(|error| profile_failure("validate the profile", &path, error))?;
             Ok(format!(
                 "Profile valid.\nPath: {}\nManifest digest: {digest}\n",
+                path.display()
+            ))
+        }
+    }
+}
+
+fn run_catalog(command: CatalogCommand) -> Result<String, String> {
+    match command {
+        CatalogCommand::Install {
+            git_url,
+            git_ref,
+            path,
+            alias,
+        } => {
+            let home = home_directory()?;
+            let registry_path = home.join(".config/ods/catalogs.yaml");
+            let installed = catalog::install(&home, &git_url, &git_ref, path.as_deref(), &alias)
+                .map_err(|error| catalog_failure("install the catalog", &registry_path, error))?;
+            Ok(format!(
+                "Catalog installed.\nAlias: {}\nCatalog digest: {}\nCommit: {}\nRoot: {}\n",
+                installed.alias(),
+                installed.catalog_digest(),
+                installed
+                    .record()
+                    .map(|record| record.commit())
+                    .unwrap_or("unknown"),
+                installed.root().display()
+            ))
+        }
+        CatalogCommand::List => {
+            let home = home_directory()?;
+            let registry_path = home.join(".config/ods/catalogs.yaml");
+            let store = catalog::CatalogStore::load(&home)
+                .map_err(|error| catalog_failure("list catalogs", &registry_path, error))?;
+            let mut output = String::new();
+            if store.records().next().is_none() {
+                output.push_str("No catalogs installed.\n");
+            }
+            for (alias, record) in store.records() {
+                let catalog = store
+                    .resolve(&home, alias)
+                    .map_err(|error| catalog_failure("list catalogs", &registry_path, error))?;
+                output.push_str(&format!(
+                    "{}\n  source: {}\n  ref: {}\n  commit: {}\n  path: {}\n  catalog digest: {}\n  root: {}\n",
+                    alias,
+                    record.source(),
+                    record.git_ref(),
+                    record.commit(),
+                    record.path().unwrap_or("."),
+                    catalog.catalog_digest(),
+                    catalog.root().display()
+                ));
+            }
+            Ok(output)
+        }
+        CatalogCommand::Validate { path } => {
+            let path = path.unwrap_or_else(|| PathBuf::from("."));
+            let (manifest, digest) = catalog::validate_catalog_path(&path)
+                .map_err(|error| catalog_failure("validate the catalog", &path, error))?;
+            let templates = manifest
+                .sandbox_templates
+                .iter()
+                .map(|template| template.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Ok(format!(
+                "Catalog valid.\nPath: {}\nCatalog digest: {digest}\nTemplates: {templates}\n",
                 path.display()
             ))
         }

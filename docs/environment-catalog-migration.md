@@ -40,7 +40,7 @@ openshell-sandbox-catalog
 Catalog commands:
 
 ```text
-ods catalog install <git-url> --git-ref <tag-or-commit> --alias <alias> [--path <dir>]
+ods catalog install <git-url> --git-ref <tag-or-branch-or-commit> --alias <alias> [--path <dir>]
 ods catalog list
 ods catalog validate [<path>]
 ```
@@ -63,6 +63,17 @@ ods sandbox ssh-config --name <name> [--write]
 ```
 
 `backup` remains catalog-free and works on foreign or managed sources. `create` requires an explicit catalog and template. `verify`, `reconcile`, and restore resolve the installed content matching the target record's recorded template digest rather than using the caller's current directory. Missing content fails closed with instructions to install the exact catalog revision.
+
+## Installed catalog registry
+
+- `ods catalog install <git-url> --git-ref <tag-or-branch-or-commit> --alias <alias> [--path <dir>]` clones an HTTPS Git repository at `--git-ref`, resolves the ref to an exact commit, and validates the schema-v3 catalog at `--path`. `--path` is a repo-relative directory inside the cloned repository (the repository root by default), with the same semantics as `ods profile install --path`.
+- `--git-ref` accepts a tag, a branch, or a full commit SHA. Tags and branches are installed with a single-branch clone; a commit SHA is fetched directly (`git fetch --depth 1 origin <sha>`) and checked out detached. Either way the install records the resolved commit and the catalog digest.
+- There is no local-install path. Local checkout validation is `ods catalog validate [<path>]` (default `.`), which validates a checkout in place without installing it.
+- The registry lives at `~/.config/ods/catalogs.yaml` (schema version 1, file mode 0600 under a 0700 config directory) and maps a friendly alias to the source URL, ref, resolved commit, repo-relative catalog path, and catalog digest.
+- The installed catalog is a local digest-verified copy at `~/.local/share/ods/catalogs/<catalog_digest>/` (mode 0700); the distribution unit is pinned by commit and `catalog_digest`. Reinstalling the same content never overwrites an existing digest root.
+- The installed copy is verified against the recorded catalog digest whenever the registry is read (install-time registry validation, `ods catalog list`, and alias resolution); a mismatch fails closed.
+- The catalog digest covers the whole semantic catalog manifest and is used for installation, provenance, and audit. Template digests remain the sandbox compatibility boundary.
+- Aliases are mutable, human-friendly labels. Ownership and compatibility never derive from the alias, the source URL, or the catalog digest.
 
 ## Catalog schema v3
 
