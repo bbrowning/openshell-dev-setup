@@ -4,7 +4,7 @@
 # command are LOGIN shells (.bash_profile), `bash`/`sandbox exec` are covered
 # by .bashrc directly. (The Fedora base layer already ships vim-minimal's `vi`,
 # so interactive `git commit` works; no richer editor is baked in --
-# images/base/README.md lists what else is excluded.)
+# images/base/README.md in openshell-sandbox-catalog lists what else is excluded.)
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 

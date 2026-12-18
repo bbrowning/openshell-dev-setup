@@ -29,7 +29,7 @@ guest_files:
     mode: "0644"
   - source: repo://guest/dotfiles/.bashrc
     destination: /sandbox/.bashrc
-    hash: sha256:1416ed1666c4e8235a005e1e9f6a6433d5abc9cb871947733c0501ccbc070a69
+    hash: sha256:8084738fbefd383c505b1ead96adabc7568be6bf10dcf1692239a13469d640cc
     mode: "0644"
   - source: repo://guest/dotfiles/.bash_profile
     destination: /sandbox/.bash_profile

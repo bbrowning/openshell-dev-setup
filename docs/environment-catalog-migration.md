@@ -141,7 +141,7 @@ Move the team sandbox definition here:
 - `policies/`
 - `providers/`
 - `guest/`
-- `images/`, if image builds are catalog-owned
+- `images/` (catalog-owned; extracted with the catalog repo)
 - environment-specific runbooks and gotchas
 - catalog validation CI
 
