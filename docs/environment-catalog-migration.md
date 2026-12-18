@@ -295,10 +295,29 @@ Implementation tests must cover:
   or alias) and fail closed with an install instruction reinstalling the pinned `catalog_commit`
   (plus the recorded `--path` when one is recorded) when the installed catalog is missing or the
   recorded `template_name`/`template_digest` does not re-hash. `backup` stays catalog-free and works on managed and foreign sources.
-  `preflight` and `restore` remain tier1-scoped until the restore milestone. Schema-v2 `state.yaml`
-  fails closed everywhere in the new surface; the one-time `ods migrate` rewrite is a later milestone.
+  Schema-v2 `state.yaml` fails closed everywhere in the new surface; the one-time `ods migrate`
+  rewrite is a later milestone.
   `ods profile`, `ods t1`, and the legacy global flags are untouched and coexist until the
   legacy-removal milestone.
+- Milestone 5 complete (digest-pinned same-template `ods sandbox preflight`/`restore`): the
+  restore plan binds the target record's exact `template_digest`, the exact source instance ID,
+  the exact target instance ID and physical name, the backup checksum, the pinned
+  `catalog_digest`, and a canonical plan hash; content is resolved strictly through the record's
+  `catalog_digest` (installed copy at
+  `~/.local/share/ods/catalogs/<catalog_digest>/`, re-hashed, then `template_name`/
+  `template_digest` re-hashed), never through `--catalog`, an alias, or a name, and preflight and
+  restore take no profile flags. Missing or tampered installed catalogs fail closed with the exact
+  `ods catalog install <source> --git-ref <catalog_commit> [--path <catalog_path>] --alias <alias>`
+  instruction (commit-pinned, plus the recorded repo-relative `--path` when one exists).
+  Preflight is read-only w.r.t. both sandboxes and revalidates the exact source and target gateway
+  identities before hashing the archive; it writes `restore-reviews/<plan-hash>/review.jsonl`
+  under the existing `~/.local/state/ods/backups/tier1/` backup root (the `backups/<backup-id>`
+  move is the later host-migration milestone) and emits the canonical plan hash. Restore recomputes
+  and re-verifies the plan (archive re-hash), fails closed on plan-hash mismatch or target drift
+  (record or gateway physical name), skips pinned managed files during extraction, recreates
+  recorded symlinks last, syncs the target, records backup/restore metadata in schema-v3 state
+  before running the normal sandbox verification, and never mutates the foreign source.
+  Cross-template restore fails closed; the legacy `ods t1 preflight`/`restore` are unchanged.
 
 ## Phased execution
 

@@ -284,6 +284,27 @@ enum SandboxCommand {
         #[arg(long)]
         instance: Option<String>,
     },
+    /// Review a source backup against the exact managed restore target
+    Preflight {
+        /// Exact backup ID from 'ods sandbox backup'
+        #[arg(long)]
+        backup: String,
+        /// Exact managed logical sandbox name to restore into
+        #[arg(long)]
+        target_name: String,
+    },
+    /// Restore a source backup into the exact managed restore target
+    Restore {
+        /// Exact backup ID from 'ods sandbox backup'
+        #[arg(long)]
+        backup: String,
+        /// Exact managed logical sandbox name to restore into
+        #[arg(long)]
+        target_name: String,
+        /// Operator-accepted plan hash from 'ods sandbox preflight'
+        #[arg(long)]
+        plan_hash: String,
+    },
     /// Print the managed ssh config block, or refresh the managed fragment
     SshConfig {
         /// Exact logical sandbox name
@@ -302,6 +323,7 @@ fn main() {
         if message.starts_with("ods tier1 verify\n")
             || message.starts_with("ods tier1 restore\n")
             || message.starts_with("ods sandbox verify\n")
+            || message.starts_with("ods sandbox restore\n")
         {
             eprint!("{message}");
             std::process::exit(1);
@@ -674,6 +696,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 run_sandbox_backup(name.as_deref(), instance.as_deref())
                     .map(|output| print!("{output}"))
             }
+            SandboxCommand::Preflight {
+                backup,
+                target_name,
+            } => run_sandbox_preflight(&backup, &target_name).map(|output| print!("{output}")),
+            SandboxCommand::Restore {
+                backup,
+                target_name,
+                plan_hash,
+            } => run_sandbox_restore(&backup, &target_name, &plan_hash)
+                .map(|output| print!("{output}")),
             SandboxCommand::SshConfig { name, write } => {
                 run_sandbox_ssh_config(&name, write).map(|output| print!("{output}"))
             }
@@ -1492,6 +1524,48 @@ fn backup_failure(
         home.join(".local/state/ods/state.yaml").display(),
         error
     )
+}
+
+fn run_sandbox_restore(
+    backup_id: &str,
+    target_name: &str,
+    plan_hash: &str,
+) -> Result<String, String> {
+    let plan_hash = Digest::try_from(plan_hash.to_string()).map_err(|error| error.to_string())?;
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let summary = sandbox::restore(
+        &host_config,
+        &home,
+        &adapter,
+        backup_id,
+        target_name,
+        &plan_hash,
+    )
+    .map_err(|error| {
+        format!(
+            "Failed to restore the sandbox backup.\nState: {}\nReason: {error}\nFix: resolve the reported backup, plan hash, or exact target issue; restore does not use an ODS catalog alias.\n",
+            home.join(".local/state/ods/state.yaml").display()
+        )
+    })?;
+    let output = summary.human_readable();
+
+    if summary.verification.status != sandbox::SandboxVerificationStatus::Healthy {
+        return Err(output);
+    }
+
+    Ok(output)
+}
+
+fn run_sandbox_preflight(backup_id: &str, target_name: &str) -> Result<String, String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let preflight = sandbox::preflight(&home, &adapter, backup_id, target_name)
+        .map_err(|error| sandbox_failure("run the sandbox preflight", &home, error))?;
+
+    Ok(preflight.human_readable())
 }
 
 fn run_restore(backup_id: &str, target_name: &str, plan_hash: &str) -> Result<String, String> {

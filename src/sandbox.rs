@@ -53,8 +53,6 @@ pub enum SandboxError {
     Execution(#[from] ExecutionError),
     #[error(transparent)]
     Plan(#[from] plan::PlanError),
-    #[error(transparent)]
-    Migration(#[from] MigrationError),
     #[error("invalid sandbox state: {message}")]
     State { message: String },
     #[error("invalid catalog content: {message}")]
@@ -71,6 +69,21 @@ pub enum SandboxError {
     InstanceNotFound { instance_id: String },
     #[error("invalid sandbox lifecycle input: {message}")]
     Validation { message: String },
+    #[error("invalid backup: {message}")]
+    Backup { message: String },
+}
+
+impl From<MigrationError> for SandboxError {
+    fn from(error: MigrationError) -> Self {
+        match error {
+            MigrationError::Validation { message } => SandboxError::Validation { message },
+            MigrationError::BackupValidation { message } => SandboxError::Backup { message },
+            MigrationError::Manifest(error) => SandboxError::Manifest(error),
+            MigrationError::Status(error) => SandboxError::Status(error),
+            MigrationError::Io(error) => SandboxError::Io(error),
+            MigrationError::Json(error) => SandboxError::Json(error),
+        }
+    }
 }
 
 fn invalid_lifecycle<T>(message: impl Into<String>) -> Result<T, SandboxError> {
@@ -1366,6 +1379,235 @@ pub fn backup(
         instance_id: source_instance_id.clone(),
         backup,
     })
+}
+
+fn restore_plan_for_target(
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    backup_id: &str,
+    target_name: &str,
+) -> Result<migration::RestorePlan, SandboxError> {
+    migration::validate_backup_id(backup_id)?;
+    let store = SandboxStateStore::for_home(home);
+    let state = store.read()?.unwrap_or_else(SandboxState::empty);
+    let record = state.find_by_name(target_name)?.clone();
+    if record.transaction_phase != TransactionPhase::Complete {
+        return invalid_lifecycle(format!(
+            "sandbox '{}' is in an incomplete transaction phase",
+            record.name
+        ));
+    }
+    let instruction = catalog_install_instruction(&record);
+    let (root, manifest) = resolve_recorded_catalog(home, &record)?;
+    let template = manifest.template(&record.template_name).map_err(|error| {
+        SandboxError::CatalogContent {
+            message: format!(
+                "the installed catalog at {} no longer provides recorded template '{}' ({error}); {instruction}",
+                root.display(),
+                record.template_name
+            ),
+        }
+    })?;
+    let managed_digests =
+        migration::managed_guest_digests(&template.guest_adapter, &template.guest_files);
+    migration::restore_plan_for(
+        home,
+        backup_id,
+        adapter,
+        migration::RestorePlanTarget {
+            managed_id: record.managed_id,
+            name: record.name,
+            gateway_name: record.gateway_name,
+            instance_id: record.instance_id,
+            transaction_phase: record.transaction_phase,
+            creation_plan_hash: record.plan_hash,
+            template_digest: record.template_digest,
+            manifest_digest: None,
+            catalog_digest: Some(record.catalog_digest),
+            managed_digests,
+            kind: migration::RestoreTargetKind::Sandbox,
+            preflight_heading: "ods sandbox preflight",
+            restore_command: "ods sandbox restore",
+        },
+    )
+    .map_err(SandboxError::from)
+}
+
+/// Review a source backup against the exact managed restore target pinned in
+/// schema-v3 host state. Read-only with respect to both sandboxes; the
+/// collision plan is bound to the target record's exact template digest and
+/// re-hashed installed catalog content, never to a name, alias, or prefix.
+pub fn preflight(
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    backup_id: &str,
+    target_name: &str,
+) -> Result<migration::RestorePreflightPlan, SandboxError> {
+    let plan = restore_plan_for_target(home, adapter, backup_id, target_name)?;
+    Ok(migration::preflight_view(&plan))
+}
+
+/// Restore a source backup into the exact managed target after the operator
+/// accepts the plan hash from `ods sandbox preflight`. The plan is recomputed
+/// and the archive re-hashed before any write; a plan-hash mismatch or a
+/// drifted target fails closed. Pinned managed files are preserved, the
+/// recorded symlinks are recreated last, and the accepted plan and backup
+/// metadata are recorded in schema-v3 state before the normal verification.
+pub fn restore(
+    host_config: &HostConfig,
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    backup_id: &str,
+    target_name: &str,
+    plan_hash: &Digest,
+) -> Result<SandboxRestoreSummary, SandboxError> {
+    // Recompute and fully re-verify the restore plan before any write; the
+    // operator-accepted plan hash must match or restore fails closed.
+    let plan = restore_plan_for_target(home, adapter, backup_id, target_name)?;
+    if &plan.plan_hash != plan_hash {
+        return invalid_lifecycle(format!(
+            "the supplied plan hash {plan_hash} does not match the restore plan {}; restore was not started",
+            plan.plan_hash
+        ));
+    }
+    let counts = migration::restore_apply(home, &plan, adapter)?;
+    adapter.sync_guest(&plan.target_instance_id)?;
+
+    // Record the backup and the accepted restore plan before verification so
+    // the host state is truthful even if verification reports drift.
+    let timestamp = Timestamp::now()?;
+    record_restore(home, &plan, timestamp, target_name).map_err(|error| {
+        SandboxError::Validation {
+            message: format!(
+            "restore was applied to '{target_name}' but recording the restore in sandbox state failed: {error}; inspect 'ods sandbox show --name {target_name}' and rerun 'ods sandbox restore' once state is healthy"
+            ),
+        }
+    })?;
+
+    let verification = verify(host_config, home, adapter, target_name)?;
+
+    Ok(SandboxRestoreSummary {
+        backup_id: plan.backup_id,
+        backup_hash: plan.backup_hash,
+        archive_sha256: plan.archive_sha256,
+        source_instance_id: plan.source_instance_id,
+        source_name: plan.source_name,
+        target_managed_id: plan.target_managed_id,
+        target_name: plan.target_name,
+        target_gateway_name: plan.target_gateway_name,
+        target_instance_id: plan.target_instance_id,
+        directories: counts.directories,
+        files: counts.files,
+        bytes: counts.bytes,
+        symlinks: counts.symlinks,
+        pinned_skipped: counts.pinned_skipped,
+        plan_hash: plan.plan_hash,
+        verification,
+    })
+}
+
+fn record_restore(
+    home: &Path,
+    plan: &migration::RestorePlan,
+    timestamp: Timestamp,
+    target_name: &str,
+) -> Result<(), SandboxError> {
+    let store = SandboxStateStore::for_home(home);
+    let _guard = store.inner.try_acquire_mutation_lock()?;
+    let mut state = store.read()?.ok_or_else(|| SandboxError::NameNotFound {
+        name: target_name.to_string(),
+    })?;
+    let target = state
+        .sandboxes
+        .iter_mut()
+        .find(|candidate| candidate.managed_id == plan.target_managed_id)
+        .ok_or_else(|| SandboxError::ManagedIdNotFound {
+            managed_id: plan.target_managed_id.clone(),
+        })?;
+    if target.name != plan.target_name
+        || target.gateway_name != plan.target_gateway_name
+        || target.instance_id != plan.target_instance_id
+    {
+        return invalid_lifecycle(
+            "the managed restore target record changed before the restore was recorded",
+        );
+    }
+    target.backup = Some(BackupMetadata {
+        backup_id: plan.backup_id.clone(),
+        checksum: plan.archive_sha256.clone(),
+        created_at: timestamp,
+    });
+    target.restore = Some(RestoreMetadata {
+        backup_id: plan.backup_id.clone(),
+        plan_hash: plan.plan_hash.clone(),
+        created_at: timestamp,
+    });
+    target.updated_at = timestamp;
+    store.write(&state)?;
+
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxRestoreSummary {
+    pub backup_id: String,
+    pub backup_hash: Digest,
+    pub archive_sha256: Digest,
+    pub source_instance_id: String,
+    pub source_name: String,
+    pub target_managed_id: String,
+    pub target_name: String,
+    pub target_gateway_name: String,
+    pub target_instance_id: String,
+    pub directories: u64,
+    pub files: u64,
+    pub bytes: u64,
+    pub symlinks: u64,
+    pub pinned_skipped: u64,
+    pub plan_hash: Digest,
+    pub verification: SandboxVerificationReport,
+}
+
+impl SandboxRestoreSummary {
+    pub fn human_readable(&self) -> String {
+        let mut output = String::from("ods sandbox restore\n");
+        output.push_str(&format!(
+            "Status: restore applied; verification {}\n",
+            self.verification.status.label()
+        ));
+        output.push_str("Mode: plan-hash-gated; exact-instance target\n");
+        output.push_str("Schema version: 3\n");
+        output.push_str(&format!("Backup ID: {}\n", self.backup_id));
+        output.push_str(&format!("Backup hash: {}\n", self.backup_hash));
+        output.push_str(&format!("Archive SHA-256: {}\n", self.archive_sha256));
+        output.push_str(&format!(
+            "Source instance ID: {}\n",
+            self.source_instance_id
+        ));
+        output.push_str(&format!("Source physical name: {}\n", self.source_name));
+        output.push_str(&format!("Target managed ID: {}\n", self.target_managed_id));
+        output.push_str(&format!("Target logical name: {}\n", self.target_name));
+        output.push_str(&format!(
+            "Target gateway name: {}\n",
+            self.target_gateway_name
+        ));
+        output.push_str(&format!(
+            "Target instance ID: {}\n",
+            self.target_instance_id
+        ));
+        output.push_str(&format!("Directories restored: {}\n", self.directories));
+        output.push_str(&format!("Files restored: {}\n", self.files));
+        output.push_str(&format!("Bytes restored: {}\n", self.bytes));
+        output.push_str(&format!("Symlinks restored: {}\n", self.symlinks));
+        output.push_str(&format!(
+            "Pinned files skipped: {} (target-managed, untouched)\n",
+            self.pinned_skipped
+        ));
+        output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
+        output.push_str(&self.verification.human_readable());
+
+        output
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

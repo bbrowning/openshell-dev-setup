@@ -21,6 +21,11 @@ Profile-free source-only backup and restore preflight and plan-hash-gated restor
 managed exact-ID deletion is too. `ods status` remains as the transitional, schema-v1-manifest
 status report; it will move to the named model when the manifest moves to schema v2.
 
+The schema-v3 catalog/sandbox surface (`ods sandbox`) implements the same named lifecycle against
+catalog-pinned templates, including digest-pinned same-template `ods sandbox preflight` and
+plan-hash-gated `ods sandbox restore` (see docs/environment-catalog-migration.md). The tier1
+plumbing below stays for the coexisting legacy surface until the legacy-removal milestone.
+
 ## Profile selection
 
 Normal work selects an installed profile with `--profile <alias>` or `ODS_PROFILE`.

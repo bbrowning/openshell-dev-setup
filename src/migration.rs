@@ -109,13 +109,19 @@ pub struct RestorePreflightPlan {
     pub target_name: String,
     pub target_gateway_name: String,
     pub target_instance_id: String,
-    pub target_manifest_digest: Digest,
+    pub target_manifest_digest: Option<Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_catalog_digest: Option<Digest>,
     pub target_template_digest: Digest,
     pub target_creation_plan_hash: Option<Digest>,
     pub review: Vec<RestoreReviewEntry>,
     pub review_path: PathBuf,
     pub pinned_identical: usize,
     pub plan_hash: Digest,
+    #[serde(skip)]
+    pub preflight_heading: &'static str,
+    #[serde(skip)]
+    pub restore_command: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +151,10 @@ struct RestorePlanHashInput<'a> {
     target_name: &'a str,
     target_gateway_name: &'a str,
     target_instance_id: &'a str,
-    target_manifest_digest: &'a Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_manifest_digest: Option<&'a Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_catalog_digest: Option<&'a Digest>,
     target_template_digest: &'a Digest,
     target_creation_plan_hash: Option<&'a Digest>,
     collisions: &'a [String],
@@ -360,25 +369,57 @@ pub fn restore_preflight(
     adapter: &dyn OpenShellAdapter,
 ) -> Result<RestorePreflightPlan, MigrationError> {
     let plan = restore_plan(repository_root, home, backup_id, target_name, adapter)?;
-    Ok(RestorePreflightPlan {
+    Ok(preflight_view(&plan))
+}
+
+pub(crate) fn preflight_view(plan: &RestorePlan) -> RestorePreflightPlan {
+    RestorePreflightPlan {
         schema_version: plan.schema_version,
-        backup_id: plan.backup_id,
-        backup_hash: plan.backup_hash,
-        archive_sha256: plan.archive_sha256,
-        source_instance_id: plan.source_instance_id,
-        source_name: plan.source_name,
-        target_managed_id: plan.target_managed_id,
-        target_name: plan.target_name,
-        target_gateway_name: plan.target_gateway_name,
-        target_instance_id: plan.target_instance_id,
-        target_manifest_digest: plan.target_manifest_digest,
-        target_template_digest: plan.target_template_digest,
-        target_creation_plan_hash: plan.target_creation_plan_hash,
-        review: plan.review,
-        review_path: plan.review_path,
+        backup_id: plan.backup_id.clone(),
+        backup_hash: plan.backup_hash.clone(),
+        archive_sha256: plan.archive_sha256.clone(),
+        source_instance_id: plan.source_instance_id.clone(),
+        source_name: plan.source_name.clone(),
+        target_managed_id: plan.target_managed_id.clone(),
+        target_name: plan.target_name.clone(),
+        target_gateway_name: plan.target_gateway_name.clone(),
+        target_instance_id: plan.target_instance_id.clone(),
+        target_manifest_digest: plan.target_manifest_digest.clone(),
+        target_catalog_digest: plan.target_catalog_digest.clone(),
+        target_template_digest: plan.target_template_digest.clone(),
+        target_creation_plan_hash: plan.target_creation_plan_hash.clone(),
+        review: plan.review.clone(),
+        review_path: plan.review_path.clone(),
         pinned_identical: plan.pinned_identical,
-        plan_hash: plan.plan_hash,
-    })
+        plan_hash: plan.plan_hash.clone(),
+        preflight_heading: plan.preflight_heading,
+        restore_command: plan.restore_command,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestoreTargetKind {
+    Tier1,
+    Sandbox,
+}
+
+/// A digest-pinned restore target, resolved from host state by the caller.
+/// Names never authorize the restore; the exact managed record and the
+/// digests it pins do.
+pub(crate) struct RestorePlanTarget {
+    pub managed_id: String,
+    pub name: String,
+    pub gateway_name: String,
+    pub instance_id: String,
+    pub transaction_phase: TransactionPhase,
+    pub creation_plan_hash: Option<Digest>,
+    pub template_digest: Digest,
+    pub manifest_digest: Option<Digest>,
+    pub catalog_digest: Option<Digest>,
+    pub managed_digests: BTreeMap<String, Digest>,
+    pub kind: RestoreTargetKind,
+    pub preflight_heading: &'static str,
+    pub restore_command: &'static str,
 }
 
 pub(crate) fn restore_plan(
@@ -389,16 +430,6 @@ pub(crate) fn restore_plan(
     adapter: &dyn OpenShellAdapter,
 ) -> Result<RestorePlan, MigrationError> {
     validate_backup_id(backup_id)?;
-    let backup_root = ensure_fixed_backup_root(home)?;
-    let backup_directory = backup_root.join(backup_id);
-    let archive_path = backup_directory.join(BACKUP_ARCHIVE_NAME);
-    let manifest_path = backup_directory.join(BACKUP_MANIFEST_NAME);
-    // Read and validate only the small manifest up front; defer archive
-    // verification until after the inexpensive target and identity checks so
-    // an unusable invocation fails fast instead of re-hashing the archive.
-    let manifest = read_source_backup_manifest(&manifest_path).map_err(as_backup_validation)?;
-    let backup_manifest = manifest.clone();
-
     let state = Tier1StateStore::for_home(home)
         .read()
         .map_err(|error| MigrationError::Validation {
@@ -411,6 +442,73 @@ pub(crate) fn restore_plan(
             message: error.to_string(),
         })?
         .clone();
+    if target.transaction_phase != TransactionPhase::Complete {
+        return invalid(format!(
+            "sandbox '{}' is in an incomplete transaction phase",
+            target.name
+        ));
+    }
+    let templates = Tier1TemplateManifest::load_transitional(repository_root).map_err(|error| {
+        MigrationError::Validation {
+            message: error.to_string(),
+        }
+    })?;
+    // Bind collision planning to the exact profile content the managed target was
+    // created from; a drifted profile must fail closed rather than report a
+    // collision set that does not describe the target.
+    let manifest_digest =
+        templates
+            .semantic_digest()
+            .map_err(|error| MigrationError::Validation {
+                message: format!("tier1 template manifest digest is unavailable: {error}"),
+            })?;
+    if manifest_digest != target.manifest_digest {
+        return invalid(format!(
+            "the profile at {} has manifest digest {manifest_digest}, but the managed record for '{}' was created from {}; rerun preflight from the profile content used at create time",
+            repository_root.display(),
+            target.name,
+            target.manifest_digest
+        ));
+    }
+    let managed_digests = managed_guest_digests(&templates.guest_adapter, &templates.guest_files);
+    restore_plan_for(
+        home,
+        backup_id,
+        adapter,
+        RestorePlanTarget {
+            managed_id: target.managed_id,
+            name: target.name,
+            gateway_name: target.gateway_name,
+            instance_id: target.instance_id,
+            transaction_phase: target.transaction_phase,
+            creation_plan_hash: target.plan_hash,
+            template_digest: target.template_digest,
+            manifest_digest: Some(manifest_digest),
+            catalog_digest: None,
+            managed_digests,
+            kind: RestoreTargetKind::Tier1,
+            preflight_heading: "ods tier1 preflight",
+            restore_command: "ods t1 restore",
+        },
+    )
+}
+
+pub(crate) fn restore_plan_for(
+    home: &Path,
+    backup_id: &str,
+    adapter: &dyn OpenShellAdapter,
+    target: RestorePlanTarget,
+) -> Result<RestorePlan, MigrationError> {
+    validate_backup_id(backup_id)?;
+    let backup_root = ensure_fixed_backup_root(home)?;
+    let backup_directory = backup_root.join(backup_id);
+    let archive_path = backup_directory.join(BACKUP_ARCHIVE_NAME);
+    let manifest_path = backup_directory.join(BACKUP_MANIFEST_NAME);
+    // Read and validate only the small manifest up front; defer archive
+    // verification until after the inexpensive target and identity checks so
+    // an unusable invocation fails fast instead of re-hashing the archive.
+    let manifest = read_source_backup_manifest(&manifest_path).map_err(as_backup_validation)?;
+    let backup_manifest = manifest.clone();
     if target.transaction_phase != TransactionPhase::Complete {
         return invalid(format!(
             "sandbox '{}' is in an incomplete transaction phase",
@@ -449,29 +547,7 @@ pub(crate) fn restore_plan(
     let records = verify_source_backup_file_collecting(&archive_path, &manifest)
         .map_err(as_backup_validation)?;
 
-    let templates = Tier1TemplateManifest::load_transitional(repository_root).map_err(|error| {
-        MigrationError::Validation {
-            message: error.to_string(),
-        }
-    })?;
-    // Bind collision planning to the exact profile content the managed target was
-    // created from; a drifted profile must fail closed rather than report a
-    // collision set that does not describe the target.
-    let manifest_digest =
-        templates
-            .semantic_digest()
-            .map_err(|error| MigrationError::Validation {
-                message: format!("tier1 template manifest digest is unavailable: {error}"),
-            })?;
-    if manifest_digest != target.manifest_digest {
-        return invalid(format!(
-            "the profile at {} has manifest digest {manifest_digest}, but the managed record for '{}' was created from {}; rerun preflight from the profile content used at create time",
-            repository_root.display(),
-            target.name,
-            target.manifest_digest
-        ));
-    }
-    let managed_digests = managed_guest_digests(&templates);
+    let managed_digests = target.managed_digests;
     let managed_paths = managed_digests
         .keys()
         .cloned()
@@ -501,9 +577,10 @@ pub(crate) fn restore_plan(
         target_name: &target.name,
         target_gateway_name: &target.gateway_name,
         target_instance_id: &target.instance_id,
-        target_manifest_digest: &target.manifest_digest,
+        target_manifest_digest: target.manifest_digest.as_ref(),
+        target_catalog_digest: target.catalog_digest.as_ref(),
         target_template_digest: &target.template_digest,
-        target_creation_plan_hash: target.plan_hash.as_ref(),
+        target_creation_plan_hash: target.creation_plan_hash.as_ref(),
         collisions: &collisions,
     });
     let review = collisions
@@ -559,8 +636,9 @@ pub(crate) fn restore_plan(
         target_gateway_name: target.gateway_name,
         target_instance_id: target.instance_id,
         target_manifest_digest: target.manifest_digest,
+        target_catalog_digest: target.catalog_digest,
         target_template_digest: target.template_digest,
-        target_creation_plan_hash: target.plan_hash,
+        target_creation_plan_hash: target.creation_plan_hash,
         review,
         review_path,
         pinned_identical,
@@ -572,12 +650,16 @@ pub(crate) fn restore_plan(
         files: restore_files,
         symlinks: restore_symlinks,
         skipped_pinned,
+        target_kind: target.kind,
+        preflight_heading: target.preflight_heading,
+        restore_command: target.restore_command,
     })
 }
 
 impl RestorePreflightPlan {
     pub fn human_readable(&self) -> String {
-        let mut output = String::from("ods tier1 preflight\n");
+        let mut output = String::from(self.preflight_heading);
+        output.push('\n');
         output.push_str("Status: reviewed; ready for restore\n");
         output.push_str("Mode: read-only source; exact-instance target planning\n");
         output.push_str(&format!("Schema version: {}\n", self.schema_version));
@@ -599,10 +681,12 @@ impl RestorePreflightPlan {
             "Target instance ID: {}\n",
             self.target_instance_id
         ));
-        output.push_str(&format!(
-            "Target manifest digest: {}\n",
-            self.target_manifest_digest
-        ));
+        if let Some(manifest_digest) = &self.target_manifest_digest {
+            output.push_str(&format!("Target manifest digest: {manifest_digest}\n"));
+        }
+        if let Some(catalog_digest) = &self.target_catalog_digest {
+            output.push_str(&format!("Target catalog digest: {catalog_digest}\n"));
+        }
         output.push_str(&format!(
             "Target template digest: {}\n",
             self.target_template_digest
@@ -624,7 +708,10 @@ impl RestorePreflightPlan {
         output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
         output.push_str("Commands: 0\n");
         output.push_str(
-            "Next action: collisions preserve the managed target; accept the plan hash and run 'ods t1 restore --backup <backup-id> --target-name <name> --plan-hash <plan-hash>'.\n",
+            &format!(
+                "Next action: collisions preserve the managed target; accept the plan hash and run '{} --backup <backup-id> --target-name <name> --plan-hash <plan-hash>'.\n",
+                self.restore_command
+            ),
         );
 
         output
@@ -662,9 +749,13 @@ pub(crate) struct RestorePlan {
     pub target_name: String,
     pub target_gateway_name: String,
     pub target_instance_id: String,
-    pub target_manifest_digest: Digest,
+    pub target_manifest_digest: Option<Digest>,
+    pub target_catalog_digest: Option<Digest>,
     pub target_template_digest: Digest,
     pub target_creation_plan_hash: Option<Digest>,
+    pub target_kind: RestoreTargetKind,
+    pub preflight_heading: &'static str,
+    pub restore_command: &'static str,
     pub review: Vec<RestoreReviewEntry>,
     pub review_path: PathBuf,
     pub pinned_identical: usize,
@@ -826,6 +917,69 @@ fn check_restore_topology(
     Ok(())
 }
 
+struct RestoreTargetIdentity {
+    name: String,
+    gateway_name: String,
+    instance_id: String,
+    transaction_phase: TransactionPhase,
+}
+
+fn read_restore_target(
+    home: &Path,
+    plan: &RestorePlan,
+) -> Result<RestoreTargetIdentity, MigrationError> {
+    match plan.target_kind {
+        RestoreTargetKind::Tier1 => {
+            let state = Tier1StateStore::for_home(home)
+                .read()
+                .map_err(|error| MigrationError::Validation {
+                    message: error.to_string(),
+                })?
+                .unwrap_or_else(Tier1State::empty);
+            let target = state
+                .sandboxes
+                .iter()
+                .find(|candidate| candidate.managed_id == plan.target_managed_id)
+                .ok_or_else(|| MigrationError::Validation {
+                    message: format!(
+                        "the managed restore target '{}' is no longer present in tier1 state",
+                        plan.target_managed_id
+                    ),
+                })?;
+            Ok(RestoreTargetIdentity {
+                name: target.name.clone(),
+                gateway_name: target.gateway_name.clone(),
+                instance_id: target.instance_id.clone(),
+                transaction_phase: target.transaction_phase,
+            })
+        }
+        RestoreTargetKind::Sandbox => {
+            let state = crate::sandbox::SandboxStateStore::for_home(home)
+                .read()
+                .map_err(|error| MigrationError::Validation {
+                    message: error.to_string(),
+                })?
+                .unwrap_or_else(crate::sandbox::SandboxState::empty);
+            let target = state
+                .sandboxes
+                .iter()
+                .find(|candidate| candidate.managed_id == plan.target_managed_id)
+                .ok_or_else(|| MigrationError::Validation {
+                    message: format!(
+                        "the managed restore target '{}' is no longer present in the sandbox state",
+                        plan.target_managed_id
+                    ),
+                })?;
+            Ok(RestoreTargetIdentity {
+                name: target.name.clone(),
+                gateway_name: target.gateway_name.clone(),
+                instance_id: target.instance_id.clone(),
+                transaction_phase: target.transaction_phase,
+            })
+        }
+    }
+}
+
 pub(crate) fn restore_apply(
     home: &Path,
     plan: &RestorePlan,
@@ -833,22 +987,7 @@ pub(crate) fn restore_apply(
 ) -> Result<RestoreCounts, MigrationError> {
     // Revalidate the exact managed target record and the gateway identity
     // before any write; the logical name alone never authorizes a mutation.
-    let state = Tier1StateStore::for_home(home)
-        .read()
-        .map_err(|error| MigrationError::Validation {
-            message: error.to_string(),
-        })?
-        .unwrap_or_else(Tier1State::empty);
-    let target = state
-        .sandboxes
-        .iter()
-        .find(|candidate| candidate.managed_id == plan.target_managed_id)
-        .ok_or_else(|| MigrationError::Validation {
-            message: format!(
-                "the managed restore target '{}' is no longer present in tier1 state",
-                plan.target_managed_id
-            ),
-        })?;
+    let target = read_restore_target(home, plan)?;
     if target.name != plan.target_name
         || target.gateway_name != plan.target_gateway_name
         || target.instance_id != plan.target_instance_id
@@ -1911,13 +2050,16 @@ fn next_expected_archive_record(
     Ok(None)
 }
 
-fn managed_guest_digests(manifest: &Tier1TemplateManifest) -> BTreeMap<String, Digest> {
+pub(crate) fn managed_guest_digests(
+    guest_adapter: &crate::manifest::GuestFile,
+    guest_files: &[crate::manifest::GuestFile],
+) -> BTreeMap<String, Digest> {
     let mut digests = BTreeMap::new();
     digests.insert(
-        manifest.guest_adapter.destination.as_ref().to_string(),
-        manifest.guest_adapter.hash.clone(),
+        guest_adapter.destination.as_ref().to_string(),
+        guest_adapter.hash.clone(),
     );
-    for guest_file in &manifest.guest_files {
+    for guest_file in guest_files {
         digests.insert(
             guest_file.destination.as_ref().to_string(),
             guest_file.hash.clone(),
@@ -2052,7 +2194,7 @@ fn canonical_restore_plan_hash(input: RestorePlanHashInput<'_>) -> Digest {
     Digest::from_sha256_bytes(&canonical)
 }
 
-fn validate_backup_id(value: &str) -> Result<(), MigrationError> {
+pub(crate) fn validate_backup_id(value: &str) -> Result<(), MigrationError> {
     let Some((instance_id, checksum)) = value.rsplit_once('-') else {
         return invalid("backup ID must bind an exact source instance and archive checksum");
     };
