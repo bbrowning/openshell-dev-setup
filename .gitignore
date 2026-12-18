@@ -6,7 +6,7 @@
 *.local.md
 .env
 .env.*
-# Endpoint-host env file generated on the Mac (docs/tier1.md section 4):
+# Endpoint-host env file generated on the host:
 # the internal hostname must never be committed
 .llm.env
 *.pem
@@ -16,7 +16,7 @@ supervisor-auth.json
 # macOS
 .DS_Store
 
-# Local git identity (generated from your global gitconfig by the tier1 runbook)
+# Local git identity (generated from your global gitconfig on the host)
 .gitconfig
 *.bundle
 

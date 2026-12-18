@@ -32,21 +32,19 @@ jobs:
       - name: Build Apple Silicon binary
         run: cargo build --locked --release --target aarch64-apple-darwin
 
-      - name: Validate release profile
-        run: cargo run --locked --quiet --bin ods -- profile validate .
+      - name: Smoke-test the binary
+        run: target/aarch64-apple-darwin/release/ods --version
 
       - name: Package artifacts
         run: |
           mkdir dist
           cp target/aarch64-apple-darwin/release/ods dist/ods-aarch64-apple-darwin
-          tar --exclude .git --exclude target --exclude dist -czf dist/ods-profile.tar.gz .
           cd dist
-          shasum -a 256 ods-aarch64-apple-darwin ods-profile.tar.gz > SHA256SUMS
+          shasum -a 256 ods-aarch64-apple-darwin > SHA256SUMS
 
       - name: Publish checksummed release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/ods-aarch64-apple-darwin
-            dist/ods-profile.tar.gz
             dist/SHA256SUMS

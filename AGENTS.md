@@ -1,17 +1,17 @@
 # Agent Instructions
 
-## Tier1 sandbox direction
+## Sandbox direction
 
-- Read `docs/ods.md` and `docs/tier1-migration.md` before changing tier1 lifecycle, backup, or migration behavior.
+- Read `docs/ods.md` before changing sandbox lifecycle, backup, or restore behavior.
 - Treat `docs/ods.md` as the target model. The legacy fixed `default`/`test` role implementation has been removed; do not reintroduce it.
-- Tier1 is not a singleton: support zero, one, or many managed tier1 sandboxes.
+- Managed sandboxes are not singletons: support zero, one, or many managed sandboxes.
 - A logical sandbox name is a mutable, human-friendly label. The exact gateway instance ID is the safety handle for every mutation.
 - Never infer ownership from a name, physical-name prefix, role, or tier.
 - Make backups target-independent; a backup binds to its exact source instance and archive checksum, not a destination sandbox.
 - Never adopt, mutate, or delete a foreign sandbox through `ods`; foreign sources are read-only backup inputs.
 - Do not add path-specific migration exceptions. Restore planning must be manifest-driven.
 - Update the target design docs whenever a command, invariant, state schema, or migration workflow changes.
-- New lifecycle and migration tests must cover zero, one, and multiple tier1 records, rename/recreate, foreign-source preservation, and exact-instance safety.
+- New lifecycle and migration tests must cover zero, one, and multiple managed records, rename/recreate, foreign-source preservation, and exact-instance safety.
 
 ## Implementation and Mac handoff workflow
 
