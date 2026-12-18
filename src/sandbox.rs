@@ -1351,7 +1351,12 @@ pub fn backup(
     let summaries = adapter.list_sandboxes()?;
     validate_gateway_summaries(&summaries)?;
     exact_gateway(&summaries, &source_instance_id, &source_gateway_name)?;
-    let backup = migration::source_backup(home, &source_instance_id, adapter)?;
+    let backup = migration::source_backup_for_root(
+        home,
+        migration::BackupRoot::Current,
+        &source_instance_id,
+        adapter,
+    )?;
 
     if let Some(managed_id) = managed_sandbox
         .as_ref()

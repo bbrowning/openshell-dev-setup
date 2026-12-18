@@ -165,11 +165,22 @@ pub fn source_backup(
     source_instance_id: &str,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<SourceBackup, MigrationError> {
-    source_backup_inner(home, source_instance_id, adapter).map_err(as_backup_validation)
+    source_backup_for_root(home, BackupRoot::LegacyTier1, source_instance_id, adapter)
+        .map_err(as_backup_validation)
+}
+
+pub(crate) fn source_backup_for_root(
+    home: &Path,
+    root: BackupRoot,
+    source_instance_id: &str,
+    adapter: &dyn OpenShellAdapter,
+) -> Result<SourceBackup, MigrationError> {
+    source_backup_inner(home, root, source_instance_id, adapter).map_err(as_backup_validation)
 }
 
 fn source_backup_inner(
     home: &Path,
+    root: BackupRoot,
     source_instance_id: &str,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<SourceBackup, MigrationError> {
@@ -185,7 +196,7 @@ fn source_backup_inner(
     let source = require_exact_sandbox(&initial_summaries, source_instance_id)?.clone();
     adapter.sync_guest(source_instance_id)?;
 
-    let backup_root = ensure_fixed_backup_root(home)?;
+    let backup_root = ensure_backup_root(home, root)?;
     let staging = tempfile::tempdir_in(&backup_root)?;
     let first_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 1)?;
     let second_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 2)?;
@@ -398,9 +409,55 @@ pub(crate) fn preflight_view(plan: &RestorePlan) -> RestorePreflightPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackupRoot {
+    /// Legacy fixed tier1 backup root; `ods t1` keeps it until the
+    /// legacy-removal milestone.
+    LegacyTier1,
+    /// The generic backup root used by the catalog/sandbox surface.
+    Current,
+}
+
+impl BackupRoot {
+    fn components(self) -> &'static [&'static str] {
+        match self {
+            Self::LegacyTier1 => &[".local", "state", "ods", "backups", "tier1"],
+            Self::Current => &[".local", "state", "ods", "backups"],
+        }
+    }
+
+    fn root_error(self) -> &'static str {
+        match self {
+            Self::LegacyTier1 => "the fixed tier1 backup root must use mode 0700",
+            Self::Current => "the ods backup root must use mode 0700",
+        }
+    }
+
+    fn dir_error(self, display: &std::path::Path) -> String {
+        let display = display.display();
+        match self {
+            Self::LegacyTier1 => {
+                format!("fixed backup path '{display}' must be a directory, not a symlink")
+            }
+            Self::Current => {
+                format!("backup path '{display}' must be a directory, not a symlink")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RestoreTargetKind {
     Tier1,
     Sandbox,
+}
+
+impl RestoreTargetKind {
+    fn backup_root(self) -> BackupRoot {
+        match self {
+            Self::Tier1 => BackupRoot::LegacyTier1,
+            Self::Sandbox => BackupRoot::Current,
+        }
+    }
 }
 
 /// A digest-pinned restore target, resolved from host state by the caller.
@@ -500,7 +557,7 @@ pub(crate) fn restore_plan_for(
     target: RestorePlanTarget,
 ) -> Result<RestorePlan, MigrationError> {
     validate_backup_id(backup_id)?;
-    let backup_root = ensure_fixed_backup_root(home)?;
+    let backup_root = ensure_backup_root(home, target.kind.backup_root())?;
     let backup_directory = backup_root.join(backup_id);
     let archive_path = backup_directory.join(BACKUP_ARCHIVE_NAME);
     let manifest_path = backup_directory.join(BACKUP_MANIFEST_NAME);
@@ -1373,14 +1430,14 @@ impl SourceBackupManifest {
     }
 }
 
-fn ensure_fixed_backup_root(home: &Path) -> Result<std::path::PathBuf, MigrationError> {
+fn ensure_backup_root(home: &Path, root: BackupRoot) -> Result<std::path::PathBuf, MigrationError> {
     let home_metadata = fs::symlink_metadata(home)?;
     if home_metadata.file_type().is_symlink() || !home_metadata.is_dir() {
         return invalid("HOME must be a directory, not a symlink");
     }
 
     let mut current = home.to_path_buf();
-    for component in [".local", "state", "ods", "backups", "tier1"] {
+    for component in root.components() {
         current.push(component);
         match fs::symlink_metadata(&current) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1390,16 +1447,13 @@ fn ensure_fixed_backup_root(home: &Path) -> Result<std::path::PathBuf, Migration
             Err(error) => return Err(error.into()),
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return invalid(format!(
-                        "fixed backup path '{}' must be a directory, not a symlink",
-                        current.display()
-                    ));
+                    return invalid(root.dir_error(&current));
                 }
             }
         }
     }
     if permission_mode(&current)? != 0o700 {
-        return invalid("the fixed tier1 backup root must use mode 0700");
+        return invalid(root.root_error());
     }
 
     Ok(current)

@@ -62,6 +62,14 @@ ods sandbox delete --name <name> --instance <exact-instance-id>
 ods sandbox ssh-config --name <name> [--write]
 ```
 
+Host migration command (one-time, explicit):
+
+```text
+ods migrate --from-profile-path <dir> --from-template <name> --catalog <alias> --to-template <name> (--dry-run | --execute)
+```
+
+`--dry-run` verifies and prints the plan without writing; `--execute` backs up host state first and rolls back on any failure. Exactly one of the two modes is required. The mapping is always explicit: `--from-template` is the old profile template the managed records pin and `--to-template` is the catalog template it maps onto; nothing is inferred from names, prefixes, roles, or aliases, and anything ambiguous fails closed.
+
 `backup` remains catalog-free and works on foreign or managed sources. `create` requires an explicit catalog and template. `verify`, `reconcile`, and restore resolve the installed content matching the target record's recorded template digest rather than using the caller's current directory. Missing content fails closed with instructions to install the exact catalog revision.
 
 ## Installed catalog registry
@@ -311,13 +319,43 @@ Implementation tests must cover:
   instruction (commit-pinned, plus the recorded repo-relative `--path` when one exists).
   Preflight is read-only w.r.t. both sandboxes and revalidates the exact source and target gateway
   identities before hashing the archive; it writes `restore-reviews/<plan-hash>/review.jsonl`
-  under the existing `~/.local/state/ods/backups/tier1/` backup root (the `backups/<backup-id>`
-  move is the later host-migration milestone) and emits the canonical plan hash. Restore recomputes
+  under the generic `~/.local/state/ods/backups/restore-reviews/` root (the `ods sandbox` surface uses
+  the generic backups root from the host migration milestone onwards) and emits the canonical plan hash. Restore recomputes
   and re-verifies the plan (archive re-hash), fails closed on plan-hash mismatch or target drift
   (record or gateway physical name), skips pinned managed files during extraction, recreates
   recorded symlinks last, syncs the target, records backup/restore metadata in schema-v3 state
   before running the normal sandbox verification, and never mutates the foreign source.
   Cross-template restore fails closed; the legacy `ods t1 preflight`/`restore` are unchanged.
+- Milestone 6 complete (`ods migrate`, the one-time host migration): `ods migrate --from-profile-path
+  <dir> --from-template <name> --catalog <alias> --to-template <name> [--dry-run | --execute]`
+  (exactly one of `--dry-run`/`--execute`, conflicts rejected at parse time, absence rejected at run
+  time). Both modes share one read-only preflight: the supplied old profile is loaded transitionally
+  (schema v2, or a schema-v1 manifest that rolls up to one), the installed catalog is resolved strictly
+  alias -> registry -> digest-verified copy (never a name or prefix), and every record must pin
+  `--from-template` and the supplied profile's semantic and template digests. The catalog template must
+  be semantically equivalent (image, resources, CLI version, policies, guest files, substitutions,
+  providers, deletion policy, gateway-name prefix) before any digest changes. Only `Complete` records
+  migrate; `Deleting`, incomplete creates, drifted transaction phases, duplicate identities, schema-v1
+  or schema-v3 state, and invalid v2 state all fail closed before any mutation. Managed IDs are
+  rewritten `t1_<suffix>` -> `sbx_<suffix>` preserving suffix uniqueness and audit correlation; logical
+  name, gateway name, exact instance ID, provenance, phase, resolved image digest, provider
+  identities, approved requests, backup/restore metadata, and timestamps are preserved; ODS-created
+  plan hashes are recomputed against the pinned catalog content (adopted-as-is records keep a null
+  plan hash). Execute takes the ODS mutation lock and first backs up `state.yaml`, `profiles.yaml`,
+  `catalogs.yaml`, the SSH fragment, the installed `profiles/` and `catalogs/` trees, and the legacy
+  `backups/tier1` tree into `~/.local/state/ods/migration-backups/migration-backup-<unix-seconds>/`
+  (mode 0700, with a `migration-backup.json` marker recording the args, digests, record mappings,
+  and backup hashes). It then moves `backups/tier1/<backup-id>/` to `backups/<backup-id>/` and
+  `backups/tier1/restore-reviews/<hex>/` to `backups/restore-reviews/<hex>/`, re-verifies every moved
+  backup (root directory mode, manifest checksum, archive SHA-256) and every moved review (directory
+  modes, `review.jsonl` plan hash) before accepting the migration, retags the managed SSH fragment
+  markers in-process (aliases and manual blocks byte-for-byte unchanged; rerun
+  `ods sandbox ssh-config --name <name> --write` to re-render from the gateway), writes schema-v3
+  state atomically, and rolls everything back on any failure, keeping the migration backup either
+  way. Zero, one, or many complete records are supported; foreign sandboxes are never contacted.
+  The legacy `ods t1` surface, `ods profile`, and the global flags are untouched; the legacy
+  `backups/tier1` root only ever holds pre-migration data and is removed by the migration. New
+  `ods sandbox` backups and restore reviews already use the generic `backups/` root.
 
 ## Phased execution
 

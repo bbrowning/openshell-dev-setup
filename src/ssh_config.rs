@@ -1,4 +1,4 @@
-//! Managed SSH client configuration for ods-managed tier1 sandboxes.
+//! Managed SSH client configuration for ods-managed sandboxes.
 //!
 //! OpenShell renders a correct `ssh_config` block for any name it is given,
 //! without checking that the sandbox exists: `openshell sandbox ssh-config
@@ -77,6 +77,9 @@ impl fmt::Display for RefreshReport {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SshConfigError {
+    Retag {
+        message: String,
+    },
     Io {
         message: String,
     },
@@ -93,6 +96,7 @@ pub enum SshConfigError {
 impl fmt::Display for SshConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Retag { message } => write!(formatter, "{message}"),
             Self::Io { message } => write!(formatter, "{message}"),
             Self::Render {
                 gateway_name,
@@ -193,6 +197,54 @@ pub fn parse_marked_blocks(existing: &str) -> BTreeMap<String, String> {
         }
     }
     blocks
+}
+
+/// Retag the managed-ID markers in an existing fragment from one managed ID
+/// series to another (the host migration's `t1_` -> `sbx_` rewrite).
+///
+/// Every byte is preserved except the managed ID on a marker line, which is
+/// rewritten through `mapping`; alias (`Host`) lines and manual content are
+/// never touched. Every marker in the fragment must appear in `mapping`;
+/// anything else fails closed so a stale or foreign marker can never be
+/// silently rewritten.
+pub(crate) fn retag_managed_ids(
+    contents: &str,
+    mapping: &BTreeMap<String, String>,
+) -> Result<String, SshConfigError> {
+    for new_id in mapping.values() {
+        if !new_id.starts_with("sbx_") {
+            return Err(SshConfigError::Retag {
+                message: format!("mapped managed ID '{new_id}' must use the sbx_ prefix"),
+            });
+        }
+    }
+
+    let mut output = String::with_capacity(contents.len() + 8 * mapping.len());
+    for chunk in contents.split_inclusive('\n') {
+        let (body, newline) = match chunk.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (chunk, ""),
+        };
+        let mut replaced = None;
+        for marker in [MARK_BEGIN, MARK_END] {
+            if let Some(id) = body.strip_prefix(marker) {
+                let Some(new_id) = mapping.get(id) else {
+                    return Err(SshConfigError::Retag {
+                        message: format!(
+                            "the managed SSH fragment references marker '{id}', which no migrating record owns; repair the fragment and rerun the migration"
+                        ),
+                    });
+                };
+                replaced = Some(format!("{marker}{new_id}{newline}"));
+                break;
+            }
+        }
+        match replaced {
+            Some(line) => output.push_str(&line),
+            None => output.push_str(chunk),
+        }
+    }
+    Ok(output)
 }
 
 pub fn regenerate_fragment(blocks: &[String]) -> String {

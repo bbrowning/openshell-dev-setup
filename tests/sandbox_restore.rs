@@ -86,13 +86,11 @@ fn same_template_restore_success_binds_digests_and_records_restore() {
     );
     let backup_id = backup.backup.manifest.backup_id.clone();
 
-    // The restore reviews live under the existing tier1 backup root; the
-    // backups/<backup-id> move is part of the later host migration.
+    // The sandbox surface reads and writes backups under the generic
+    // backups/ root (the host migration moves legacy tier1 backups there).
     let preflight =
         sandbox::preflight(home.path(), &adapter, &backup_id, "target").expect("restore preflight");
-    let expected_review_root = home
-        .path()
-        .join(".local/state/ods/backups/tier1/restore-reviews");
+    let expected_review_root = home.path().join(".local/state/ods/backups/restore-reviews");
     assert!(
         preflight.review_path.starts_with(&expected_review_root),
         "{}",

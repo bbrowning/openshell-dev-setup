@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod execution;
 pub mod host_state;
 pub mod manifest;
+pub mod migrate;
 pub mod migration;
 pub mod plan;
 pub mod profile;

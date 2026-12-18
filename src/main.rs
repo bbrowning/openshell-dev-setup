@@ -3,7 +3,7 @@ use ods::{
     catalog, execution,
     host_state::HostStateError,
     manifest::{Digest, Manifest, ManifestError},
-    migration, plan, profile, sandbox,
+    migrate, migration, plan, profile, sandbox,
     sandbox::SandboxError,
     ssh_config, status, tier1,
     tier1::Tier1Error,
@@ -57,6 +57,30 @@ enum Command {
     T1 {
         #[command(subcommand)]
         command: Tier1Command,
+    },
+    /// One-time host migration from schema-v2 tier1 state to the
+    /// schema-v3 catalog/sandbox model
+    Migrate {
+        /// Checkout of the pre-migration profile (schema-v2 manifest, or a
+        /// schema-v1 manifest that rolls up to one)
+        #[arg(long, value_name = "DIRECTORY")]
+        from_profile_path: PathBuf,
+        /// Template in the old profile that the managed records pin
+        #[arg(long, value_name = "NAME")]
+        from_template: String,
+        /// Alias of the installed catalog supplying the target template
+        /// (see 'ods catalog list')
+        #[arg(long, value_name = "ALIAS")]
+        catalog: String,
+        /// Template in the catalog the old template maps onto
+        #[arg(long, value_name = "NAME")]
+        to_template: String,
+        /// Verify everything and print the plan without changing anything
+        #[arg(long, conflicts_with = "execute")]
+        dry_run: bool,
+        /// Perform the migration, backing up host state first
+        #[arg(long, conflicts_with = "dry_run")]
+        execute: bool,
     },
 }
 
@@ -633,10 +657,10 @@ fn sandbox_failure(operation: &str, home: &std::path::Path, error: SandboxError)
                 .to_string()
         }
         SandboxError::State { message } if message.contains("schema v2") => {
-            "the legacy 'ods t1' commands still read schema v2 state; the one-time 'ods migrate' rewrite lands in a later milestone".to_string()
+            "run 'ods migrate --dry-run' (see 'ods migrate --help') to verify the host migration, then 'ods migrate --execute'".to_string()
         }
         SandboxError::State { message } if message.contains("schema v1") => {
-            "the one-time 'ods migrate' rewrite lands in a later milestone; there is no automatic rewrite".to_string()
+            "there is no automatic rewrite; the one-time 'ods migrate' command is required (see 'ods migrate --help')".to_string()
         }
         SandboxError::State { message } if message.contains("duplicate logical name") => {
             "repair the state so every logical name is unique, then rerun the command".to_string()
@@ -710,6 +734,22 @@ fn run(cli: Cli) -> Result<(), String> {
                 run_sandbox_ssh_config(&name, write).map(|output| print!("{output}"))
             }
         },
+        Command::Migrate {
+            from_profile_path,
+            from_template,
+            catalog,
+            to_template,
+            dry_run,
+            execute,
+        } => run_migrate(
+            &from_profile_path,
+            &from_template,
+            &catalog,
+            &to_template,
+            dry_run,
+            execute,
+        )
+        .map(|output| print!("{output}")),
         Command::T1 { command } => match command {
             Tier1Command::List { managed, foreign } => {
                 run_tier1_list(&selection, managed, foreign).map(|output| print!("{output}"))
@@ -879,6 +919,41 @@ fn run_catalog(command: CatalogCommand) -> Result<String, String> {
             ))
         }
     }
+}
+
+fn run_migrate(
+    from_profile_path: &std::path::Path,
+    from_template: &str,
+    catalog_alias: &str,
+    to_template: &str,
+    dry_run: bool,
+    execute: bool,
+) -> Result<String, String> {
+    if dry_run == execute {
+        return Err(
+            "Failed to run the host migration.\nReason: pass exactly one of --dry-run or --execute.\nFix: 'ods migrate --dry-run ...' verifies the migration without changing anything; 'ods migrate --execute ...' applies it.\n".to_string(),
+        );
+    }
+    let home = home_directory()?;
+    let mode = if dry_run {
+        migrate::MigrateMode::DryRun
+    } else {
+        migrate::MigrateMode::Execute
+    };
+    let args = migrate::MigrateArgs {
+        from_profile_path: from_profile_path.to_path_buf(),
+        from_template: from_template.to_string(),
+        catalog_alias: catalog_alias.to_string(),
+        to_template: to_template.to_string(),
+        mode,
+    };
+    migrate::migrate(&home, &args)
+        .map(|report| report.to_string())
+        .map_err(migrate_failure)
+}
+
+fn migrate_failure(error: migrate::MigrateError) -> String {
+    format!("Failed to run the host migration.\nReason: {error}\nFix: nothing was changed unless the error says rollback completed or failed; restore from the migration backup directory reported in the error if any, then rerun 'ods migrate --dry-run'.\n")
 }
 
 fn run_tier1_list(
@@ -1996,5 +2071,85 @@ mod tests {
             }
         })
         .is_err());
+    }
+
+    #[test]
+    fn migrate_parses_with_dry_run() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "migrate",
+            "--from-profile-path",
+            "/tmp/profile",
+            "--from-template",
+            "tier1",
+            "--catalog",
+            "daily",
+            "--to-template",
+            "tier1",
+            "--dry-run",
+        ])
+        .expect("migrate dry-run should parse");
+        let Command::Migrate {
+            from_profile_path,
+            from_template,
+            catalog,
+            to_template,
+            dry_run,
+            execute,
+        } = cli.command
+        else {
+            panic!("expected migrate command");
+        };
+        assert_eq!(from_profile_path, std::path::PathBuf::from("/tmp/profile"));
+        assert_eq!(from_template, "tier1");
+        assert_eq!(catalog, "daily");
+        assert_eq!(to_template, "tier1");
+        assert!(dry_run);
+        assert!(!execute);
+    }
+
+    #[test]
+    fn migrate_parses_with_execute() {
+        let cli = Cli::try_parse_from([
+            "ods",
+            "migrate",
+            "--from-profile-path",
+            "/tmp/profile",
+            "--from-template",
+            "tier1",
+            "--catalog",
+            "daily",
+            "--to-template",
+            "tier1",
+            "--execute",
+        ])
+        .expect("migrate execute should parse");
+        assert!(matches!(
+            cli.command,
+            Command::Migrate {
+                dry_run: false,
+                execute: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn migrate_rejects_dry_run_and_execute_together() {
+        let result = Cli::try_parse_from([
+            "ods",
+            "migrate",
+            "--from-profile-path",
+            "/tmp/profile",
+            "--from-template",
+            "tier1",
+            "--catalog",
+            "daily",
+            "--to-template",
+            "tier1",
+            "--dry-run",
+            "--execute",
+        ]);
+        assert!(result.is_err());
     }
 }
