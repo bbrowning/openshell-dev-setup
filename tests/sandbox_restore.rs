@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use ods::{
     catalog,
+    catalog::SandboxTemplate,
     host_state::TransactionPhase,
-    manifest::{self, Digest, Manifest, Role},
+    manifest::{self, Digest},
     migration::{self, RestoreReviewKind},
     plan::HostConfig,
     sandbox::{self, SandboxStateStore, SandboxVerificationStatus},
@@ -40,7 +41,7 @@ fn same_template_restore_success_binds_digests_and_records_restore() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -55,12 +56,12 @@ fn same_template_restore_success_binds_digests_and_records_restore() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -87,7 +88,7 @@ fn same_template_restore_success_binds_digests_and_records_restore() {
     let backup_id = backup.backup.manifest.backup_id.clone();
 
     // The sandbox surface reads and writes backups under the generic
-    // backups/ root (the host migration moves legacy tier1 backups there).
+    // backups/ root.
     let preflight =
         sandbox::preflight(home.path(), &adapter, &backup_id, "target").expect("restore preflight");
     let expected_review_root = home.path().join(".local/state/ods/backups/restore-reviews");
@@ -208,7 +209,7 @@ fn cross_template_restore_fails_closed() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -223,12 +224,12 @@ fn cross_template_restore_fails_closed() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -275,7 +276,7 @@ fn preflight_fails_closed_when_installed_catalog_is_tampered_with() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -290,12 +291,12 @@ fn preflight_fails_closed_when_installed_catalog_is_tampered_with() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -336,7 +337,7 @@ fn preflight_fails_closed_when_installed_catalog_is_missing() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -351,12 +352,12 @@ fn preflight_fails_closed_when_installed_catalog_is_missing() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -396,7 +397,7 @@ fn restore_fails_closed_on_a_corrupt_archive_after_preflight() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -411,12 +412,12 @@ fn restore_fails_closed_on_a_corrupt_archive_after_preflight() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -478,7 +479,7 @@ fn restore_fails_closed_when_the_target_record_drifts_after_preflight() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -489,20 +490,20 @@ fn restore_fails_closed_when_the_target_record_drifts_after_preflight() {
         TARGET_INSTANCE_ID,
         vec![
             foreign_sandbox(),
-            managed_gateway(&execution, RECREATED_INSTANCE_ID, "ods-recreated"),
+            managed_gateway(&template, RECREATED_INSTANCE_ID, "ods-recreated"),
         ],
     );
 
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
-            managed_gateway(&execution, RECREATED_INSTANCE_ID, "ods-recreated"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, RECREATED_INSTANCE_ID, "ods-recreated"),
         ],
     )
     .with_guest_inventories(
@@ -570,7 +571,7 @@ fn restore_fails_closed_when_the_target_is_renamed_after_preflight() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -585,12 +586,12 @@ fn restore_fails_closed_when_the_target_is_renamed_after_preflight() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -643,20 +644,20 @@ fn preflight_fail_closed_covers_zero_one_and_many_managed_records() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
-    let other_execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-other");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+    let other_template = catalog_template(&catalog, TEMPLATE_NAME);
 
     let inventory = source_inventory();
     let build_adapter = || {
         healthy_adapter(
             &catalog,
-            &execution,
+            &template,
             &host_config,
             vec![
                 source_sandbox(),
                 foreign_sandbox(),
-                managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
-                managed_gateway(&other_execution, "other-instance", "ods-other"),
+                managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
+                managed_gateway(&other_template, "other-instance", "ods-other"),
             ],
         )
         .with_guest_inventories(
@@ -690,7 +691,7 @@ fn preflight_fail_closed_covers_zero_one_and_many_managed_records() {
         TARGET_INSTANCE_ID,
         vec![
             foreign_sandbox(),
-            managed_gateway(&other_execution, "other-instance", "ods-other"),
+            managed_gateway(&other_template, "other-instance", "ods-other"),
         ],
     );
     create_sandbox(
@@ -703,7 +704,7 @@ fn preflight_fail_closed_covers_zero_one_and_many_managed_records() {
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     );
 
@@ -731,12 +732,12 @@ fn preflight_and_restore_fail_closed_on_schema_v2_state() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![source_sandbox(), foreign_sandbox()],
     )
@@ -792,7 +793,7 @@ fn restore_recreates_symlinks_last_and_skips_pinned_files() {
     let home = tempfile::tempdir().expect("home");
     let catalog = install_fixture(home.path(), &fixture);
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let execution = execution_manifest(&catalog, TEMPLATE_NAME, "ods-target");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
 
     create_sandbox(
         &catalog,
@@ -807,12 +808,12 @@ fn restore_recreates_symlinks_last_and_skips_pinned_files() {
     let inventory = source_inventory();
     let adapter = healthy_adapter(
         &catalog,
-        &execution,
+        &template,
         &host_config,
         vec![
             source_sandbox(),
             foreign_sandbox(),
-            managed_gateway(&execution, TARGET_INSTANCE_ID, "ods-target"),
+            managed_gateway(&template, TARGET_INSTANCE_ID, "ods-target"),
         ],
     )
     .with_guest_inventories(
@@ -943,21 +944,17 @@ fn gateway(instance_id: &str, name: &str) -> GatewaySandbox {
     }
 }
 
-fn managed_gateway(manifest: &Manifest, instance_id: &str, name: &str) -> GatewaySandbox {
+fn managed_gateway(template: &SandboxTemplate, instance_id: &str, name: &str) -> GatewaySandbox {
     GatewaySandbox {
         id: instance_id.to_string(),
         name: name.to_string(),
         phase: "Ready".to_string(),
-        attached_providers: provider_names(manifest).into_iter().collect(),
+        attached_providers: provider_names(template).into_iter().collect(),
     }
 }
 
-fn provider_names(manifest: &Manifest) -> std::collections::BTreeSet<String> {
-    manifest
-        .roles
-        .iter()
-        .find(|role| role.role == Role::Default)
-        .expect("default role")
+fn provider_names(template: &SandboxTemplate) -> std::collections::BTreeSet<String> {
+    template
         .providers
         .iter()
         .map(|provider| provider.provider_name.clone())
@@ -1155,9 +1152,8 @@ fn create_sandbox(
     instance_id: &str,
     initial_sandboxes: Vec<GatewaySandbox>,
 ) -> sandbox::SandboxCreateSummary {
-    let execution =
-        execution_manifest(catalog, TEMPLATE_NAME, gateway_name.unwrap_or("ods-create"));
-    let adapter = mock_adapter(catalog, &execution, host_config, initial_sandboxes)
+    let template = catalog_template(catalog, TEMPLATE_NAME);
+    let adapter = mock_adapter(catalog, &template, host_config, initial_sandboxes)
         .with_created_instance_id(instance_id);
     let summary = sandbox::create(
         home,
@@ -1175,74 +1171,52 @@ fn create_sandbox(
     summary
 }
 
-fn execution_manifest(
-    catalog: &catalog::InstalledCatalog,
-    template_name: &str,
-    gateway_name: &str,
-) -> Manifest {
-    use ods::manifest::{DeletionPolicy, RoleConfig};
-
+fn catalog_template(catalog: &catalog::InstalledCatalog, template_name: &str) -> SandboxTemplate {
     let manifest = catalog::CatalogManifest::load(catalog.root()).expect("installed catalog");
-    let template = manifest.template(template_name).expect("template");
-    let role = RoleConfig {
-        role: Role::Default,
-        physical_name_template: gateway_name.to_string(),
-        deletion_policy: DeletionPolicy::Never,
-        policy: Some(template.policy.clone()),
-        policy_variant: None,
-        providers: template.providers.clone(),
-    };
-    Manifest {
-        schema_version: 1,
-        openshell_cli: template.openshell_cli.clone(),
-        image: template.image.clone(),
-        resources: template.resources.clone(),
-        base_policy: template.base_policy.clone(),
-        guest_adapter: template.guest_adapter.clone(),
-        guest_files: template.guest_files.clone(),
-        host_substitutions: template.host_substitutions.clone(),
-        policy_variants: Vec::new(),
-        roles: vec![role],
-    }
+    manifest.template(template_name).expect("template").clone()
 }
 
 fn mock_adapter(
     catalog: &catalog::InstalledCatalog,
-    manifest: &Manifest,
+    template: &SandboxTemplate,
     host_config: &HostConfig,
     sandboxes: Vec<GatewaySandbox>,
 ) -> MockOpenShell {
-    MockOpenShell::pre_ods_repository(catalog.root(), manifest, host_config)
+    MockOpenShell::pre_ods_repository(catalog.root(), template, host_config)
         .expect("mock adapter")
         .with_sandboxes(sandboxes)
 }
 
 fn healthy_adapter(
     catalog: &catalog::InstalledCatalog,
-    manifest: &Manifest,
+    template: &SandboxTemplate,
     host_config: &HostConfig,
     sandboxes: Vec<GatewaySandbox>,
 ) -> MockOpenShell {
-    let adapter = mock_adapter(catalog, manifest, host_config, sandboxes)
-        .with_base_policy(policy_text(catalog.root(), manifest))
-        .with_effective_policy(effective_policy_text(manifest))
-        .with_tool_versions(tool_json(catalog.root(), manifest));
-    let mut adapter = with_guest_files(adapter, catalog.root(), manifest);
+    let adapter = mock_adapter(catalog, template, host_config, sandboxes)
+        .with_base_policy(policy_text(catalog.root(), template))
+        .with_effective_policy(effective_policy_text(template))
+        .with_tool_versions(tool_json(catalog.root(), template));
+    let mut adapter = with_guest_files(adapter, catalog.root(), template);
     for sandbox in adapter.list_sandboxes().expect("sandboxes") {
         if sandbox.id == FOREIGN_INSTANCE_ID || sandbox.id == SOURCE_INSTANCE_ID {
             continue;
         }
         adapter = adapter.with_vm_image_identity_for_sandbox(
             sandbox.id.clone(),
-            expected_identity(manifest, host_config),
+            expected_identity(template, host_config),
         );
     }
     adapter
 }
 
-fn with_guest_files(adapter: MockOpenShell, root: &Path, manifest: &Manifest) -> MockOpenShell {
-    let mut files = vec![manifest.guest_adapter.clone()];
-    files.extend(manifest.guest_files.iter().cloned());
+fn with_guest_files(
+    adapter: MockOpenShell,
+    root: &Path,
+    template: &SandboxTemplate,
+) -> MockOpenShell {
+    let mut files = vec![template.guest_adapter.clone()];
+    files.extend(template.guest_files.iter().cloned());
     let mut adapter = adapter;
     for file in files {
         let source = file.source.as_ref().trim_start_matches("repo://");
@@ -1253,34 +1227,31 @@ fn with_guest_files(adapter: MockOpenShell, root: &Path, manifest: &Manifest) ->
     adapter
 }
 
-fn expected_identity(manifest: &Manifest, host_config: &HostConfig) -> VmImageIdentity {
+fn expected_identity(template: &SandboxTemplate, host_config: &HostConfig) -> VmImageIdentity {
     VmImageIdentity {
-        image_reference: manifest.image_reference(),
+        image_reference: manifest::image_reference(&template.image),
         image_identity: expected_vm_image_identity(
-            &manifest.openshell_cli.version,
-            &manifest.image.index_digest,
+            &template.openshell_cli.version,
+            &template.image.index_digest,
             &host_config.vm.image_account,
         ),
     }
 }
 
-fn policy_text(root: &Path, manifest: &Manifest) -> String {
-    let policy = manifest.role_policy(Role::Default).expect("default policy");
-    let path = policy.source.as_ref().trim_start_matches("repo://");
+fn policy_text(root: &Path, template: &SandboxTemplate) -> String {
+    let path = template
+        .policy
+        .source
+        .as_ref()
+        .trim_start_matches("repo://");
     fs::read_to_string(root.join(path)).expect("base policy")
 }
 
-fn effective_policy_text(manifest: &Manifest) -> String {
+fn effective_policy_text(template: &SandboxTemplate) -> String {
     let mut policy = String::from(
         "version: 1\nnetwork_policies:\n  web_broad:\n    name: web-broad-https\n  mise_tooling:\n    name: mise-tooling\n",
     );
-    for provider in &manifest
-        .roles
-        .iter()
-        .find(|role| role.role == Role::Default)
-        .expect("default role")
-        .providers
-    {
+    for provider in &template.providers {
         let key = provider
             .provider_name
             .chars()
@@ -1299,8 +1270,8 @@ fn effective_policy_text(manifest: &Manifest) -> String {
     policy
 }
 
-fn tool_json(root: &Path, manifest: &Manifest) -> String {
-    let mise_source = manifest
+fn tool_json(root: &Path, template: &SandboxTemplate) -> String {
+    let mise_source = template
         .guest_files
         .iter()
         .find(|file| file.destination.as_ref() == "/sandbox/.config/mise/config.toml")

@@ -3,10 +3,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use crate::catalog::SandboxTemplate;
 use crate::host_state::ProviderIdentity;
 use crate::manifest::{
-    Digest, FileMode, GuestPath, HostConfigKey, Manifest, ManifestError, PolicyArtifact,
-    RepoArtifact, Resources, Role,
+    Digest, FileMode, GuestPath, HostConfigKey, ManifestError, PolicyArtifact, RepoArtifact,
+    Resources,
 };
 use serde::{Deserialize, Serialize};
 
@@ -152,15 +153,10 @@ fn validate_vm_image_account(value: &str) -> Result<(), PlanError> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Plan {
-    pub schema_version: u32,
-    pub role: Role,
-    pub manifest_digest: Digest,
     pub image_reference: String,
-    pub policy_variant: Option<String>,
     pub policy: PolicyArtifact,
     pub resources: Resources,
     pub commands: Vec<PlanCommand>,
-    pub plan_hash: Digest,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,24 +401,16 @@ impl PlanCommand {
 
 pub(crate) fn render_prevalidated(
     repository_root: &Path,
-    manifest: &Manifest,
-    role: Role,
+    template: &SandboxTemplate,
+    physical_name: &str,
     host_config: &HostConfig,
 ) -> Result<Plan, PlanError> {
-    let role_config = manifest
-        .roles
-        .iter()
-        .find(|role_config| role_config.role == role)
-        .ok_or_else(|| PlanError::Validation {
-            message: format!("role '{role:?}' is not defined by the manifest"),
-        })?;
-    let sandbox_name = role_config.physical_name_template.clone();
-    let policy_variant = role_config.policy_variant.clone();
-    let policy = manifest.role_policy(role)?;
+    let sandbox_name = physical_name.to_string();
+    let policy = &template.policy;
     let mut commands = Vec::new();
 
-    for provider in &role_config.providers {
-        let substitution = manifest.host_substitutions.iter().find(|substitution| {
+    for provider in &template.providers {
+        let substitution = template.host_substitutions.iter().find(|substitution| {
             provider
                 .endpoints
                 .iter()
@@ -475,10 +463,11 @@ pub(crate) fn render_prevalidated(
             .trim_start_matches("repo://")
             .to_string(),
         policy_hash: policy.semantic_hash.clone(),
-        image_reference: manifest.image_reference(),
+        image_reference: crate::manifest::image_reference(&template.image),
     });
 
-    let guest_files = manifest.all_guest_files();
+    let guest_files =
+        crate::manifest::all_guest_files(&template.guest_adapter, &template.guest_files);
     let directories = guest_files
         .iter()
         .filter_map(|file| {
@@ -527,46 +516,30 @@ pub(crate) fn render_prevalidated(
     commands.push(PlanCommand::InstallPinnedTools {
         sandbox: sandbox_name.clone(),
     });
-    for provider in &role_config.providers {
+    for provider in &template.providers {
         commands.push(PlanCommand::AttachProvider {
             sandbox: sandbox_name.clone(),
             name: provider.provider_name.clone(),
         });
     }
 
-    let manifest_digest = manifest.semantic_digest()?;
-    let plan_hash = canonical_plan_hash(
-        &manifest_digest,
-        role,
-        manifest.image_reference(),
-        policy_variant.as_deref(),
-        policy,
-        &manifest.resources,
-        &commands,
-    )?;
-
     Ok(Plan {
-        schema_version: 1,
-        role,
-        manifest_digest,
-        image_reference: manifest.image_reference(),
-        policy_variant,
+        image_reference: crate::manifest::image_reference(&template.image),
         policy: policy.clone(),
-        resources: manifest.resources.clone(),
+        resources: template.resources.clone(),
         commands,
-        plan_hash,
     })
 }
 
 pub(crate) fn rendered_provider_profile_text(
     repository_root: &Path,
-    manifest: &Manifest,
+    template: &SandboxTemplate,
     provider: &crate::manifest::Provider,
     host_config: &HostConfig,
 ) -> Result<String, PlanError> {
     let profile_path = provider.source.as_ref().trim_start_matches("repo://");
     let mut rendered = fs::read_to_string(repository_root.join(profile_path))?;
-    for substitution in &manifest.host_substitutions {
+    for substitution in &template.host_substitutions {
         if provider
             .endpoints
             .iter()
@@ -584,11 +557,11 @@ pub(crate) fn rendered_provider_profile_text(
 
 pub fn rendered_provider_identity(
     repository_root: &Path,
-    manifest: &Manifest,
+    template: &SandboxTemplate,
     provider: &crate::manifest::Provider,
     host_config: &HostConfig,
 ) -> Result<ProviderIdentity, PlanError> {
-    let applicable_substitutions = manifest
+    let applicable_substitutions = template
         .host_substitutions
         .iter()
         .filter(|substitution| {
@@ -622,7 +595,7 @@ pub fn rendered_provider_identity(
         .iter()
         .map(|endpoint| {
             let mut endpoint = endpoint.clone();
-            for substitution in &manifest.host_substitutions {
+            for substitution in &template.host_substitutions {
                 if endpoint.host == substitution.placeholder {
                     endpoint.host = host_config.value(substitution.host_config_key).to_string();
                 }
@@ -642,51 +615,16 @@ pub fn rendered_provider_identity(
 
 pub(crate) fn rendered_provider_identities(
     repository_root: &Path,
-    manifest: &Manifest,
+    template: &SandboxTemplate,
     providers: &[crate::manifest::Provider],
     host_config: &HostConfig,
 ) -> Result<Vec<ProviderIdentity>, PlanError> {
     providers
         .iter()
         .map(|provider| {
-            rendered_provider_identity(repository_root, manifest, provider, host_config)
+            rendered_provider_identity(repository_root, template, provider, host_config)
         })
         .collect()
-}
-
-#[derive(Serialize)]
-struct PlanHashInput<'a> {
-    schema_version: u32,
-    role: Role,
-    manifest_digest: &'a Digest,
-    image_reference: &'a str,
-    policy_variant: Option<&'a str>,
-    policy: &'a PolicyArtifact,
-    resources: &'a Resources,
-    commands: &'a [PlanCommand],
-}
-
-fn canonical_plan_hash(
-    manifest_digest: &Digest,
-    role: Role,
-    image_reference: String,
-    policy_variant: Option<&str>,
-    policy: &PolicyArtifact,
-    resources: &Resources,
-    commands: &[PlanCommand],
-) -> Result<Digest, PlanError> {
-    let input = PlanHashInput {
-        schema_version: 1,
-        role,
-        manifest_digest,
-        image_reference: &image_reference,
-        policy_variant,
-        policy,
-        resources,
-        commands,
-    };
-    let canonical = serde_json::to_vec(&input)?;
-    Ok(Digest::from_sha256_bytes(&canonical))
 }
 
 fn rendered_profile_path(profile_path: &str) -> Result<String, PlanError> {

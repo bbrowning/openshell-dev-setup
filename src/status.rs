@@ -15,8 +15,8 @@ use sha2::{Digest as Sha256Digest, Sha256};
 
 use crate::{
     execution::{execute_internal_command, ExecutionContext, ExecutionOutcome, PlanExecutor},
-    host_state::{HostStateError, HostStateStore},
-    manifest::{Digest, GuestPath, Manifest, ManifestError, Role},
+    host_state::HostStateError,
+    manifest::{Digest, GuestPath, ManifestError},
     plan::{self, HostConfig, PlanCommand, VmHostConfig},
 };
 
@@ -980,18 +980,11 @@ struct MockGuestFile {
 impl MockOpenShell {
     pub fn pre_ods_repository(
         repository_root: &Path,
-        manifest: &Manifest,
+        template: &crate::catalog::SandboxTemplate,
         host_config: &HostConfig,
     ) -> Result<Self, StatusError> {
-        let default_providers = &manifest
-            .roles
-            .iter()
-            .find(|role| role.role == Role::Default)
-            .ok_or_else(|| StatusError::Validation {
-                message: "manifest is missing the default role".to_string(),
-            })?
-            .providers;
-        let providers = default_providers
+        let providers = template
+            .providers
             .iter()
             .map(|provider| GatewayProvider {
                 id: provider.id.clone(),
@@ -1000,18 +993,18 @@ impl MockOpenShell {
             })
             .collect::<Vec<_>>();
         let mut provider_profiles = BTreeMap::new();
-        for provider in default_providers {
+        for provider in &template.providers {
             let profile =
-                rendered_provider_profile(repository_root, manifest, provider, host_config)?;
+                rendered_provider_profile(repository_root, template, provider, host_config)?;
             provider_profiles.insert(profile.id.clone(), profile);
         }
 
         Ok(Self {
-            cli_version: manifest.openshell_cli.version.clone(),
+            cli_version: template.openshell_cli.version.clone(),
             gateway_reachable: true,
             sandboxes: Rc::new(RefCell::new(vec![GatewaySandbox {
-                id: "pre-ods-tier1".to_string(),
-                name: "tier1".to_string(),
+                id: "pre-ods-sandbox".to_string(),
+                name: "sandbox".to_string(),
                 phase: "Ready".to_string(),
                 attached_providers: Vec::new(),
             }])),
@@ -1066,7 +1059,7 @@ impl MockOpenShell {
 
     pub fn with_vm_image_identity(mut self, identity: VmImageIdentity) -> Self {
         self.vm_image_identities
-            .insert("pre-ods-tier1".to_string(), identity);
+            .insert("pre-ods-sandbox".to_string(), identity);
         self
     }
 
@@ -3184,30 +3177,6 @@ fn read_vm_identity_file(path: &Path) -> Result<Option<String>, StatusError> {
     Ok(Some(value.to_string()))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SandboxClassification {
-    Foreign,
-    Default,
-    Test,
-}
-
-impl SandboxClassification {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Foreign => "foreign",
-            Self::Default => "managed/default",
-            Self::Test => "managed/test",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusCheck {
-    pub name: String,
-    pub ok: bool,
-    pub detail: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderStatus {
     pub id: String,
@@ -3223,67 +3192,9 @@ pub enum ProviderIdentityStatus {
     Missing,
 }
 
-impl ProviderIdentityStatus {
-    fn is_ok(&self) -> bool {
-        matches!(self, Self::Verified)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageIdentityStatus {
-    NotInspected,
-    Verified,
-    Mismatch,
-    Missing,
-    NotReady,
-}
-
-impl ImageIdentityStatus {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::NotInspected => "not inspected",
-            Self::Verified => "verified",
-            Self::Mismatch => "mismatch",
-            Self::Missing => "missing",
-            Self::NotReady => "not ready",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SandboxStatus {
-    pub id: String,
-    pub name: String,
-    pub image_identity: ImageIdentityStatus,
-    pub classification: SandboxClassification,
-    pub attached_providers: Vec<String>,
-    pub checks: Vec<StatusCheck>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusReport {
-    pub cli_version: String,
-    pub expected_cli_version: String,
-    pub gateway_reachable: bool,
-    pub manifest_digest: Digest,
-    pub host_state_present: bool,
-    pub providers: Vec<ProviderStatus>,
-    pub sandboxes: Vec<SandboxStatus>,
-    pub checks: Vec<StatusCheck>,
-    pub ok: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ExpectedProvider {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) provider_type: String,
-    pub(crate) profile: ProviderProfileDescription,
-}
-
 pub(crate) fn rendered_provider_profile(
     repository_root: &Path,
-    manifest: &Manifest,
+    template: &crate::catalog::SandboxTemplate,
     provider: &crate::manifest::Provider,
     host_config: &HostConfig,
 ) -> Result<ProviderProfileDescription, StatusError> {
@@ -3292,14 +3203,13 @@ pub(crate) fn rendered_provider_profile(
         .as_ref()
         .trim_start_matches("repo://")
         .to_string();
-    let template =
+    let mut rendered =
         std::fs::read_to_string(repository_root.join(profile_path)).map_err(|error| {
             StatusError::Validation {
                 message: format!("provider profile '{}' cannot be read: {error}", provider.id),
             }
         })?;
-    let mut rendered = template;
-    for substitution in &manifest.host_substitutions {
+    for substitution in &template.host_substitutions {
         let applies = provider
             .endpoints
             .iter()
@@ -3326,33 +3236,38 @@ pub(crate) fn rendered_provider_profile(
     Ok(profile)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExpectedProvider {
+    id: String,
+    name: String,
+    provider_type: String,
+    profile: ProviderProfileDescription,
+}
+
 pub(crate) fn provider_statuses(
     repository_root: &Path,
-    manifest: &Manifest,
+    template: &crate::catalog::SandboxTemplate,
     host_config: &HostConfig,
     gateway_providers: &[GatewayProvider],
     adapter: &dyn OpenShellAdapter,
 ) -> Result<Vec<ProviderStatus>, StatusError> {
     let mut expected_providers = BTreeMap::new();
-    for role in &manifest.roles {
-        for provider in &role.providers {
-            let profile =
-                rendered_provider_profile(repository_root, manifest, provider, host_config)?;
-            let expected = ExpectedProvider {
-                id: provider.id.clone(),
-                name: provider.provider_name.clone(),
-                provider_type: provider.provider_type.clone(),
-                profile,
-            };
-            if expected_providers
-                .insert(provider.id.clone(), expected.clone())
-                .is_some_and(|existing| existing != expected)
-            {
-                return invalid(format!(
-                    "manifest defines conflicting identities for provider '{}'",
-                    provider.id
-                ));
-            }
+    for provider in &template.providers {
+        let profile = rendered_provider_profile(repository_root, template, provider, host_config)?;
+        let expected = ExpectedProvider {
+            id: provider.id.clone(),
+            name: provider.provider_name.clone(),
+            provider_type: provider.provider_type.clone(),
+            profile,
+        };
+        if expected_providers
+            .insert(provider.id.clone(), expected.clone())
+            .is_some_and(|existing| existing != expected)
+        {
+            return invalid(format!(
+                "template defines conflicting identities for provider '{}'",
+                provider.id
+            ));
         }
     }
 
@@ -3406,366 +3321,4 @@ pub(crate) fn provider_statuses(
     }
 
     Ok(provider_statuses)
-}
-
-pub fn run(
-    repository_root: &Path,
-    home: &Path,
-    adapter: &dyn OpenShellAdapter,
-) -> Result<StatusReport, StatusError> {
-    let manifest = Manifest::load(repository_root)?;
-    let host_config = HostConfig::load(home)?;
-    run_with_manifest(repository_root, &manifest, &host_config, home, adapter)
-}
-
-pub fn run_with_manifest(
-    repository_root: &Path,
-    manifest: &Manifest,
-    host_config: &HostConfig,
-    home: &Path,
-    adapter: &dyn OpenShellAdapter,
-) -> Result<StatusReport, StatusError> {
-    manifest.validate(repository_root)?;
-
-    let mut checks = Vec::new();
-    let actual_cli_version = adapter.cli_version()?;
-    let cli_ok = actual_cli_version == manifest.openshell_cli.version;
-    checks.push(StatusCheck {
-        name: "openshell-cli-version".to_string(),
-        ok: cli_ok,
-        detail: format!(
-            "expected {}, found {}",
-            manifest.openshell_cli.version, actual_cli_version
-        ),
-    });
-
-    let gateway_reachable = adapter.gateway_reachable()?;
-    checks.push(StatusCheck {
-        name: "gateway-reachable".to_string(),
-        ok: gateway_reachable,
-        detail: if gateway_reachable {
-            "reachable".to_string()
-        } else {
-            "unreachable".to_string()
-        },
-    });
-
-    let gateway_sandboxes = adapter.list_sandboxes()?;
-    let gateway_providers = adapter.list_providers()?;
-    let host_state = HostStateStore::for_home(home).read()?;
-    let host_state_present = host_state.is_some();
-    let manifest_digest = manifest.semantic_digest()?;
-
-    let provider_statuses = provider_statuses(
-        repository_root,
-        manifest,
-        host_config,
-        &gateway_providers,
-        adapter,
-    )?;
-
-    let mut sandbox_statuses = Vec::new();
-    if let Some(host_state) = &host_state {
-        for role_state in &host_state.roles {
-            let present = gateway_sandboxes
-                .iter()
-                .any(|sandbox| sandbox.id == role_state.instance_id);
-            if !present {
-                checks.push(StatusCheck {
-                    name: format!("role-{}-sandbox-present", role_state.role_name()),
-                    ok: false,
-                    detail: format!(
-                        "instance '{}' is recorded but absent from the gateway",
-                        role_state.instance_id
-                    ),
-                });
-            }
-        }
-    }
-
-    for sandbox in &gateway_sandboxes {
-        let matching_role = host_state.as_ref().and_then(|state| {
-            state
-                .roles
-                .iter()
-                .find(|role_state| role_state.instance_id == sandbox.id)
-        });
-        let classification = match matching_role.map(|role_state| role_state.role) {
-            Some(Role::Default) => SandboxClassification::Default,
-            Some(Role::Test) => SandboxClassification::Test,
-            None => SandboxClassification::Foreign,
-        };
-        let sandbox_ready = sandbox.phase == "Ready";
-        let vm_image_identity = if matching_role.is_some() && sandbox_ready {
-            adapter.read_vm_image_identity(&sandbox.id)?
-        } else {
-            None
-        };
-        let mut image_identity_status = ImageIdentityStatus::NotInspected;
-
-        let mut sandbox_checks = Vec::new();
-        if let Some(role_state) = matching_role {
-            let role_config = manifest
-                .roles
-                .iter()
-                .find(|role_config| role_config.role == role_state.role)
-                .ok_or_else(|| StatusError::Validation {
-                    message: format!("manifest is missing role '{:?}'", role_state.role),
-                })?;
-
-            sandbox_checks.push(StatusCheck {
-                name: "physical-name".to_string(),
-                ok: sandbox.name == role_config.physical_name_template,
-                detail: format!(
-                    "expected {}, found {}",
-                    role_config.physical_name_template, sandbox.name
-                ),
-            });
-            let expected_image_reference = manifest.image_reference();
-            let expected_image_identity = expected_vm_image_identity(
-                &manifest.openshell_cli.version,
-                &manifest.image.index_digest,
-                &host_config.vm.image_account,
-            );
-            let image_reference_ok = vm_image_identity
-                .as_ref()
-                .is_some_and(|identity| identity.image_reference == expected_image_reference);
-            sandbox_checks.push(StatusCheck {
-                name: "vm-image-reference".to_string(),
-                ok: image_reference_ok,
-                detail: match vm_image_identity.as_ref() {
-                    Some(actual) => format!(
-                        "expected {}, found {}",
-                        expected_image_reference, actual.image_reference
-                    ),
-                    None => format!("expected {}, found unavailable", expected_image_reference),
-                },
-            });
-            sandbox_checks.push(StatusCheck {
-                name: "vm-sandbox-ready".to_string(),
-                ok: sandbox_ready,
-                detail: format!("expected Ready, found {}", sandbox.phase),
-            });
-            let image_identity_ok = vm_image_identity
-                .as_ref()
-                .is_some_and(|identity| identity.image_identity == expected_image_identity);
-            sandbox_checks.push(StatusCheck {
-                name: "vm-image-identity".to_string(),
-                ok: image_identity_ok,
-                detail: match vm_image_identity.as_ref() {
-                    Some(actual) => format!(
-                        "expected {}, found {}",
-                        expected_image_identity, actual.image_identity
-                    ),
-                    None => format!("expected {}, found unavailable", expected_image_identity),
-                },
-            });
-            image_identity_status = match vm_image_identity {
-                Some(_) if image_reference_ok && image_identity_ok => ImageIdentityStatus::Verified,
-                Some(_) => ImageIdentityStatus::Mismatch,
-                None if sandbox_ready => ImageIdentityStatus::Missing,
-                None => ImageIdentityStatus::NotReady,
-            };
-            sandbox_checks.push(StatusCheck {
-                name: "host-state-image-digest".to_string(),
-                ok: role_state.resolved_image_digest == manifest.image.index_digest,
-                detail: format!(
-                    "host state {}, manifest {}",
-                    role_state.resolved_image_digest, manifest.image.index_digest
-                ),
-            });
-            sandbox_checks.push(StatusCheck {
-                name: "manifest-digest".to_string(),
-                ok: role_state.manifest_digest == manifest_digest,
-                detail: format!(
-                    "host state {}, manifest {}",
-                    role_state.manifest_digest, manifest_digest
-                ),
-            });
-
-            let expected_provider_identities = role_config
-                .providers
-                .iter()
-                .map(|provider| {
-                    Ok((
-                        provider.id.clone(),
-                        plan::rendered_provider_identity(
-                            repository_root,
-                            manifest,
-                            provider,
-                            host_config,
-                        )?,
-                    ))
-                })
-                .collect::<Result<BTreeMap<_, _>, StatusError>>()?;
-            let actual_provider_identities = role_state
-                .provider_identities
-                .iter()
-                .map(|provider| (provider.id.clone(), provider.clone()))
-                .collect::<BTreeMap<_, _>>();
-            let host_provider_ok = actual_provider_identities == expected_provider_identities;
-            sandbox_checks.push(StatusCheck {
-                name: "host-state-provider-identities".to_string(),
-                ok: host_provider_ok,
-                detail: if host_provider_ok {
-                    "provider identities match the manifest".to_string()
-                } else {
-                    "host-state provider identities differ from the manifest".to_string()
-                },
-            });
-
-            let expected_names = role_config
-                .providers
-                .iter()
-                .map(|provider| provider.provider_name.as_str())
-                .collect::<BTreeSet<_>>();
-            let actual_names = sandbox
-                .attached_providers
-                .iter()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>();
-            let attachments_ok = expected_names == actual_names;
-            sandbox_checks.push(StatusCheck {
-                name: "attached-providers".to_string(),
-                ok: attachments_ok,
-                detail: if attachments_ok {
-                    "attached provider set matches the role".to_string()
-                } else {
-                    let missing = expected_names
-                        .difference(&actual_names)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let extra = actual_names
-                        .difference(&expected_names)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("missing: [{missing}]; extra: [{extra}]")
-                },
-            });
-        }
-
-        sandbox_statuses.push(SandboxStatus {
-            id: sandbox.id.clone(),
-            name: sandbox.name.clone(),
-            image_identity: image_identity_status,
-            classification,
-            attached_providers: sandbox.attached_providers.clone(),
-            checks: sandbox_checks,
-        });
-    }
-
-    let ok = checks.iter().all(StatusCheck::is_ok)
-        && provider_statuses
-            .iter()
-            .all(|provider| provider.present && provider.identity.is_ok())
-        && sandbox_statuses
-            .iter()
-            .flat_map(|sandbox| sandbox.checks.iter())
-            .all(StatusCheck::is_ok);
-
-    Ok(StatusReport {
-        cli_version: actual_cli_version,
-        expected_cli_version: manifest.openshell_cli.version.clone(),
-        gateway_reachable,
-        manifest_digest,
-        host_state_present,
-        providers: provider_statuses,
-        sandboxes: sandbox_statuses,
-        checks,
-        ok,
-    })
-}
-
-impl StatusCheck {
-    fn is_ok(&self) -> bool {
-        self.ok
-    }
-}
-
-impl StatusReport {
-    pub fn human_readable(&self) -> String {
-        let mut output = String::from("ods status\n");
-        output.push_str(if self.ok {
-            "Status: ok\nNext action: No action required.\n"
-        } else {
-            "Status: failed\nNext action: Review the failed detail, then run \"ods t1 verify --role default\"; do not adopt or mutate foreign sandboxes.\n"
-        });
-        output.push_str("\nDetail:\n");
-        output.push_str(&format!(
-            "OpenShell CLI: {} (expected {}) [{}]\n",
-            self.cli_version,
-            self.expected_cli_version,
-            if self.cli_version == self.expected_cli_version {
-                "ok"
-            } else {
-                "failed"
-            }
-        ));
-        output.push_str(&format!(
-            "Gateway: {}\n",
-            if self.gateway_reachable {
-                "reachable"
-            } else {
-                "unreachable"
-            }
-        ));
-        output.push_str(&format!("Manifest digest: {}\n", self.manifest_digest));
-        output.push_str(&format!(
-            "Host state: {}\n",
-            if self.host_state_present {
-                "present"
-            } else {
-                "absent"
-            }
-        ));
-        output.push_str("Providers:\n");
-        for provider in &self.providers {
-            output.push_str(&format!(
-                "- {} [{}] {}\n",
-                provider.id,
-                if provider.present && provider.identity.is_ok() {
-                    "ok"
-                } else {
-                    "failed"
-                },
-                provider.detail
-            ));
-        }
-        output.push_str("Sandboxes:\n");
-        for sandbox in &self.sandboxes {
-            output.push_str(&format!(
-                "- {} [{}] {} (image identity {})\n",
-                sandbox.name,
-                sandbox.id,
-                sandbox.classification.label(),
-                sandbox.image_identity.label()
-            ));
-            if !sandbox.attached_providers.is_empty() {
-                output.push_str(&format!(
-                    "  attached providers: {}\n",
-                    sandbox.attached_providers.join(", ")
-                ));
-            }
-            for check in &sandbox.checks {
-                output.push_str(&format!(
-                    "  {}: [{}] {}\n",
-                    check.name,
-                    if check.ok { "ok" } else { "failed" },
-                    check.detail
-                ));
-            }
-        }
-        output.push_str("Checks:\n");
-        for check in &self.checks {
-            output.push_str(&format!(
-                "- {}: [{}] {}\n",
-                check.name,
-                if check.ok { "ok" } else { "failed" },
-                check.detail
-            ));
-        }
-        output
-    }
 }

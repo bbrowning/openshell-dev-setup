@@ -34,16 +34,12 @@ pub enum CatalogError {
     Git { message: String },
 }
 
-impl From<crate::profile::ProfileError> for CatalogError {
-    fn from(error: crate::profile::ProfileError) -> Self {
+impl From<crate::checkout::CheckoutError> for CatalogError {
+    fn from(error: crate::checkout::CheckoutError) -> Self {
         match error {
-            crate::profile::ProfileError::Io(error) => Self::Io(error),
-            crate::profile::ProfileError::Store(error) => Self::Validation {
-                message: error.to_string(),
-            },
-            crate::profile::ProfileError::Manifest(error) => Self::Manifest(error),
-            crate::profile::ProfileError::Validation { message } => Self::Validation { message },
-            crate::profile::ProfileError::Git { message } => Self::Git { message },
+            crate::checkout::CheckoutError::Io(error) => Self::Io(error),
+            crate::checkout::CheckoutError::Validation { message } => Self::Validation { message },
+            crate::checkout::CheckoutError::Git { message } => Self::Git { message },
         }
     }
 }
@@ -131,7 +127,7 @@ impl CatalogManifest {
             ));
         }
         let value = serde_json::to_value(self)?;
-        crate::manifest::validate_tier1_json_strings(&value).map_err(template_manifest_error)?;
+        crate::manifest::validate_json_strings(&value).map_err(template_manifest_error)?;
         Ok(())
     }
 
@@ -172,25 +168,24 @@ fn validate_template(
     template: &SandboxTemplate,
     repository_root: &Path,
 ) -> Result<(), CatalogError> {
-    crate::manifest::Manifest::validate_openshell_cli(&template.openshell_cli)
+    crate::manifest::validate_openshell_cli(&template.openshell_cli)
         .map_err(template_manifest_error)?;
-    crate::manifest::Manifest::validate_image(&template.image).map_err(template_manifest_error)?;
-    crate::manifest::Manifest::validate_resources(&template.resources)
+    crate::manifest::validate_image(&template.image).map_err(template_manifest_error)?;
+    crate::manifest::validate_resources(&template.resources).map_err(template_manifest_error)?;
+    crate::manifest::validate_policy_artifact(&template.base_policy, repository_root)
         .map_err(template_manifest_error)?;
-    crate::manifest::Manifest::validate_policy_artifact(&template.base_policy, repository_root)
-        .map_err(template_manifest_error)?;
-    crate::manifest::Manifest::validate_policy_artifact(&template.policy, repository_root)
+    crate::manifest::validate_policy_artifact(&template.policy, repository_root)
         .map_err(template_manifest_error)?;
 
     let placeholders = crate::manifest::validate_host_substitutions(&template.host_substitutions)
         .map_err(template_manifest_error)?;
 
-    crate::manifest::Manifest::validate_guest_file(&template.guest_adapter, repository_root)
+    crate::manifest::validate_guest_file(&template.guest_adapter, repository_root)
         .map_err(template_manifest_error)?;
     let mut destinations = BTreeSet::new();
     destinations.insert(template.guest_adapter.destination.as_ref());
     for guest_file in &template.guest_files {
-        crate::manifest::Manifest::validate_guest_file(guest_file, repository_root)
+        crate::manifest::validate_guest_file(guest_file, repository_root)
             .map_err(template_manifest_error)?;
         if !destinations.insert(guest_file.destination.as_ref()) {
             return invalid(format!(
@@ -237,7 +232,7 @@ fn validate_template(
             crate::manifest::validate_endpoint_substitution(endpoint, &placeholders)
                 .map_err(template_manifest_error)?;
         }
-        crate::manifest::Manifest::validate_provider(provider, repository_root)
+        crate::manifest::validate_provider(provider, repository_root)
             .map_err(template_manifest_error)?;
     }
 
@@ -309,11 +304,11 @@ impl CatalogRecord {
     }
 
     fn validate(&self) -> Result<(), CatalogError> {
-        crate::profile::validate_https_source(&self.source)?;
-        crate::profile::validate_git_ref(&self.git_ref)?;
-        crate::profile::validate_commit(&self.commit)?;
+        crate::checkout::validate_https_source(&self.source)?;
+        crate::checkout::validate_git_ref(&self.git_ref)?;
+        crate::checkout::validate_commit(&self.commit)?;
         if let Some(path) = &self.path {
-            crate::profile::validate_relative_path(path, "catalog path")?;
+            crate::checkout::validate_relative_path(path, "catalog path")?;
         }
         Ok(())
     }
@@ -343,13 +338,13 @@ impl CatalogStore {
         if !config_directory.exists() {
             return Ok(Self::default());
         }
-        crate::profile::require_directory_mode(&config_directory, 0o700, "ods config directory")?;
+        crate::checkout::require_directory_mode(&config_directory, 0o700, "ods config directory")?;
 
         let store_path = config_directory.join(REGISTRY_FILE_NAME);
         if !store_path.exists() {
             return Ok(Self::default());
         }
-        crate::profile::require_regular_file_mode(&store_path, 0o600, REGISTRY_FILE_NAME)?;
+        crate::checkout::require_regular_file_mode(&store_path, 0o600, REGISTRY_FILE_NAME)?;
         let store: Self = serde_yaml::from_str(&fs::read_to_string(store_path)?)?;
         store.validate(home)?;
         Ok(store)
@@ -384,10 +379,10 @@ impl CatalogStore {
 
     fn save(&self, home: &Path) -> Result<(), CatalogError> {
         let config_directory = home.join(".config/ods");
-        crate::profile::ensure_directory_mode(&config_directory, 0o700, "ods config directory")?;
+        crate::checkout::ensure_directory_mode(&config_directory, 0o700, "ods config directory")?;
         let store_path = config_directory.join(REGISTRY_FILE_NAME);
         if store_path.exists() {
-            crate::profile::require_regular_file_mode(&store_path, 0o600, REGISTRY_FILE_NAME)?;
+            crate::checkout::require_regular_file_mode(&store_path, 0o600, REGISTRY_FILE_NAME)?;
         }
 
         let text = serde_yaml::to_string(self)?;
@@ -414,7 +409,7 @@ impl CatalogStore {
         }
 
         for (alias, record) in &self.catalogs {
-            crate::profile::validate_alias(alias, "catalog alias")?;
+            crate::checkout::validate_alias(alias, "catalog alias")?;
             record.validate()?;
             let catalog = self.resolve(home, alias)?;
             if catalog.record.as_ref() != Some(record) {
@@ -447,8 +442,8 @@ fn is_commit_sha(value: &str) -> bool {
 fn clone_at_ref(source: &str, git_ref: &str, checkout: &Path) -> Result<(), CatalogError> {
     if is_commit_sha(git_ref) {
         // `git clone --branch` cannot resolve a raw commit; fetch it detached instead.
-        crate::profile::run_git(&["init", "--quiet", &checkout.to_string_lossy()])?;
-        crate::profile::run_git(&[
+        crate::checkout::run_git(&["init", "--quiet", &checkout.to_string_lossy()])?;
+        crate::checkout::run_git(&[
             "-C",
             &checkout.to_string_lossy(),
             "remote",
@@ -456,7 +451,7 @@ fn clone_at_ref(source: &str, git_ref: &str, checkout: &Path) -> Result<(), Cata
             "origin",
             source,
         ])?;
-        crate::profile::run_git(&[
+        crate::checkout::run_git(&[
             "-C",
             &checkout.to_string_lossy(),
             "fetch",
@@ -466,7 +461,7 @@ fn clone_at_ref(source: &str, git_ref: &str, checkout: &Path) -> Result<(), Cata
             "origin",
             git_ref,
         ])?;
-        crate::profile::run_git(&[
+        crate::checkout::run_git(&[
             "-C",
             &checkout.to_string_lossy(),
             "checkout",
@@ -477,7 +472,7 @@ fn clone_at_ref(source: &str, git_ref: &str, checkout: &Path) -> Result<(), Cata
         return Ok(());
     }
 
-    crate::profile::run_git(&[
+    crate::checkout::run_git(&[
         "clone",
         "--quiet",
         "--branch",
@@ -496,19 +491,19 @@ pub fn install(
     catalog_path: Option<&str>,
     alias: &str,
 ) -> Result<InstalledCatalog, CatalogError> {
-    crate::profile::validate_https_source(source)?;
-    crate::profile::validate_git_ref(git_ref)?;
+    crate::checkout::validate_https_source(source)?;
+    crate::checkout::validate_git_ref(git_ref)?;
     if let Some(path) = catalog_path {
-        crate::profile::validate_relative_path(path, "catalog path")?;
+        crate::checkout::validate_relative_path(path, "catalog path")?;
     }
-    crate::profile::validate_alias(alias, "catalog alias")?;
+    crate::checkout::validate_alias(alias, "catalog alias")?;
 
     let checkout_parent = tempfile::tempdir()?;
     let checkout = checkout_parent.path().join("checkout");
     clone_at_ref(source, git_ref, &checkout)?;
     let commit =
-        crate::profile::run_git(&["-C", &checkout.to_string_lossy(), "rev-parse", "HEAD"])?;
-    crate::profile::validate_commit(&commit)?;
+        crate::checkout::run_git(&["-C", &checkout.to_string_lossy(), "rev-parse", "HEAD"])?;
+    crate::checkout::validate_commit(&commit)?;
 
     install_from_checkout(
         home,
@@ -530,21 +525,21 @@ pub fn install_from_checkout(
     catalog_path: Option<&str>,
     alias: &str,
 ) -> Result<InstalledCatalog, CatalogError> {
-    crate::profile::validate_https_source(source)?;
-    crate::profile::validate_git_ref(git_ref)?;
-    crate::profile::validate_commit(commit)?;
+    crate::checkout::validate_https_source(source)?;
+    crate::checkout::validate_git_ref(git_ref)?;
+    crate::checkout::validate_commit(commit)?;
     if let Some(path) = catalog_path {
-        crate::profile::validate_relative_path(path, "catalog path")?;
+        crate::checkout::validate_relative_path(path, "catalog path")?;
     }
-    crate::profile::validate_alias(alias, "catalog alias")?;
+    crate::checkout::validate_alias(alias, "catalog alias")?;
 
     let mut store = CatalogStore::load(home)?;
-    let catalog_root = crate::profile::checkout_root(checkout, catalog_path, "catalog path")?;
+    let catalog_root = crate::checkout::checkout_root(checkout, catalog_path, "catalog path")?;
     let manifest = load_catalog_manifest(&catalog_root)?;
     let catalog_digest = manifest.catalog_digest()?;
     let destination = catalog_root_path(home, &catalog_digest);
     let catalogs_directory = home.join(".local/share/ods/catalogs");
-    crate::profile::ensure_directory_mode(&catalogs_directory, 0o700, "ODS catalogs directory")?;
+    crate::checkout::ensure_directory_mode(&catalogs_directory, 0o700, "ODS catalogs directory")?;
 
     if destination.exists() {
         let existing = load_catalog_manifest(&destination)?;
@@ -554,7 +549,7 @@ pub fn install_from_checkout(
     } else {
         let staging = tempfile::tempdir_in(&catalogs_directory)?;
         let staged_catalog = staging.path().join("catalog");
-        crate::profile::copy_profile(&catalog_root, &staged_catalog, "catalog")?;
+        crate::checkout::copy_checkout(&catalog_root, &staged_catalog, "catalog")?;
         fs::rename(&staged_catalog, &destination)?;
     }
 

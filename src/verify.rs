@@ -7,7 +7,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    manifest::{GuestFile, GuestPath, Manifest, ManifestError, Provider},
+    manifest::{GuestFile, GuestPath, ManifestError, Provider},
     plan,
     status::{self, OpenShellAdapter},
 };
@@ -37,10 +37,10 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, VerificationError> {
 }
 
 pub(crate) fn read_mise_config(
-    manifest: &Manifest,
+    template: &crate::catalog::SandboxTemplate,
     repository_root: &Path,
 ) -> Result<MiseConfig, VerificationError> {
-    let config_path = manifest
+    let config_path = template
         .guest_files
         .iter()
         .find(|file| file.destination.as_ref() == "/sandbox/.config/mise/config.toml")
@@ -246,9 +246,10 @@ pub(crate) struct GuestFileProbe {
 pub(crate) fn probe_guest_files(
     adapter: &dyn OpenShellAdapter,
     sandbox_name: &str,
-    manifest: &Manifest,
+    template: &crate::catalog::SandboxTemplate,
 ) -> Vec<GuestFileProbe> {
-    let all_files = manifest.all_guest_files();
+    let all_files =
+        crate::manifest::all_guest_files(&template.guest_adapter, &template.guest_files);
 
     all_files
         .into_iter()

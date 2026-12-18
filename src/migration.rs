@@ -10,7 +10,6 @@ use crate::{
     host_state::TransactionPhase,
     manifest::{Digest, GuestPath},
     status::{GatewaySandbox, GuestChecksum, GuestInventoryMetadata, OpenShellAdapter},
-    tier1::{Tier1State, Tier1StateStore, Tier1TemplateManifest},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha256Digest, Sha256};
@@ -24,9 +23,9 @@ pub enum MigrationError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("tier1 migration is invalid: {message}")]
+    #[error("backup migration is invalid: {message}")]
     Validation { message: String },
-    #[error("tier1 source backup is invalid: {message}")]
+    #[error("source backup is invalid: {message}")]
     BackupValidation { message: String },
 }
 
@@ -160,27 +159,16 @@ struct RestorePlanHashInput<'a> {
     collisions: &'a [String],
 }
 
-pub fn source_backup(
+pub(crate) fn source_backup(
     home: &Path,
     source_instance_id: &str,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<SourceBackup, MigrationError> {
-    source_backup_for_root(home, BackupRoot::LegacyTier1, source_instance_id, adapter)
-        .map_err(as_backup_validation)
-}
-
-pub(crate) fn source_backup_for_root(
-    home: &Path,
-    root: BackupRoot,
-    source_instance_id: &str,
-    adapter: &dyn OpenShellAdapter,
-) -> Result<SourceBackup, MigrationError> {
-    source_backup_inner(home, root, source_instance_id, adapter).map_err(as_backup_validation)
+    source_backup_inner(home, source_instance_id, adapter).map_err(as_backup_validation)
 }
 
 fn source_backup_inner(
     home: &Path,
-    root: BackupRoot,
     source_instance_id: &str,
     adapter: &dyn OpenShellAdapter,
 ) -> Result<SourceBackup, MigrationError> {
@@ -196,7 +184,7 @@ fn source_backup_inner(
     let source = require_exact_sandbox(&initial_summaries, source_instance_id)?.clone();
     adapter.sync_guest(source_instance_id)?;
 
-    let backup_root = ensure_backup_root(home, root)?;
+    let backup_root = ensure_backup_root(home)?;
     let staging = tempfile::tempdir_in(&backup_root)?;
     let first_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 1)?;
     let second_pass = stream_inventory_pass(adapter, source_instance_id, staging.path(), 2)?;
@@ -372,17 +360,6 @@ fn verify_source_backup_inner(
     Ok(manifest)
 }
 
-pub fn restore_preflight(
-    repository_root: &Path,
-    home: &Path,
-    backup_id: &str,
-    target_name: &str,
-    adapter: &dyn OpenShellAdapter,
-) -> Result<RestorePreflightPlan, MigrationError> {
-    let plan = restore_plan(repository_root, home, backup_id, target_name, adapter)?;
-    Ok(preflight_view(&plan))
-}
-
 pub(crate) fn preflight_view(plan: &RestorePlan) -> RestorePreflightPlan {
     RestorePreflightPlan {
         schema_version: plan.schema_version,
@@ -408,58 +385,6 @@ pub(crate) fn preflight_view(plan: &RestorePlan) -> RestorePreflightPlan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BackupRoot {
-    /// Legacy fixed tier1 backup root; `ods t1` keeps it until the
-    /// legacy-removal milestone.
-    LegacyTier1,
-    /// The generic backup root used by the catalog/sandbox surface.
-    Current,
-}
-
-impl BackupRoot {
-    fn components(self) -> &'static [&'static str] {
-        match self {
-            Self::LegacyTier1 => &[".local", "state", "ods", "backups", "tier1"],
-            Self::Current => &[".local", "state", "ods", "backups"],
-        }
-    }
-
-    fn root_error(self) -> &'static str {
-        match self {
-            Self::LegacyTier1 => "the fixed tier1 backup root must use mode 0700",
-            Self::Current => "the ods backup root must use mode 0700",
-        }
-    }
-
-    fn dir_error(self, display: &std::path::Path) -> String {
-        let display = display.display();
-        match self {
-            Self::LegacyTier1 => {
-                format!("fixed backup path '{display}' must be a directory, not a symlink")
-            }
-            Self::Current => {
-                format!("backup path '{display}' must be a directory, not a symlink")
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RestoreTargetKind {
-    Tier1,
-    Sandbox,
-}
-
-impl RestoreTargetKind {
-    fn backup_root(self) -> BackupRoot {
-        match self {
-            Self::Tier1 => BackupRoot::LegacyTier1,
-            Self::Sandbox => BackupRoot::Current,
-        }
-    }
-}
-
 /// A digest-pinned restore target, resolved from host state by the caller.
 /// Names never authorize the restore; the exact managed record and the
 /// digests it pins do.
@@ -474,80 +399,8 @@ pub(crate) struct RestorePlanTarget {
     pub manifest_digest: Option<Digest>,
     pub catalog_digest: Option<Digest>,
     pub managed_digests: BTreeMap<String, Digest>,
-    pub kind: RestoreTargetKind,
     pub preflight_heading: &'static str,
     pub restore_command: &'static str,
-}
-
-pub(crate) fn restore_plan(
-    repository_root: &Path,
-    home: &Path,
-    backup_id: &str,
-    target_name: &str,
-    adapter: &dyn OpenShellAdapter,
-) -> Result<RestorePlan, MigrationError> {
-    validate_backup_id(backup_id)?;
-    let state = Tier1StateStore::for_home(home)
-        .read()
-        .map_err(|error| MigrationError::Validation {
-            message: error.to_string(),
-        })?
-        .unwrap_or_else(Tier1State::empty);
-    let target = state
-        .find_by_name(target_name)
-        .map_err(|error| MigrationError::Validation {
-            message: error.to_string(),
-        })?
-        .clone();
-    if target.transaction_phase != TransactionPhase::Complete {
-        return invalid(format!(
-            "sandbox '{}' is in an incomplete transaction phase",
-            target.name
-        ));
-    }
-    let templates = Tier1TemplateManifest::load_transitional(repository_root).map_err(|error| {
-        MigrationError::Validation {
-            message: error.to_string(),
-        }
-    })?;
-    // Bind collision planning to the exact profile content the managed target was
-    // created from; a drifted profile must fail closed rather than report a
-    // collision set that does not describe the target.
-    let manifest_digest =
-        templates
-            .semantic_digest()
-            .map_err(|error| MigrationError::Validation {
-                message: format!("tier1 template manifest digest is unavailable: {error}"),
-            })?;
-    if manifest_digest != target.manifest_digest {
-        return invalid(format!(
-            "the profile at {} has manifest digest {manifest_digest}, but the managed record for '{}' was created from {}; rerun preflight from the profile content used at create time",
-            repository_root.display(),
-            target.name,
-            target.manifest_digest
-        ));
-    }
-    let managed_digests = managed_guest_digests(&templates.guest_adapter, &templates.guest_files);
-    restore_plan_for(
-        home,
-        backup_id,
-        adapter,
-        RestorePlanTarget {
-            managed_id: target.managed_id,
-            name: target.name,
-            gateway_name: target.gateway_name,
-            instance_id: target.instance_id,
-            transaction_phase: target.transaction_phase,
-            creation_plan_hash: target.plan_hash,
-            template_digest: target.template_digest,
-            manifest_digest: Some(manifest_digest),
-            catalog_digest: None,
-            managed_digests,
-            kind: RestoreTargetKind::Tier1,
-            preflight_heading: "ods tier1 preflight",
-            restore_command: "ods t1 restore",
-        },
-    )
 }
 
 pub(crate) fn restore_plan_for(
@@ -557,7 +410,7 @@ pub(crate) fn restore_plan_for(
     target: RestorePlanTarget,
 ) -> Result<RestorePlan, MigrationError> {
     validate_backup_id(backup_id)?;
-    let backup_root = ensure_backup_root(home, target.kind.backup_root())?;
+    let backup_root = ensure_backup_root(home)?;
     let backup_directory = backup_root.join(backup_id);
     let archive_path = backup_directory.join(BACKUP_ARCHIVE_NAME);
     let manifest_path = backup_directory.join(BACKUP_MANIFEST_NAME);
@@ -707,7 +560,6 @@ pub(crate) fn restore_plan_for(
         files: restore_files,
         symlinks: restore_symlinks,
         skipped_pinned,
-        target_kind: target.kind,
         preflight_heading: target.preflight_heading,
         restore_command: target.restore_command,
     })
@@ -810,7 +662,6 @@ pub(crate) struct RestorePlan {
     pub target_catalog_digest: Option<Digest>,
     pub target_template_digest: Digest,
     pub target_creation_plan_hash: Option<Digest>,
-    pub target_kind: RestoreTargetKind,
     pub preflight_heading: &'static str,
     pub restore_command: &'static str,
     pub review: Vec<RestoreReviewEntry>,
@@ -985,56 +836,28 @@ fn read_restore_target(
     home: &Path,
     plan: &RestorePlan,
 ) -> Result<RestoreTargetIdentity, MigrationError> {
-    match plan.target_kind {
-        RestoreTargetKind::Tier1 => {
-            let state = Tier1StateStore::for_home(home)
-                .read()
-                .map_err(|error| MigrationError::Validation {
-                    message: error.to_string(),
-                })?
-                .unwrap_or_else(Tier1State::empty);
-            let target = state
-                .sandboxes
-                .iter()
-                .find(|candidate| candidate.managed_id == plan.target_managed_id)
-                .ok_or_else(|| MigrationError::Validation {
-                    message: format!(
-                        "the managed restore target '{}' is no longer present in tier1 state",
-                        plan.target_managed_id
-                    ),
-                })?;
-            Ok(RestoreTargetIdentity {
-                name: target.name.clone(),
-                gateway_name: target.gateway_name.clone(),
-                instance_id: target.instance_id.clone(),
-                transaction_phase: target.transaction_phase,
-            })
-        }
-        RestoreTargetKind::Sandbox => {
-            let state = crate::sandbox::SandboxStateStore::for_home(home)
-                .read()
-                .map_err(|error| MigrationError::Validation {
-                    message: error.to_string(),
-                })?
-                .unwrap_or_else(crate::sandbox::SandboxState::empty);
-            let target = state
-                .sandboxes
-                .iter()
-                .find(|candidate| candidate.managed_id == plan.target_managed_id)
-                .ok_or_else(|| MigrationError::Validation {
-                    message: format!(
-                        "the managed restore target '{}' is no longer present in the sandbox state",
-                        plan.target_managed_id
-                    ),
-                })?;
-            Ok(RestoreTargetIdentity {
-                name: target.name.clone(),
-                gateway_name: target.gateway_name.clone(),
-                instance_id: target.instance_id.clone(),
-                transaction_phase: target.transaction_phase,
-            })
-        }
-    }
+    let state = crate::sandbox::SandboxStateStore::for_home(home)
+        .read()
+        .map_err(|error| MigrationError::Validation {
+            message: error.to_string(),
+        })?
+        .unwrap_or_else(crate::sandbox::SandboxState::empty);
+    let target = state
+        .sandboxes
+        .iter()
+        .find(|candidate| candidate.managed_id == plan.target_managed_id)
+        .ok_or_else(|| MigrationError::Validation {
+            message: format!(
+                "the managed restore target '{}' is no longer present in the sandbox state",
+                plan.target_managed_id
+            ),
+        })?;
+    Ok(RestoreTargetIdentity {
+        name: target.name.clone(),
+        gateway_name: target.gateway_name.clone(),
+        instance_id: target.instance_id.clone(),
+        transaction_phase: target.transaction_phase,
+    })
 }
 
 pub(crate) fn restore_apply(
@@ -1397,7 +1220,7 @@ fn as_backup_validation(error: MigrationError) -> MigrationError {
 
 impl SourceBackupManifest {
     pub fn human_readable(&self, archive_path: &Path) -> String {
-        let mut output = String::from("ods tier1 backup\n");
+        let mut output = String::from("ods sandbox backup\n");
         output.push_str("Status: verified\n");
         output.push_str("Mode: read-only source; target-independent host backup\n");
         output.push_str(&format!(
@@ -1430,14 +1253,14 @@ impl SourceBackupManifest {
     }
 }
 
-fn ensure_backup_root(home: &Path, root: BackupRoot) -> Result<std::path::PathBuf, MigrationError> {
+fn ensure_backup_root(home: &Path) -> Result<std::path::PathBuf, MigrationError> {
     let home_metadata = fs::symlink_metadata(home)?;
     if home_metadata.file_type().is_symlink() || !home_metadata.is_dir() {
         return invalid("HOME must be a directory, not a symlink");
     }
 
     let mut current = home.to_path_buf();
-    for component in root.components() {
+    for component in [".local", "state", "ods", "backups"] {
         current.push(component);
         match fs::symlink_metadata(&current) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1447,13 +1270,16 @@ fn ensure_backup_root(home: &Path, root: BackupRoot) -> Result<std::path::PathBu
             Err(error) => return Err(error.into()),
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return invalid(root.dir_error(&current));
+                    return invalid(format!(
+                        "backup path '{}' must be a directory, not a symlink",
+                        current.display()
+                    ));
                 }
             }
         }
     }
     if permission_mode(&current)? != 0o700 {
-        return invalid(root.root_error());
+        return invalid("the ods backup root must use mode 0700");
     }
 
     Ok(current)

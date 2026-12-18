@@ -1,5 +1,0 @@
-error: Failed to list profiles.
-Path: <HOME>/.config/ods/profiles.yaml
-Reason: profiles.yaml is missing, unreadable, or invalid
-Fix: fix profiles.yaml and rerun 'ods profile list'
-

@@ -14,10 +14,7 @@ use crate::host_state::{
     ApprovedRequest, BackupMetadata, HostStateError, HostStateStore, Provenance, ProviderIdentity,
     RestoreMetadata, Timestamp, TransactionPhase,
 };
-use crate::manifest::{
-    Digest, Manifest as LegacyManifest, ManifestError, PolicyArtifact, Role as LegacyRole,
-    RoleConfig as LegacyRoleConfig,
-};
+use crate::manifest::{Digest, ManifestError, PolicyArtifact, Provider};
 use crate::migration::{self, MigrationError};
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
@@ -309,7 +306,7 @@ impl SandboxRecord {
         validate_git_ref(&self.catalog_ref)?;
         validate_commit(&self.catalog_commit)?;
         if let Some(path) = &self.catalog_path {
-            crate::profile::validate_relative_path(path, "catalog path").map_err(|error| {
+            crate::checkout::validate_relative_path(path, "catalog path").map_err(|error| {
                 SandboxError::State {
                     message: format!("sandbox has an invalid catalog path: {error}"),
                 }
@@ -408,10 +405,10 @@ impl SandboxStateStore {
                 })
                 .transpose(),
             1 => invalid_state(
-                "sandbox state uses schema v1; this ods requires schema v3 state. The legacy fixed-role implementation was removed; the one-time 'ods migrate' rewrite lands in a later milestone",
+                "sandbox state uses schema v1; this ods requires schema v3 state. The pre-catalog implementation and the one-time 'ods migrate' command were removed; recreate the sandbox from an installed catalog, or restore from a backup",
             ),
             2 => invalid_state(
-                "sandbox state uses schema v2; this ods requires schema v3 state. The one-time 'ods migrate' rewrite lands in a later milestone; the legacy 'ods t1' commands still read schema v2 state",
+                "sandbox state uses schema v2; this ods requires schema v3 state. The pre-catalog state format and the one-time 'ods migrate' command were removed; recreate the sandbox from an installed catalog, or restore from a backup",
             ),
             version => invalid_state(format!(
                 "unsupported sandbox state schema version {version}"
@@ -569,7 +566,6 @@ pub struct SandboxCreationPlan {
     pub catalog_digest: Digest,
     pub commands: Vec<PlanCommand>,
     pub plan_hash: Digest,
-    pub execution_manifest: LegacyManifest,
 }
 
 impl SandboxCreationPlan {
@@ -581,14 +577,9 @@ impl SandboxCreationPlan {
         logical_name: &str,
         gateway_name: &str,
     ) -> Result<Self, SandboxError> {
-        let execution_manifest =
-            execution_manifest(manifest, template_name, gateway_name, repository_root)?;
-        let legacy_plan = plan::render_prevalidated(
-            repository_root,
-            &execution_manifest,
-            LegacyRole::Default,
-            host_config,
-        )?;
+        let template = manifest.template(template_name)?;
+        let legacy_plan =
+            plan::render_prevalidated(repository_root, template, gateway_name, host_config)?;
         let template_digest = manifest.template_digest(template_name)?;
         let catalog_digest = manifest.catalog_digest()?;
         let input = SandboxCreationPlanHashInput {
@@ -609,44 +600,10 @@ impl SandboxCreationPlan {
             template_name: template_name.to_string(),
             template_digest,
             catalog_digest,
-            commands: legacy_plan.commands.clone(),
+            commands: legacy_plan.commands,
             plan_hash: Digest::from_sha256_bytes(&canonical),
-            execution_manifest,
         })
     }
-}
-
-/// Synthesize the single-role legacy execution manifest the plan and verification
-/// layers consume from a self-contained schema-v3 template entry.
-fn execution_manifest(
-    manifest: &CatalogManifest,
-    template_name: &str,
-    gateway_name: &str,
-    repository_root: &Path,
-) -> Result<LegacyManifest, SandboxError> {
-    let template = manifest.template(template_name)?;
-    let role = LegacyRoleConfig {
-        role: LegacyRole::Default,
-        physical_name_template: gateway_name.to_string(),
-        deletion_policy: crate::manifest::DeletionPolicy::Never,
-        policy: Some(template.policy.clone()),
-        policy_variant: None,
-        providers: template.providers.clone(),
-    };
-    let execution = LegacyManifest {
-        schema_version: 1,
-        openshell_cli: template.openshell_cli.clone(),
-        image: template.image.clone(),
-        resources: template.resources.clone(),
-        base_policy: template.base_policy.clone(),
-        guest_adapter: template.guest_adapter.clone(),
-        guest_files: template.guest_files.clone(),
-        host_substitutions: template.host_substitutions.clone(),
-        policy_variants: Vec::new(),
-        roles: vec![role],
-    };
-    execution.validate_single_role_profile(repository_root, LegacyRole::Default)?;
-    Ok(execution)
 }
 
 /// Fail-closed instruction for missing or mismatching installed catalog content
@@ -946,7 +903,7 @@ pub fn create(
     let mut instance_id = None;
     let context = ExecutionContext {
         repository_root: &repository_root,
-        manifest: &plan.execution_manifest,
+        template,
         host_config,
     };
     for command in &plan.commands {
@@ -1001,9 +958,9 @@ pub fn create(
                 template_name: plan.template_name.clone(),
                 template_digest: plan.template_digest.clone(),
                 plan_hash: Some(plan.plan_hash.clone()),
-                resolved_image_digest: plan.execution_manifest.image.index_digest.clone(),
+                resolved_image_digest: template.image.index_digest.clone(),
                 provider_identities: expected_provider_identities(
-                    &plan,
+                    template,
                     &repository_root,
                     host_config,
                 )?,
@@ -1023,12 +980,7 @@ pub fn create(
             validate_gateway_summaries(&summaries)?;
             exact_gateway(&summaries, current_instance_id, &gateway_name)?;
         }
-        if provider_setup_already_present(
-            command,
-            &plan.execution_manifest,
-            LegacyRole::Default,
-            &verified_provider_ids,
-        ) {
+        if provider_setup_already_present(command, &template.providers, &verified_provider_ids) {
             continue;
         }
         executor.execute(command, context)?;
@@ -1040,7 +992,7 @@ pub fn create(
     let summaries = adapter.list_sandboxes()?;
     validate_gateway_summaries(&summaries)?;
     let summary = exact_gateway(&summaries, &instance_id, &gateway_name)?;
-    let expected_providers = expected_provider_names(&plan.execution_manifest)?;
+    let expected_providers = expected_provider_names(template);
     if summary.attached_providers.iter().collect::<BTreeSet<_>>()
         != expected_providers.iter().collect::<BTreeSet<_>>()
     {
@@ -1150,16 +1102,12 @@ pub fn reconcile(
             "sandbox creation plan does not match the pinned catalog template",
         );
     }
-    let policy = &manifest.template(&sandbox.template_name)?.policy;
+    let template = manifest.template(&sandbox.template_name)?;
+    let policy = &template.policy;
     let policy_needs_reconciliation =
         policy_needs_reconciliation(&repository_root, adapter, &sandbox.gateway_name, policy)?;
-    let guest_files = guest_file_reconciliations(
-        &repository_root,
-        adapter,
-        &creation_plan.execution_manifest,
-        &sandbox.gateway_name,
-    )?;
-    let expected_providers = expected_provider_names(&creation_plan.execution_manifest)?;
+    let guest_files = guest_file_reconciliations(adapter, template, &sandbox.gateway_name)?;
+    let expected_providers = expected_provider_names(template);
     let attached_providers = summaries
         .iter()
         .find(|summary| summary.id == sandbox.instance_id)
@@ -1235,7 +1183,7 @@ pub fn reconcile(
 
     let context = ExecutionContext {
         repository_root: &repository_root,
-        manifest: &creation_plan.execution_manifest,
+        template,
         host_config,
     };
     for command in &reconciliation_plan.commands {
@@ -1351,12 +1299,7 @@ pub fn backup(
     let summaries = adapter.list_sandboxes()?;
     validate_gateway_summaries(&summaries)?;
     exact_gateway(&summaries, &source_instance_id, &source_gateway_name)?;
-    let backup = migration::source_backup_for_root(
-        home,
-        migration::BackupRoot::Current,
-        &source_instance_id,
-        adapter,
-    )?;
+    let backup = migration::source_backup(home, &source_instance_id, adapter)?;
 
     if let Some(managed_id) = managed_sandbox
         .as_ref()
@@ -1430,7 +1373,6 @@ fn restore_plan_for_target(
             manifest_digest: None,
             catalog_digest: Some(record.catalog_digest),
             managed_digests,
-            kind: migration::RestoreTargetKind::Sandbox,
             preflight_heading: "ods sandbox preflight",
             restore_command: "ods sandbox restore",
         },
@@ -1914,37 +1856,23 @@ fn validate_instance_id(value: &str) -> Result<(), SandboxError> {
 
 pub(crate) fn provider_setup_already_present(
     command: &PlanCommand,
-    manifest: &LegacyManifest,
-    role: LegacyRole,
+    providers: &[Provider],
     verified_provider_ids: &BTreeSet<String>,
 ) -> bool {
-    let Some(role_config) = manifest
-        .roles
-        .iter()
-        .find(|role_config| role_config.role == role)
-    else {
-        return false;
-    };
-
     match command {
-        PlanCommand::RenderProviderProfile { source, .. } => {
-            role_config.providers.iter().any(|provider| {
-                verified_provider_ids.contains(&provider.id)
-                    && provider.source.as_str() == source.as_str()
-            })
-        }
+        PlanCommand::RenderProviderProfile { source, .. } => providers.iter().any(|provider| {
+            verified_provider_ids.contains(&provider.id)
+                && provider.source.as_str() == source.as_str()
+        }),
         PlanCommand::ProfileLint { profile_hash, .. }
-        | PlanCommand::ProfileImport { profile_hash, .. } => {
-            role_config.providers.iter().any(|provider| {
-                verified_provider_ids.contains(&provider.id)
-                    && provider.profile_hash == *profile_hash
-            })
-        }
+        | PlanCommand::ProfileImport { profile_hash, .. } => providers.iter().any(|provider| {
+            verified_provider_ids.contains(&provider.id) && provider.profile_hash == *profile_hash
+        }),
         PlanCommand::ProviderCreate {
             name,
             provider_type,
             ..
-        } => role_config.providers.iter().any(|provider| {
+        } => providers.iter().any(|provider| {
             verified_provider_ids.contains(&provider.id)
                 && provider.provider_name == *name
                 && provider.provider_type == *provider_type
@@ -1972,11 +1900,9 @@ fn verified_provider_ids(
         }
     }
 
-    let execution_manifest =
-        execution_manifest(manifest, template_name, "unused-name", repository_root)?;
     let provider_statuses = crate::status::provider_statuses(
         repository_root,
-        &execution_manifest,
+        template,
         host_config,
         &gateway_providers,
         adapter,
@@ -2008,37 +1934,17 @@ fn verified_provider_ids(
     Ok(verified)
 }
 
-fn expected_provider_names(manifest: &LegacyManifest) -> Result<BTreeSet<String>, SandboxError> {
-    let role = manifest
-        .roles
-        .iter()
-        .find(|role| role.role == LegacyRole::Default)
-        .ok_or_else(|| SandboxError::Validation {
-            message: "template execution manifest has no role".to_string(),
-        })?;
-    Ok(verify::provider_names(&role.providers))
+fn expected_provider_names(template: &crate::catalog::SandboxTemplate) -> BTreeSet<String> {
+    verify::provider_names(&template.providers)
 }
 
 fn expected_provider_identities(
-    plan: &SandboxCreationPlan,
+    template: &crate::catalog::SandboxTemplate,
     repository_root: &Path,
     host_config: &HostConfig,
 ) -> Result<Vec<ProviderIdentity>, SandboxError> {
-    let role = plan
-        .execution_manifest
-        .roles
-        .iter()
-        .find(|role| role.role == LegacyRole::Default)
-        .ok_or_else(|| SandboxError::Validation {
-            message: "template execution manifest has no role".to_string(),
-        })?;
-    plan::rendered_provider_identities(
-        repository_root,
-        &plan.execution_manifest,
-        &role.providers,
-        host_config,
-    )
-    .map_err(SandboxError::Plan)
+    plan::rendered_provider_identities(repository_root, template, &template.providers, host_config)
+        .map_err(SandboxError::Plan)
 }
 
 fn policy_needs_reconciliation(
@@ -2055,12 +1961,11 @@ fn policy_needs_reconciliation(
 }
 
 fn guest_file_reconciliations(
-    repository_root: &Path,
     adapter: &dyn OpenShellAdapter,
-    manifest: &LegacyManifest,
+    template: &crate::catalog::SandboxTemplate,
     gateway_name: &str,
 ) -> Result<Vec<GuestFileReconciliation>, SandboxError> {
-    let files = manifest.all_guest_files();
+    let files = crate::manifest::all_guest_files(&template.guest_adapter, &template.guest_files);
     let mut reconciliations = Vec::new();
     for file in files {
         let actual_hash = adapter.read_guest_file_hash(gateway_name, &file.destination);
@@ -2091,7 +1996,6 @@ fn guest_file_reconciliations(
             needs_mode,
         });
     }
-    let _ = repository_root;
     Ok(reconciliations)
 }
 
@@ -2161,19 +2065,19 @@ fn verify_sandbox(
     push_state_check(
         &mut checks,
         "resolved-image",
-        sandbox.resolved_image_digest == plan.execution_manifest.image.index_digest,
-        format!("expected {}", plan.execution_manifest.image.index_digest),
+        sandbox.resolved_image_digest == template.image.index_digest,
+        format!("expected {}", template.image.index_digest),
     );
 
     let expected_provider_identities =
-        expected_provider_identities(&plan, repository_root, host_config)?;
+        expected_provider_identities(template, repository_root, host_config)?;
     push_state_check(
         &mut checks,
         "provider-identity",
         sandbox.provider_identities == expected_provider_identities,
         "provider identities match the pinned catalog template".to_string(),
     );
-    let expected_providers = expected_provider_names(&plan.execution_manifest)?;
+    let expected_providers = expected_provider_names(template);
     let actual_providers = summary
         .attached_providers
         .iter()
@@ -2234,16 +2138,11 @@ fn verify_sandbox(
         &sandbox.gateway_name,
         &mut checks,
     )?;
-    verify_guest_files(
-        adapter,
-        &plan.execution_manifest,
-        &sandbox.gateway_name,
-        &mut checks,
-    );
+    verify_guest_files(adapter, template, &sandbox.gateway_name, &mut checks);
     verify_tools(
         repository_root,
         adapter,
-        &plan.execution_manifest,
+        template,
         &sandbox.gateway_name,
         &mut checks,
     )?;
@@ -2307,7 +2206,8 @@ fn verify_policy(
     gateway_name: &str,
     checks: &mut Vec<SandboxVerificationCheck>,
 ) -> Result<(), SandboxError> {
-    let policy = &manifest.template(template_name)?.policy;
+    let template = manifest.template(template_name)?;
+    let policy = &template.policy;
     let expected_path = policy.source.as_ref().trim_start_matches("repo://");
     let expected_text = fs::read_to_string(repository_root.join(expected_path))?;
     let expected_hash = crate::manifest::policy_semantic_hash_text(&expected_text)?;
@@ -2330,12 +2230,7 @@ fn verify_policy(
     }
 
     let expected_names = network_policy_names(&expected_text)?;
-    let provider_names = expected_provider_names(&execution_manifest(
-        manifest,
-        template_name,
-        gateway_name,
-        repository_root,
-    )?)?;
+    let provider_names = expected_provider_names(template);
     let mut expected_effective_names = expected_names;
     for provider in provider_names {
         expected_effective_names.insert(verify::provider_policy_key(&provider));
@@ -2374,11 +2269,11 @@ fn verify_policy(
 
 fn verify_guest_files(
     adapter: &dyn OpenShellAdapter,
-    manifest: &LegacyManifest,
+    template: &crate::catalog::SandboxTemplate,
     gateway_name: &str,
     checks: &mut Vec<SandboxVerificationCheck>,
 ) {
-    for probe in verify::probe_guest_files(adapter, gateway_name, manifest) {
+    for probe in verify::probe_guest_files(adapter, gateway_name, template) {
         let file = probe.file;
         let hash_result = probe.hash;
         let mode_result = probe.mode;
@@ -2413,11 +2308,11 @@ fn verify_guest_files(
 fn verify_tools(
     repository_root: &Path,
     adapter: &dyn OpenShellAdapter,
-    manifest: &LegacyManifest,
+    template: &crate::catalog::SandboxTemplate,
     gateway_name: &str,
     checks: &mut Vec<SandboxVerificationCheck>,
 ) -> Result<(), SandboxError> {
-    let config = verify::read_mise_config(manifest, repository_root).map_err(verification_error)?;
+    let config = verify::read_mise_config(template, repository_root).map_err(verification_error)?;
     let actual_tools =
         match verify::read_mise_tools(adapter, gateway_name).map_err(verification_error)? {
             Ok(tools) => Some(tools),
@@ -2460,19 +2355,19 @@ fn managed_id_from_instance_id(instance_id: &str) -> String {
 }
 
 fn validate_catalog_source(value: &str) -> Result<(), SandboxError> {
-    crate::profile::validate_https_source(value).map_err(|error| SandboxError::State {
+    crate::checkout::validate_https_source(value).map_err(|error| SandboxError::State {
         message: format!("sandbox has an invalid catalog source: {error}"),
     })
 }
 
 fn validate_git_ref(value: &str) -> Result<(), SandboxError> {
-    crate::profile::validate_git_ref(value).map_err(|error| SandboxError::State {
+    crate::checkout::validate_git_ref(value).map_err(|error| SandboxError::State {
         message: format!("sandbox has an invalid catalog ref: {error}"),
     })
 }
 
 fn validate_commit(value: &str) -> Result<(), SandboxError> {
-    crate::profile::validate_commit(value).map_err(|error| SandboxError::State {
+    crate::checkout::validate_commit(value).map_err(|error| SandboxError::State {
         message: format!("sandbox has an invalid catalog commit: {error}"),
     })
 }

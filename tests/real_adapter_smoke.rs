@@ -1,70 +1,18 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 use ods::{
+    catalog::{DeletionPolicy, SandboxTemplate},
     execution::{ExecutionContext, ExecutionOutcome, PlanExecutor},
-    manifest::Digest,
-    manifest::GuestPath,
-    manifest::Manifest,
-    plan::{HostConfig, PlanCommand},
-    status::{
-        self, GuestChecksum, ImageIdentityStatus, OpenShellAdapter, ProviderIdentityStatus,
-        RealOpenShell,
+    manifest::{
+        Architecture, Digest, GuestFile, GuestPath, Image, OpenShellCli, PlatformDigest,
+        PolicyArtifact, RepoArtifact, Resources,
     },
+    plan::{HostConfig, PlanCommand},
+    status::{GuestChecksum, OpenShellAdapter, RealOpenShell},
 };
 
 const REPOSITORY_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const LLM_HOST: &str = "llm.internal.example.test";
-
-#[test]
-fn real_adapter_preflight_is_read_only_and_verifies_profile_identity() {
-    let home = tempfile::tempdir().expect("temporary home");
-    let repository_root = PathBuf::from(REPOSITORY_ROOT);
-    let manifest = Manifest::load(&repository_root).expect("repository manifest");
-    let host_config = HostConfig::new(LLM_HOST).expect("host config");
-    let executable = repository_root.join("tests/fixtures/openshell");
-    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
-
-    let report = status::run_with_manifest(
-        &repository_root,
-        &manifest,
-        &host_config,
-        home.path(),
-        &adapter,
-    )
-    .expect("status report");
-    let repeated_report = status::run_with_manifest(
-        &repository_root,
-        &manifest,
-        &host_config,
-        home.path(),
-        &adapter,
-    )
-    .expect("repeated status report");
-
-    assert!(report.ok, "{}", report.human_readable());
-    assert_eq!(report.cli_version, "0.1.11");
-    assert_eq!(report, repeated_report);
-    assert_eq!(report.providers.len(), 3);
-    assert!(report
-        .providers
-        .iter()
-        .all(|provider| provider.identity == ProviderIdentityStatus::Verified));
-    assert_eq!(report.sandboxes.len(), 1);
-    assert_eq!(report.sandboxes[0].id, "pre-ods-tier1");
-    assert_eq!(
-        report.sandboxes[0].image_identity,
-        ImageIdentityStatus::NotInspected
-    );
-    assert_eq!(
-        report.sandboxes[0].attached_providers,
-        vec!["github", "llm", "llm-anthropic"]
-    );
-    assert!(report
-        .human_readable()
-        .contains("provider profile identity verified"));
-    assert!(!report.human_readable().contains(LLM_HOST));
-    assert!(!home.path().join(".local/state/ods").exists());
-}
 
 #[test]
 fn real_adapter_rejects_unexpected_json() {
@@ -102,10 +50,10 @@ fn real_executor_does_not_duplicate_the_openshell_program() {
         .expect("fixture executable mode");
 
     let repository_root = PathBuf::from(REPOSITORY_ROOT);
-    let manifest = Manifest::load(&repository_root).expect("repository manifest");
+    let template = fixture_template();
     let host_config = HostConfig::new(LLM_HOST).expect("host config");
     let command = PlanCommand::ProfileLint {
-        profile: "repo://profiles/tier1.profile.yaml".to_string(),
+        profile: "repo://profiles/sandbox.profile.yaml".to_string(),
         profile_hash: Digest::try_from(
             "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string(),
         )
@@ -118,7 +66,7 @@ fn real_executor_does_not_duplicate_the_openshell_program() {
             &command,
             ExecutionContext {
                 repository_root: &repository_root,
-                manifest: &manifest,
+                template: &template,
                 host_config: &host_config,
             },
         )
@@ -156,11 +104,9 @@ esac
         .expect("fixture executable mode");
     let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
 
-    let base_policy = adapter
-        .read_base_policy("ods-tier1-test")
-        .expect("base policy");
+    let base_policy = adapter.read_base_policy("ods-test").expect("base policy");
     let effective_policy = adapter
-        .read_effective_policy("ods-tier1-test")
+        .read_effective_policy("ods-test")
         .expect("effective policy");
 
     assert_eq!(
@@ -185,7 +131,7 @@ fn real_adapter_translates_the_exact_id_to_the_unique_physical_name() {
 printf '%s\n' "$@" >> {}
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"vm-physical","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"/bin/sh -c"*)
     printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/user.txt
@@ -234,7 +180,7 @@ esac
     let command_lines = commands.lines().collect::<Vec<_>>();
     assert!(!command_lines.contains(&"00000000-0000-0000-0000-000000000001"));
     for (index, line) in command_lines.iter().enumerate() {
-        if *line == "tier1" {
+        if *line == "vm-physical" {
             assert_eq!(command_lines[index - 1], "-n");
             assert_eq!(command_lines[index + 1], "--no-tty");
             assert_eq!(command_lines[index + 2], "--no-login-shell");
@@ -278,7 +224,7 @@ fn real_adapter_uses_one_guest_stream_for_large_checksum_sets() {
 printf '%s\n' "$@" >> {}
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"sandbox","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"sha256sum"*)
     printf '%s  %s\0' 0000000000000000000000000000000000000000000000000000000000000000 /sandbox/file-0
@@ -336,7 +282,7 @@ fn real_adapter_accepts_the_observed_mac_inventory_size() {
             r#"#!/bin/sh
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"sandbox","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"find"*)
     cat {}
@@ -372,7 +318,7 @@ fn real_adapter_reports_inventory_record_count_for_malformed_output() {
         r#"#!/bin/sh
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{"sandboxes":[{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}],"next_page_token":""}'
+    printf '%s\n' '{"sandboxes":[{"id":"00000000-0000-0000-0000-000000000001","name":"sandbox","workspace":"default","phase":"Ready"}],"next_page_token":""}'
     ;;
   *"find"*)
     printf '%s\0%s\0%s\0%s\0%s\0%s\0' d 4096 755 2 64768 /sandbox
@@ -416,7 +362,7 @@ fn real_adapter_reports_the_seven_field_inventory_capacity() {
             r#"#!/bin/sh
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"sandbox","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *"find"*)
     cat {}
@@ -458,7 +404,7 @@ fn real_adapter_fails_closed_when_the_exact_id_has_an_ambiguous_name() {
 printf '%s\n' "$@" >> {}
 case "$*" in
   "sandbox list -o json --page-size 100 --workspace default --color never")
-    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"tier1","workspace":"default","phase":"Ready"}},{{"id":"other-instance","name":"tier1","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
+    printf '%s\n' '{{"sandboxes":[{{"id":"00000000-0000-0000-0000-000000000001","name":"sandbox","workspace":"default","phase":"Ready"}},{{"id":"other-instance","name":"sandbox","workspace":"default","phase":"Ready"}}],"next_page_token":""}}'
     ;;
   *)
     exit 2
@@ -500,7 +446,7 @@ fn real_adapter_preserves_openshell_stderr_when_a_command_fails() {
     let path = GuestPath::try_from("/sandbox/file".to_string()).expect("guest path");
 
     let error = adapter
-        .read_guest_file_hash("tier1", &path)
+        .read_guest_file_hash("sandbox", &path)
         .expect_err("failed command");
 
     assert!(
@@ -519,4 +465,55 @@ fn inventory_record(fields: [&str; 6]) -> String {
     }
     record.push('\0');
     record
+}
+fn digest(fill: char) -> Digest {
+    Digest::try_from(format!("sha256:{}", fill.to_string().repeat(64))).expect("digest")
+}
+
+fn artifact(path: &str) -> RepoArtifact {
+    RepoArtifact::try_from(format!("repo://{path}")).expect("repo artifact")
+}
+
+fn fixture_template() -> SandboxTemplate {
+    let adapter_file = GuestFile {
+        source: artifact("guest/adapter.py"),
+        destination: GuestPath::try_from("/sandbox/.local/bin/adapter.py".to_string())
+            .expect("guest path"),
+        hash: digest('c'),
+        mode: ods::manifest::FileMode::try_from("0755".to_string()).expect("file mode"),
+    };
+    SandboxTemplate {
+        name: "alpha".to_string(),
+        gateway_name_prefix: "ods-alpha".to_string(),
+        deletion_policy: DeletionPolicy::Managed,
+        openshell_cli: OpenShellCli {
+            version: "0.1.11".to_string(),
+        },
+        image: Image {
+            registry: "ghcr.io".to_string(),
+            repository: "example/dev-base".to_string(),
+            index_digest: digest('a'),
+            platform_digests: vec![PlatformDigest {
+                architecture: Architecture::Amd64,
+                digest: digest('b'),
+            }],
+        },
+        resources: Resources {
+            vcpus: 4,
+            memory_mib: 8192,
+            overlay_disk_mib: 65536,
+        },
+        base_policy: PolicyArtifact {
+            source: artifact("policies/base.yaml"),
+            semantic_hash: digest('d'),
+        },
+        guest_adapter: adapter_file,
+        guest_files: Vec::new(),
+        host_substitutions: Vec::new(),
+        policy: PolicyArtifact {
+            source: artifact("policies/alpha.yaml"),
+            semantic_hash: digest('e'),
+        },
+        providers: Vec::new(),
+    }
 }

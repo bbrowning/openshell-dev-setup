@@ -77,9 +77,6 @@ impl fmt::Display for RefreshReport {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SshConfigError {
-    Retag {
-        message: String,
-    },
     Io {
         message: String,
     },
@@ -96,7 +93,6 @@ pub enum SshConfigError {
 impl fmt::Display for SshConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Retag { message } => write!(formatter, "{message}"),
             Self::Io { message } => write!(formatter, "{message}"),
             Self::Render {
                 gateway_name,
@@ -197,54 +193,6 @@ pub fn parse_marked_blocks(existing: &str) -> BTreeMap<String, String> {
         }
     }
     blocks
-}
-
-/// Retag the managed-ID markers in an existing fragment from one managed ID
-/// series to another (the host migration's `t1_` -> `sbx_` rewrite).
-///
-/// Every byte is preserved except the managed ID on a marker line, which is
-/// rewritten through `mapping`; alias (`Host`) lines and manual content are
-/// never touched. Every marker in the fragment must appear in `mapping`;
-/// anything else fails closed so a stale or foreign marker can never be
-/// silently rewritten.
-pub(crate) fn retag_managed_ids(
-    contents: &str,
-    mapping: &BTreeMap<String, String>,
-) -> Result<String, SshConfigError> {
-    for new_id in mapping.values() {
-        if !new_id.starts_with("sbx_") {
-            return Err(SshConfigError::Retag {
-                message: format!("mapped managed ID '{new_id}' must use the sbx_ prefix"),
-            });
-        }
-    }
-
-    let mut output = String::with_capacity(contents.len() + 8 * mapping.len());
-    for chunk in contents.split_inclusive('\n') {
-        let (body, newline) = match chunk.strip_suffix('\n') {
-            Some(body) => (body, "\n"),
-            None => (chunk, ""),
-        };
-        let mut replaced = None;
-        for marker in [MARK_BEGIN, MARK_END] {
-            if let Some(id) = body.strip_prefix(marker) {
-                let Some(new_id) = mapping.get(id) else {
-                    return Err(SshConfigError::Retag {
-                        message: format!(
-                            "the managed SSH fragment references marker '{id}', which no migrating record owns; repair the fragment and rerun the migration"
-                        ),
-                    });
-                };
-                replaced = Some(format!("{marker}{new_id}{newline}"));
-                break;
-            }
-        }
-        match replaced {
-            Some(line) => output.push_str(&line),
-            None => output.push_str(chunk),
-        }
-    }
-    Ok(output)
 }
 
 pub fn regenerate_fragment(blocks: &[String]) -> String {
@@ -374,7 +322,10 @@ mod tests {
 
     #[test]
     fn alias_uses_ods_prefix_and_rejects_unsafe_names() {
-        assert_eq!(alias_for("tier1-test").as_deref(), Some("ods-tier1-test"));
+        assert_eq!(
+            alias_for("sandbox-test").as_deref(),
+            Some("ods-sandbox-test")
+        );
         assert_eq!(alias_for("foo_bar.1").as_deref(), Some("ods-foo_bar.1"));
         assert_eq!(alias_for("bad name"), None);
         assert_eq!(alias_for("bad/name"), None);
@@ -402,26 +353,26 @@ mod tests {
 
     #[test]
     fn regenerate_drops_vanished_records_and_keeps_order() {
-        let first = record("t1_aaa", "alpha", "gw-alpha");
+        let first = record("sbx_aaa", "alpha", "gw-alpha");
         let mut render = |_gateway: &str| Ok(RENDERED.to_string());
         let home = tempfile::tempdir().expect("home");
         let report = refresh_fragment(home.path(), &[first], &mut render).expect("refresh");
         assert_eq!(report.blocks.len(), 1);
         let first = fs::read_to_string(managed_file_path(home.path())).expect("read");
-        assert!(first.contains("# >>> ods ssh t1_aaa"));
+        assert!(first.contains("# >>> ods ssh sbx_aaa"));
         assert!(first.contains("Host ods-alpha"));
 
-        let second_record = record("t1_bbb", "beta", "gw-beta");
+        let second_record = record("sbx_bbb", "beta", "gw-beta");
         let report = refresh_fragment(home.path(), &[second_record], &mut render).expect("refresh");
         assert_eq!(report.blocks.len(), 1);
         let second = fs::read_to_string(managed_file_path(home.path())).expect("read");
-        assert!(!second.contains("t1_aaa"), "vanished record dropped");
-        assert!(second.contains("# >>> ods ssh t1_bbb"));
+        assert!(!second.contains("sbx_aaa"), "vanished record dropped");
+        assert!(second.contains("# >>> ods ssh sbx_bbb"));
     }
 
     #[test]
     fn render_failure_keeps_previous_block() {
-        let record = record("t1_aaa", "alpha", "gw-alpha");
+        let record = record("sbx_aaa", "alpha", "gw-alpha");
         let home = tempfile::tempdir().expect("home");
         let mut ok = |_gateway: &str| Ok(RENDERED.to_string());
         refresh_fragment(home.path(), &[record.clone()], &mut ok).expect("initial refresh");
@@ -435,22 +386,22 @@ mod tests {
     #[test]
     fn records_are_sorted_by_logical_name() {
         let records = vec![
-            record("t1_bbb", "beta", "gw-beta"),
-            record("t1_aaa", "alpha", "gw-alpha"),
+            record("sbx_bbb", "beta", "gw-beta"),
+            record("sbx_aaa", "alpha", "gw-alpha"),
         ];
         let home = tempfile::tempdir().expect("home");
         let mut render = |_gateway: &str| Ok(RENDERED.to_string());
         refresh_fragment(home.path(), &records, &mut render).expect("refresh");
         let contents = fs::read_to_string(managed_file_path(home.path())).expect("read");
-        let alpha = contents.find("# >>> ods ssh t1_aaa").expect("alpha block");
-        let beta = contents.find("# >>> ods ssh t1_bbb").expect("beta block");
+        let alpha = contents.find("# >>> ods ssh sbx_aaa").expect("alpha block");
+        let beta = contents.find("# >>> ods ssh sbx_bbb").expect("beta block");
         assert!(alpha < beta);
     }
 
     #[test]
     fn parse_marked_blocks_round_trips() {
-        let blocks = "# >>> ods ssh t1_aaa\nHost ods-alpha\n# <<< ods ssh t1_aaa\n";
+        let blocks = "# >>> ods ssh sbx_aaa\nHost ods-alpha\n# <<< ods ssh sbx_aaa\n";
         let parsed = parse_marked_blocks(&format!("garbage\n{blocks}trailing\n"));
-        assert_eq!(parsed.get("t1_aaa").map(String::as_str), Some(blocks));
+        assert_eq!(parsed.get("sbx_aaa").map(String::as_str), Some(blocks));
     }
 }

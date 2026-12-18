@@ -1,7 +1,8 @@
 use std::{fs, io::Write, path::Path};
 
 use crate::{
-    manifest::{Digest, Manifest},
+    catalog::SandboxTemplate,
+    manifest::Digest,
     plan::{HostConfig, PlanCommand},
 };
 
@@ -26,7 +27,7 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, ExecutionError> {
 #[derive(Clone, Copy, Debug)]
 pub struct ExecutionContext<'a> {
     pub repository_root: &'a Path,
-    pub manifest: &'a Manifest,
+    pub template: &'a SandboxTemplate,
     pub host_config: &'a HostConfig,
 }
 
@@ -55,17 +56,16 @@ pub(crate) fn execute_internal_command(
             rendered_hash,
         } => {
             let provider = context
-                .manifest
-                .roles
+                .template
+                .providers
                 .iter()
-                .flat_map(|role| role.providers.iter())
                 .find(|provider| provider.source.as_str() == source.as_str())
                 .ok_or_else(|| ExecutionError::Validation {
-                    message: format!("plan provider source '{source}' is not in the manifest"),
+                    message: format!("plan provider source '{source}' is not in the template"),
                 })?;
             let rendered = crate::plan::rendered_provider_profile_text(
                 context.repository_root,
-                context.manifest,
+                context.template,
                 provider,
                 context.host_config,
             )?;

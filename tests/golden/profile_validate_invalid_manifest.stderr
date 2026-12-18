@@ -1,5 +1,0 @@
-error: Failed to validate the profile.
-Path: <HOME>/invalid-profile
-Reason: the profile manifest is not valid YAML
-Fix: run 'ods profile validate <HOME>/invalid-profile' and fix the reported profile issue
-

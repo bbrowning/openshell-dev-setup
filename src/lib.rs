@@ -1,13 +1,11 @@
 pub mod catalog;
+pub mod checkout;
 pub mod execution;
 pub mod host_state;
 pub mod manifest;
-pub mod migrate;
 pub mod migration;
 pub mod plan;
-pub mod profile;
 pub mod sandbox;
 pub mod ssh_config;
 pub mod status;
-pub mod tier1;
 pub mod verify;
