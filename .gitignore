@@ -2,6 +2,8 @@
 *.local.toml
 *.local.yaml
 *.local.yml
+# Local migration ledger holds host/instance identifiers; never commit it
+*.local.md
 .env
 .env.*
 # Endpoint-host env file generated on the Mac (docs/tier1.md section 4):
