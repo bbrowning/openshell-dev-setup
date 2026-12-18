@@ -356,6 +356,10 @@ Implementation tests must cover:
   The legacy `ods t1` surface, `ods profile`, and the global flags are untouched; the legacy
   `backups/tier1` root only ever holds pre-migration data and is removed by the migration. New
   `ods sandbox` backups and restore reviews already use the generic `backups/` root.
+  Legacy schema-v1 restore-review entries (pre-`93c48e5` preflight) are accepted by reading only the
+  plan-hash binding; all bytes are moved verbatim and the migration report notes the count. The
+  reader can be tightened back to the strict current schema after the one-time migration with no
+  behavioral change.
 
 ## Phased execution
 

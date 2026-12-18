@@ -17,7 +17,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::{self, CatalogManifest},
@@ -140,6 +140,9 @@ pub struct MigrateReport {
     pub records: Vec<MigrateRecordOutcome>,
     pub backups: Vec<MigrateBackupOutcome>,
     pub restore_reviews_moved: usize,
+    /// Count of restore review lines in legacy schema-v1 format, moved with
+    /// plan-hash verification only.
+    pub legacy_restore_review_entries: usize,
     /// `None` when the host has no managed SSH fragment.
     pub ssh_blocks_retagged: Option<usize>,
     /// `Some` only after a successful execute.
@@ -210,6 +213,18 @@ impl fmt::Display for MigrateReport {
                 )?;
             }
         }
+        if self.legacy_restore_review_entries > 0 {
+            writeln!(
+                formatter,
+                "- restore reviews: {} legacy schema-v1 {} moved with plan-hash verification only (content preserved verbatim)",
+                self.legacy_restore_review_entries,
+                if self.legacy_restore_review_entries == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                }
+            )?;
+        }
         match self.ssh_blocks_retagged {
             Some(count) => writeln!(
                 formatter,
@@ -262,6 +277,58 @@ struct RestoreReviewMove {
     plan_hash_dir: String,
     from: PathBuf,
     to: PathBuf,
+    legacy_entries: usize,
+}
+
+// The one-time migration may encounter restore reviews written by the
+// pre-93c48e5 preflight, whose schema-v1 entries carry `sha256`,
+// `classification`, `decision`, and `evidence` fields. Read only the
+// plan-hash binding from each line — the one invariant verifiable for any
+// schema version — and move every byte verbatim. This reader can be
+// tightened back to the strict `migration::RestoreReviewEntry` once the
+// one-time migration is complete and no legacy reviews remain (or left in
+// place; it enforces the same plan-hash invariant with no measurable cost).
+#[derive(Deserialize)]
+struct RestoreReviewPlanHash {
+    plan_hash: Digest,
+    #[serde(default)]
+    schema_version: Option<u32>,
+}
+
+fn verify_review_lines(
+    contents: &str,
+    expected_plan_hash: &str,
+    review_file: &Path,
+) -> Result<usize, MigrateError> {
+    let mut legacy_entries = 0_usize;
+    for (index, line) in contents.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let entry: RestoreReviewPlanHash =
+            serde_json::from_str(line).map_err(|error| MigrateError::Backups {
+                message: format!(
+                    "restore review file '{}' line {} is not valid: {error}",
+                    review_file.display(),
+                    index + 1
+                ),
+            })?;
+        if entry.plan_hash.as_ref() != expected_plan_hash {
+            return Err(MigrateError::Backups {
+                message: format!(
+                    "restore review file '{}' line {} references plan hash '{}' instead of '{}'",
+                    review_file.display(),
+                    index + 1,
+                    entry.plan_hash,
+                    expected_plan_hash
+                ),
+            });
+        }
+        if entry.schema_version == Some(1) {
+            legacy_entries += 1;
+        }
+    }
+    Ok(legacy_entries)
 }
 
 struct SshRetag {
@@ -677,21 +744,7 @@ fn verify_restore_review(
     }
     let contents = fs::read_to_string(&review_path)?;
     let expected_plan_hash = format!("sha256:{dir_name}");
-    for (index, line) in contents.lines().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let entry_record: migration::RestoreReviewEntry = serde_json::from_str(line)?;
-        if entry_record.plan_hash.as_ref() != expected_plan_hash {
-            return invalid_backups(format!(
-                "restore review file '{}' line {} references plan hash '{}' instead of '{}'",
-                review_path.display(),
-                index + 1,
-                entry_record.plan_hash,
-                expected_plan_hash
-            ));
-        }
-    }
+    let legacy_entries = verify_review_lines(&contents, &expected_plan_hash, &review_path)?;
     let to = current_reviews.join(&dir_name);
     if fs::symlink_metadata(&to).is_ok() {
         return invalid_backups(format!(
@@ -704,6 +757,7 @@ fn verify_restore_review(
         plan_hash_dir: dir_name,
         from: entry.to_path_buf(),
         to,
+        legacy_entries,
     })
 }
 
@@ -1531,15 +1585,7 @@ fn move_backups(
         }
         let contents = fs::read_to_string(&review_file)?;
         let expected_plan_hash = format!("sha256:{}", review.plan_hash_dir);
-        for line in contents.lines().filter(|line| !line.is_empty()) {
-            let entry: migration::RestoreReviewEntry = serde_json::from_str(line)?;
-            if entry.plan_hash.as_ref() != expected_plan_hash {
-                return invalid_backups(format!(
-                    "moved restore review file '{}' references an unexpected plan hash",
-                    review_file.display()
-                ));
-            }
-        }
+        verify_review_lines(&contents, &expected_plan_hash, &review_file)?;
     }
 
     // Remove the legacy restore-reviews directory when it is empty;
@@ -1649,6 +1695,11 @@ fn build_report(
             })
             .collect(),
         restore_reviews_moved: preflight.restore_reviews.len(),
+        legacy_restore_review_entries: preflight
+            .restore_reviews
+            .iter()
+            .map(|review| review.legacy_entries)
+            .sum(),
         ssh_blocks_retagged: preflight.ssh.as_ref().map(|ssh| ssh.blocks),
         migration_backup,
     }

@@ -623,6 +623,32 @@ fn write_restore_review(home: &Path, plan_hash_hex: &str) -> PathBuf {
     review_path
 }
 
+fn write_legacy_restore_review(home: &Path, plan_hash_hex: &str) -> PathBuf {
+    let state_root = home.join(".local/state/ods");
+    let backups = state_root.join("backups");
+    let tier1 = backups.join("tier1");
+    let review_parent = tier1.join("restore-reviews");
+    let review_root = review_parent.join(plan_hash_hex);
+    fs::create_dir_all(&review_root).expect("review directory");
+    fs::set_permissions(&backups, PermissionsExt::from_mode(0o700)).expect("backups mode");
+    fs::set_permissions(&tier1, PermissionsExt::from_mode(0o700)).expect("tier1 root mode");
+    fs::set_permissions(&review_parent, PermissionsExt::from_mode(0o700))
+        .expect("review root mode");
+    fs::set_permissions(&review_root, PermissionsExt::from_mode(0o700)).expect("review dir mode");
+    let review_path = review_root.join("review.jsonl");
+    let line = format!(
+        "{{\"schema_version\":1,\"plan_hash\":\"sha256:{plan_hash_hex}\",\"path\":\"/sandbox/.bashrc\",\"sha256\":\"sha256:{}\",\"classification\":\"managed_collision\",\"decision\":\"keep\",\"evidence\":{{\"reason\":\"superseded\"}}}}\n",
+        "aa".repeat(32)
+    );
+    let mut contents = String::new();
+    for _ in 0..3 {
+        contents.push_str(&line);
+    }
+    fs::write(&review_path, contents).expect("review file");
+    fs::set_permissions(&review_path, PermissionsExt::from_mode(0o600)).expect("review mode");
+    review_path
+}
+
 fn backup_root(home: &Path) -> PathBuf {
     home.join(".local/state/ods/backups")
 }
@@ -1586,4 +1612,80 @@ fn migrated_record_is_deleted_only_with_the_exact_instance_id() {
         format!("sbx_{}", &hex_seed("instance-1")[..64])
     );
     assert_eq!(remaining.sandboxes[0].name, "app-1");
+}
+
+#[test]
+fn execute_migrates_legacy_schema_v1_restore_review() {
+    let environment = Environment::new();
+    environment.install_catalog();
+    let state = managed_state(&environment, 1);
+    environment.write_state(&state);
+    let review_hex = "ef".repeat(32);
+    let review_path = write_legacy_restore_review(environment.home.path(), &review_hex);
+    let before = fs::read(&review_path).expect("review bytes");
+
+    let report = migrate::migrate(
+        environment.home.path(),
+        &environment.migrate_args(MigrateMode::Execute),
+    )
+    .expect("execute should succeed");
+
+    assert_eq!(report.restore_reviews_moved, 1);
+    assert_eq!(report.legacy_restore_review_entries, 3);
+    assert!(format!("{report}").contains("legacy schema-v1"));
+    let moved = backup_root(environment.home.path())
+        .join("restore-reviews")
+        .join(&review_hex)
+        .join("review.jsonl");
+    assert_eq!(
+        fs::read(&moved).expect("moved review"),
+        before,
+        "legacy review bytes must be preserved verbatim"
+    );
+    assert!(!legacy_backup_root(environment.home.path())
+        .join("restore-reviews")
+        .join(&review_hex)
+        .exists());
+}
+
+#[test]
+fn legacy_schema_v1_restore_review_plan_hash_mismatch_fails_closed() {
+    let environment = Environment::new();
+    environment.install_catalog();
+    let state = managed_state(&environment, 1);
+    environment.write_state(&state);
+    let review_hex = "ef".repeat(32);
+    let legacy = legacy_backup_root(environment.home.path());
+    let reviews = legacy.join("restore-reviews");
+    let review_dir = reviews.join(&review_hex);
+    fs::create_dir_all(&review_dir).expect("review directory");
+    fs::set_permissions(
+        legacy.parent().expect("backups root"),
+        PermissionsExt::from_mode(0o700),
+    )
+    .expect("backups root mode");
+    fs::set_permissions(&legacy, PermissionsExt::from_mode(0o700)).expect("legacy root mode");
+    fs::set_permissions(&reviews, PermissionsExt::from_mode(0o700)).expect("reviews root mode");
+    fs::set_permissions(&review_dir, PermissionsExt::from_mode(0o700)).expect("review dir mode");
+    let review_path = review_dir.join("review.jsonl");
+    fs::write(
+        &review_path,
+        format!(
+            "{{\"schema_version\":1,\"plan_hash\":\"sha256:{}\",\"path\":\"/sandbox/.bashrc\",\"sha256\":\"sha256:{}\",\"classification\":\"managed_collision\",\"decision\":\"keep\",\"evidence\":{{\"reason\":\"superseded\"}}}}\n",
+            "ab".repeat(32),
+            "aa".repeat(32)
+        ),
+    )
+    .expect("review file");
+    fs::set_permissions(&review_path, PermissionsExt::from_mode(0o600)).expect("review file mode");
+
+    let error = migrate::migrate(
+        environment.home.path(),
+        &environment.migrate_args(MigrateMode::Execute),
+    )
+    .expect_err("legacy review plan-hash mismatch must fail closed");
+    let message = error.to_string();
+    assert!(message.contains("references plan hash"), "{message}");
+    assert_unmigrated(environment.home.path());
+    assert!(review_path.is_file());
 }
