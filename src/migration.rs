@@ -611,7 +611,7 @@ impl RestorePreflightPlan {
         output.push_str(&format!("Review records: {}\n", self.review.len()));
         output.push_str(&format!("Managed path collisions: {}\n", self.review.len()));
         output.push_str(&format!(
-            "Pinned files identical to profile: {}\n",
+            "Pinned files identical to template: {}\n",
             self.pinned_identical
         ));
         output.push_str(&format!("Plan hash: {}\n", self.plan_hash));
