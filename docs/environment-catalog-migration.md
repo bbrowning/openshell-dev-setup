@@ -194,9 +194,16 @@ sandboxes:
     approved_requests: []
     backup: null
     restore: null
+    plan_hash: sha256:...
     created_at: ...
     updated_at: ...
 ```
+
+`plan_hash` binds the exact creation command sequence to the pinned catalog content (it covers the
+gateway physical name, template name/digest, catalog digest, image reference, policy, resources, and
+commands); `reconcile` and `verify` recompute it rather than trusting the record, and it is absent
+(null) for adopted records that never ran a reviewed creation plan. The managed ID prefix is `sbx_`;
+`plan_hash` is recorded on every ODS-created record.
 
 Migration requirements:
 
@@ -271,6 +278,25 @@ Implementation tests must cover:
 - no incomplete or deleting record migration;
 - exact-instance deletion after migration;
 - `cargo fmt --check`, `cargo test`, and `cargo zigbuild --release --target aarch64-apple-darwin`.
+
+## Implementation status
+
+- Milestone 2 complete (schema-v3 catalog manifest library, `catalog_digest`/`template_digest`,
+  `ods catalog validate`).
+- Milestone 3 complete (`ods catalog install`/`list`/`validate`, digest-verified registry at
+  `~/.config/ods/catalogs.yaml`, installed copies at `~/.local/share/ods/catalogs/<catalog_digest>/`).
+- Milestone 4 complete (generic `ods sandbox` lifecycle): schema-v3 `sandboxes` state keyed by
+  `sbx_<64-lowercase-hex>` managed IDs; `list`, `show`, `create`, `rename`, `verify`, `reconcile`,
+  `backup`, `delete`, and `ssh-config`. `create` resolves `--catalog <alias>` through the installed
+  registry and pins the catalog source/ref/commit and digests into the record. `verify` and
+  `reconcile` resolve installed content pinned by the record's `catalog_digest` (never a name, prefix,
+  or alias) and fail closed with the exact `ods catalog install <source> --git-ref <ref> --alias <alias>`
+  instruction when the installed catalog is missing or the recorded `template_name`/`template_digest`
+  does not re-hash. `backup` stays catalog-free and works on managed and foreign sources.
+  `preflight` and `restore` remain tier1-scoped until the restore milestone. Schema-v2 `state.yaml`
+  fails closed everywhere in the new surface; the one-time `ods migrate` rewrite is a later milestone.
+  `ods profile`, `ods t1`, and the legacy global flags are untouched and coexist until the
+  legacy-removal milestone.
 
 ## Phased execution
 

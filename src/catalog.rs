@@ -573,6 +573,22 @@ pub fn install_from_checkout(
     store.resolve(home, alias)
 }
 
+/// Load the digest-addressed installed catalog for `digest` from
+/// `~/.local/share/ods/catalogs/<catalog_digest>/` and verify it against the recorded
+/// catalog digest. Used by the sandbox lifecycle to re-resolve the exact installed
+/// content a state record pins; the alias is never consulted.
+pub fn load_installed(
+    home: &Path,
+    digest: &Digest,
+) -> Result<(PathBuf, CatalogManifest), CatalogError> {
+    let root = catalog_root_path(home, digest);
+    let manifest = load_catalog_manifest(&root)?;
+    if manifest.catalog_digest()? != *digest {
+        return invalid("the installed catalog does not match the recorded catalog digest");
+    }
+    Ok((root, manifest))
+}
+
 pub fn validate_catalog_path(path: &Path) -> Result<(CatalogManifest, Digest), CatalogError> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {

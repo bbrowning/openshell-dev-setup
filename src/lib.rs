@@ -5,6 +5,7 @@ pub mod manifest;
 pub mod migration;
 pub mod plan;
 pub mod profile;
+pub mod sandbox;
 pub mod ssh_config;
 pub mod status;
 pub mod tier1;
