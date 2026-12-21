@@ -42,7 +42,6 @@ pub struct ManagedSshRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshedBlock {
     pub logical_name: String,
-    pub alias: String,
     pub warning: Option<String>,
 }
 
@@ -52,36 +51,9 @@ pub struct RefreshReport {
     pub blocks: Vec<RefreshedBlock>,
 }
 
-impl fmt::Display for RefreshReport {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(formatter, "ods-managed ssh config")?;
-        writeln!(formatter, "File: {}", self.path.display())?;
-        writeln!(formatter, "Records: {}", self.blocks.len())?;
-        for block in &self.blocks {
-            match &block.warning {
-                Some(warning) => writeln!(
-                    formatter,
-                    "- {} (alias {}): {warning}",
-                    block.logical_name, block.alias
-                )?,
-                None => writeln!(
-                    formatter,
-                    "- {} (alias {})",
-                    block.logical_name, block.alias
-                )?,
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SshConfigError {
     Io {
-        message: String,
-    },
-    Render {
-        gateway_name: String,
         message: String,
     },
     HostLine {
@@ -94,10 +66,6 @@ impl fmt::Display for SshConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { message } => write!(formatter, "{message}"),
-            Self::Render {
-                gateway_name,
-                message,
-            } => write!(formatter, "cannot render ssh config for '{gateway_name}': {message}"),
             Self::HostLine {
                 gateway_name,
                 host_lines,
@@ -230,7 +198,6 @@ pub fn refresh_fragment(
         let Some(alias) = alias_for(&record.logical_name) else {
             refreshed.push(RefreshedBlock {
                 logical_name: record.logical_name.clone(),
-                alias: String::new(),
                 warning: Some(
                     "logical name is not safe for an ssh Host alias; block skipped".to_string(),
                 ),
@@ -243,7 +210,6 @@ pub fn refresh_fragment(
                     blocks.push(marked_block(&record.managed_id, &body));
                     refreshed.push(RefreshedBlock {
                         logical_name: record.logical_name.clone(),
-                        alias,
                         warning: None,
                     });
                 }
@@ -253,13 +219,11 @@ pub fn refresh_fragment(
                         blocks.push(previous.clone());
                         refreshed.push(RefreshedBlock {
                             logical_name: record.logical_name.clone(),
-                            alias,
                             warning: Some(format!("{message}; kept the previous block")),
                         });
                     } else {
                         refreshed.push(RefreshedBlock {
                             logical_name: record.logical_name.clone(),
-                            alias,
                             warning: Some(format!("{message}; no previous block kept")),
                         });
                     }
@@ -270,7 +234,6 @@ pub fn refresh_fragment(
                     blocks.push(previous.clone());
                     refreshed.push(RefreshedBlock {
                         logical_name: record.logical_name.clone(),
-                        alias,
                         warning: Some(format!(
                             "openshell failed to render '{gateway}': {message}; kept the previous block",
                             gateway = record.gateway_name
@@ -279,7 +242,6 @@ pub fn refresh_fragment(
                 } else {
                     refreshed.push(RefreshedBlock {
                         logical_name: record.logical_name.clone(),
-                        alias,
                         warning: Some(format!(
                             "openshell failed to render '{gateway}': {message}; no previous block kept",
                             gateway = record.gateway_name

@@ -317,27 +317,9 @@ impl SandboxRecord {
         validate_identifier(&self.instance_id, "instance ID")?;
         validate_identifier(&self.template_name, "template name")?;
 
-        match (self.provenance, self.plan_hash.as_ref()) {
-            (Provenance::OdsCreated, Some(_)) | (Provenance::AdoptedAsIs, None) => {}
-            (Provenance::OdsCreated, None) => {
-                return invalid_state(format!(
-                    "sandbox '{}' with ods-created provenance must record a plan hash",
-                    self.name
-                ));
-            }
-            (Provenance::AdoptedAsIs, Some(_)) => {
-                return invalid_state(format!(
-                    "sandbox '{}' with adopted-as-is provenance must use an explicit null plan hash",
-                    self.name
-                ));
-            }
-        }
-
-        if self.provenance == Provenance::AdoptedAsIs
-            && self.transaction_phase != TransactionPhase::Complete
-        {
+        if self.provenance == Provenance::OdsCreated && self.plan_hash.is_none() {
             return invalid_state(format!(
-                "sandbox '{}' with adopted-as-is provenance must be complete",
+                "sandbox '{}' with ods-created provenance must record a plan hash",
                 self.name
             ));
         }
@@ -378,7 +360,7 @@ pub struct SandboxStateStore {
 }
 
 impl SandboxStateStore {
-    pub fn new(state_directory: impl Into<PathBuf>) -> Self {
+    fn new(state_directory: impl Into<PathBuf>) -> Self {
         Self {
             inner: HostStateStore::new(state_directory),
         }
@@ -578,7 +560,7 @@ impl SandboxCreationPlan {
         gateway_name: &str,
     ) -> Result<Self, SandboxError> {
         let template = manifest.template(template_name)?;
-        let legacy_plan =
+        let rendered_plan =
             plan::render_prevalidated(repository_root, template, gateway_name, host_config)?;
         let template_digest = manifest.template_digest(template_name)?;
         let catalog_digest = manifest.catalog_digest()?;
@@ -588,10 +570,10 @@ impl SandboxCreationPlan {
             template_name,
             template_digest: &template_digest,
             catalog_digest: &catalog_digest,
-            image_reference: &legacy_plan.image_reference,
-            policy: &legacy_plan.policy,
-            resources: &legacy_plan.resources,
-            commands: &legacy_plan.commands,
+            image_reference: &rendered_plan.image_reference,
+            policy: &rendered_plan.policy,
+            resources: &rendered_plan.resources,
+            commands: &rendered_plan.commands,
         };
         let canonical = serde_json::to_vec(&input)?;
         Ok(Self {
@@ -600,16 +582,15 @@ impl SandboxCreationPlan {
             template_name: template_name.to_string(),
             template_digest,
             catalog_digest,
-            commands: legacy_plan.commands,
+            commands: rendered_plan.commands,
             plan_hash: Digest::from_sha256_bytes(&canonical),
         })
     }
 }
 
-/// Fail-closed instruction for missing or mismatching installed catalog content
-/// (locked Q6): reinstalls the exact pinned commit, including the repo-relative
-/// catalog path when one was recorded, so following it always reproduces the
-/// pinned content.
+/// Fail-closed instruction for missing or mismatching installed catalog content:
+/// reinstalls the exact pinned commit, including the repo-relative catalog path
+/// when one was recorded, so following it always reproduces the pinned content.
 fn catalog_install_instruction(record: &SandboxRecord) -> String {
     let path = record
         .catalog_path
@@ -1370,7 +1351,6 @@ fn restore_plan_for_target(
             transaction_phase: record.transaction_phase,
             creation_plan_hash: record.plan_hash,
             template_digest: record.template_digest,
-            manifest_digest: None,
             catalog_digest: Some(record.catalog_digest),
             managed_digests,
             preflight_heading: "ods sandbox preflight",

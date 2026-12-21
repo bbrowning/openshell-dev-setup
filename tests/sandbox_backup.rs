@@ -1,9 +1,12 @@
+mod common;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
+use common::MockOpenShell;
 use ods::{
     catalog::{DeletionPolicy, SandboxTemplate},
     host_state::{BackupMetadata, Provenance, Timestamp, TransactionPhase},
@@ -17,9 +20,7 @@ use ods::{
         self, SandboxBackupSelector, SandboxBackupSourceKind, SandboxRecord, SandboxState,
         SandboxStateStore,
     },
-    status::{
-        GatewaySandbox, GuestChecksum, GuestInventory, GuestInventoryMetadata, MockOpenShell,
-    },
+    status::{GatewaySandbox, GuestChecksum, GuestInventory, GuestInventoryMetadata},
 };
 use sha2::{Digest as Sha256Digest, Sha256};
 
@@ -388,7 +389,7 @@ fn environment() -> Environment {
 
 fn adapter(environment: &Environment, sandboxes: Vec<GatewaySandbox>) -> MockOpenShell {
     let template = fixture_template();
-    MockOpenShell::pre_ods_repository(
+    MockOpenShell::catalog_fixture(
         &environment.repository_root,
         &template,
         &environment.host_config,

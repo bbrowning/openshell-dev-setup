@@ -108,7 +108,6 @@ pub struct RestorePreflightPlan {
     pub target_name: String,
     pub target_gateway_name: String,
     pub target_instance_id: String,
-    pub target_manifest_digest: Option<Digest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_catalog_digest: Option<Digest>,
     pub target_template_digest: Digest,
@@ -150,8 +149,6 @@ struct RestorePlanHashInput<'a> {
     target_name: &'a str,
     target_gateway_name: &'a str,
     target_instance_id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    target_manifest_digest: Option<&'a Digest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_catalog_digest: Option<&'a Digest>,
     target_template_digest: &'a Digest,
@@ -372,7 +369,6 @@ pub(crate) fn preflight_view(plan: &RestorePlan) -> RestorePreflightPlan {
         target_name: plan.target_name.clone(),
         target_gateway_name: plan.target_gateway_name.clone(),
         target_instance_id: plan.target_instance_id.clone(),
-        target_manifest_digest: plan.target_manifest_digest.clone(),
         target_catalog_digest: plan.target_catalog_digest.clone(),
         target_template_digest: plan.target_template_digest.clone(),
         target_creation_plan_hash: plan.target_creation_plan_hash.clone(),
@@ -396,7 +392,6 @@ pub(crate) struct RestorePlanTarget {
     pub transaction_phase: TransactionPhase,
     pub creation_plan_hash: Option<Digest>,
     pub template_digest: Digest,
-    pub manifest_digest: Option<Digest>,
     pub catalog_digest: Option<Digest>,
     pub managed_digests: BTreeMap<String, Digest>,
     pub preflight_heading: &'static str,
@@ -487,7 +482,6 @@ pub(crate) fn restore_plan_for(
         target_name: &target.name,
         target_gateway_name: &target.gateway_name,
         target_instance_id: &target.instance_id,
-        target_manifest_digest: target.manifest_digest.as_ref(),
         target_catalog_digest: target.catalog_digest.as_ref(),
         target_template_digest: &target.template_digest,
         target_creation_plan_hash: target.creation_plan_hash.as_ref(),
@@ -545,7 +539,6 @@ pub(crate) fn restore_plan_for(
         target_name: target.name,
         target_gateway_name: target.gateway_name,
         target_instance_id: target.instance_id,
-        target_manifest_digest: target.manifest_digest,
         target_catalog_digest: target.catalog_digest,
         target_template_digest: target.template_digest,
         target_creation_plan_hash: target.creation_plan_hash,
@@ -590,9 +583,6 @@ impl RestorePreflightPlan {
             "Target instance ID: {}\n",
             self.target_instance_id
         ));
-        if let Some(manifest_digest) = &self.target_manifest_digest {
-            output.push_str(&format!("Target manifest digest: {manifest_digest}\n"));
-        }
         if let Some(catalog_digest) = &self.target_catalog_digest {
             output.push_str(&format!("Target catalog digest: {catalog_digest}\n"));
         }
@@ -658,7 +648,6 @@ pub(crate) struct RestorePlan {
     pub target_name: String,
     pub target_gateway_name: String,
     pub target_instance_id: String,
-    pub target_manifest_digest: Option<Digest>,
     pub target_catalog_digest: Option<Digest>,
     pub target_template_digest: Digest,
     pub target_creation_plan_hash: Option<Digest>,

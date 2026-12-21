@@ -10,7 +10,7 @@ Designed for Apple Silicon macOS workstations running OpenShell's `vm` driver, w
 - **No real secrets inside sandboxes:** API keys are injected at the OpenShell supervisor proxy layer; the guest only sees placeholders.
 - **Immutable OS baseline + mutable userland:** The OS layer (base image, base policy, guest adapter, guest files, providers) lives in [`openshell-sandbox-catalog`](https://github.com/bbrowning/openshell-sandbox-catalog), digest-pinned by catalog installs. Fast-moving language runtimes and coding harnesses live in writable `/sandbox` via `mise` so you can patch them in place with `mise upgrade`.
 - **Native terminal workflow:** Connects via `openshell sandbox ssh-config` + `tmux -CC`, with a managed SSH fragment (`ods sandbox ssh-config --write`) tracking each managed sandbox's logical name.
-- **Explicit `openshell` commands, narrow operator UX:** `ods` only automates reviewed command sequences under the contracts defined in [`docs/ods.md`](docs/ods.md); it never becomes a generic `openshell` proxy, accepts host paths, or mutates foreign sandboxes. Every mutation targets an exact gateway instance ID — never a bare name, prefix, role, or tier.
+- **Explicit `openshell` commands, narrow operator UX:** `ods` only automates reviewed command sequences under the contracts defined in [`docs/ods.md`](docs/ods.md); it never becomes a generic `openshell` proxy, accepts no host paths for sandbox content, and never mutates foreign sandboxes. Every mutation targets an exact gateway instance ID — never a bare name, prefix, role, or tier.
 
 ## Repository Layout
 
@@ -24,7 +24,8 @@ openshell-dev-setup/
 |   |-- macos-vm/                # Apple Silicon MicroVM gateway.toml.example & setup guide
 |   `-- remote-or-linux/         # Using this repo against a remote/Linux/K8s gateway
 `-- docs/
-    `-- ods.md                  # `ods` model, safety invariants, backup/restore contracts
+    |-- ods.md                  # `ods` model, safety invariants, backup/restore contracts
+    `-- TODO.md                 # Sketch for in-place policy-only upgrades
 ```
 
 Sandbox templates (base image, policies, guest files, provider profiles) live in the catalog repo: [`openshell-sandbox-catalog`](https://github.com/bbrowning/openshell-sandbox-catalog). This repository contains the `ods` host-side manager and the gateway setup guides only.

@@ -117,7 +117,8 @@ operator-reviewed OpenShell commands.
 - `~/.config/ods/ssh_config` — the managed SSH fragment (see below).
 - `~/.local/share/ods/catalogs/<catalog-digest>` — content-addressed catalog installs.
 - `~/.local/state/ods/state.yaml` — host state (schema v3) and its mutation lock.
-- `~/.local/state/ods/backups/<backup-id>/` — source backups and `restore-reviews/`.
+- `~/.local/state/ods/backups/<backup-id>/` — source backups.
+- `~/.local/state/ods/backups/restore-reviews/<plan-hash-digest>/review.jsonl` — restore review manifests.
 
 ## SSH aliases
 

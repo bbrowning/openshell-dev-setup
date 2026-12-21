@@ -1,5 +1,8 @@
+mod common;
+
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
+use common::MockOpenShell;
 use ods::{
     catalog,
     catalog::SandboxTemplate,
@@ -10,7 +13,7 @@ use ods::{
     sandbox::{self, SandboxStateStore, SandboxVerificationStatus},
     status::{
         expected_vm_image_identity, GatewaySandbox, GuestChecksum, GuestInventory,
-        GuestInventoryMetadata, MockOpenShell, OpenShellAdapter, VmImageIdentity,
+        GuestInventoryMetadata, OpenShellAdapter, VmImageIdentity,
     },
 };
 use sha2::{Digest as Sha256Digest, Sha256};
@@ -107,7 +110,6 @@ fn same_template_restore_success_binds_digests_and_records_restore() {
         preflight.target_catalog_digest.as_ref(),
         Some(&record.catalog_digest)
     );
-    assert_eq!(preflight.target_manifest_digest, None);
     assert_eq!(preflight.target_template_digest, record.template_digest);
     assert_eq!(preflight.target_creation_plan_hash, record.plan_hash);
     assert_eq!(preflight.target_instance_id, TARGET_INSTANCE_ID);
@@ -1182,7 +1184,7 @@ fn mock_adapter(
     host_config: &HostConfig,
     sandboxes: Vec<GatewaySandbox>,
 ) -> MockOpenShell {
-    MockOpenShell::pre_ods_repository(catalog.root(), template, host_config)
+    MockOpenShell::catalog_fixture(catalog.root(), template, host_config)
         .expect("mock adapter")
         .with_sandboxes(sandboxes)
 }

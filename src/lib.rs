@@ -1,5 +1,5 @@
 pub mod catalog;
-pub mod checkout;
+mod checkout;
 pub mod execution;
 pub mod host_state;
 pub mod manifest;
@@ -8,4 +8,4 @@ pub mod plan;
 pub mod sandbox;
 pub mod ssh_config;
 pub mod status;
-pub mod verify;
+mod verify;

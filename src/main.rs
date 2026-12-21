@@ -287,10 +287,9 @@ fn sandbox_failure(operation: &str, home: &std::path::Path, error: SandboxError)
             "install the pinned catalog content as instructed above, then rerun the command"
                 .to_string()
         }
-        SandboxError::State { message } if message.contains("schema v2") => {
-            "this host state predates the catalog/sandbox model; 'ods migrate' no longer exists - recreate the sandbox from an installed catalog, or restore from a backup".to_string()
-        }
-        SandboxError::State { message } if message.contains("schema v1") => {
+        SandboxError::State { message }
+            if message.contains("schema v2") || message.contains("schema v1") =>
+        {
             "this host state predates the catalog/sandbox model; 'ods migrate' no longer exists - recreate the sandbox from an installed catalog, or restore from a backup".to_string()
         }
         SandboxError::State { message } if message.contains("duplicate logical name") => {

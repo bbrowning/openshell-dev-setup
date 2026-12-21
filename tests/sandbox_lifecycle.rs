@@ -1,5 +1,8 @@
+mod common;
+
 use std::{collections::BTreeSet, fs, path::Path};
 
+use common::MockOpenShell;
 use ods::{
     catalog,
     catalog::SandboxTemplate,
@@ -7,10 +10,7 @@ use ods::{
     manifest::{self},
     plan::HostConfig,
     sandbox::{self, SandboxListFilter, SandboxStateStore, SandboxVerificationStatus},
-    status::{
-        expected_vm_image_identity, GatewaySandbox, MockOpenShell, OpenShellAdapter,
-        VmImageIdentity,
-    },
+    status::{expected_vm_image_identity, GatewaySandbox, OpenShellAdapter, VmImageIdentity},
 };
 use sha2::{Digest as Sha256Digest, Sha256};
 
@@ -1215,7 +1215,7 @@ fn mock_adapter(
     host_config: &HostConfig,
     sandboxes: Vec<GatewaySandbox>,
 ) -> MockOpenShell {
-    MockOpenShell::pre_ods_repository(catalog.root(), template, host_config)
+    MockOpenShell::catalog_fixture(catalog.root(), template, host_config)
         .expect("mock adapter")
         .with_sandboxes(sandboxes)
 }

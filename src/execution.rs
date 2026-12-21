@@ -45,7 +45,8 @@ pub trait PlanExecutor {
     ) -> Result<ExecutionOutcome, ExecutionError>;
 }
 
-pub(crate) fn execute_internal_command(
+#[doc(hidden)]
+pub fn execute_internal_command(
     command: &PlanCommand,
     context: ExecutionContext<'_>,
 ) -> Result<ExecutionOutcome, ExecutionError> {

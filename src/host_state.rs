@@ -35,24 +35,15 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, HostStateError> {
 #[serde(rename_all = "kebab-case")]
 pub enum Provenance {
     OdsCreated,
-    AdoptedAsIs,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TransactionPhase {
-    Idle,
-    Preflight,
-    RecordedPlan,
     Creating,
-    Created,
-    Uploading,
-    Installing,
-    AttachingProviders,
     Verifying,
     Complete,
     Deleting,
-    Failed,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -123,21 +114,13 @@ pub struct HostStateStore {
 }
 
 impl HostStateStore {
-    pub fn new(state_directory: impl Into<PathBuf>) -> Self {
+    pub(crate) fn new(state_directory: impl Into<PathBuf>) -> Self {
         Self {
             state_directory: state_directory.into(),
         }
     }
 
-    pub fn for_home(home: &Path) -> Self {
-        Self::new(home.join(".local/state/ods"))
-    }
-
     pub fn try_acquire_mutation_lock(&self) -> Result<MutationLock, HostStateError> {
-        self.acquire_mutation_lock(false)
-    }
-
-    fn acquire_mutation_lock(&self, blocking: bool) -> Result<MutationLock, HostStateError> {
         self.ensure_state_directory()?;
         let lock_path = self.state_directory.join(LOCK_FILE_NAME);
         if let Ok(metadata) = fs::symlink_metadata(&lock_path) {
@@ -155,9 +138,7 @@ impl HostStateStore {
             .truncate(false)
             .open(&lock_path)?;
         file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        if blocking {
-            file.lock_exclusive()?;
-        } else if let Err(error) = file.try_lock_exclusive() {
+        if let Err(error) = file.try_lock_exclusive() {
             if error.kind() != ErrorKind::WouldBlock {
                 return Err(error.into());
             }
