@@ -478,6 +478,7 @@ pub enum SandboxCheckStatus {
     Ok,
     Drift,
     Unauditable,
+    Skipped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -535,6 +536,7 @@ impl SandboxCheckStatus {
             Self::Ok => "ok",
             Self::Drift => "drift",
             Self::Unauditable => "unauditable",
+            Self::Skipped => "skipped",
         }
     }
 }
@@ -2220,22 +2222,33 @@ fn verify_sandbox(
         "gateway reachable".to_string(),
     );
 
-    let expected_identity = VmImageIdentity {
-        image_reference: crate::manifest::image_reference(&template.image),
-        image_identity: expected_vm_image_identity(
-            &template.openshell_cli.version,
-            &template.image.index_digest,
-            &host_config.vm.image_account,
-        ),
-    };
-    push_adapter_check(
-        &mut checks,
-        "vm-image-identity",
-        adapter
-            .read_vm_image_identity(&sandbox.instance_id)
-            .map(|identity| identity == Some(expected_identity)),
-        "host-side image identity matches the pinned template".to_string(),
-    );
+    match host_config.vm.as_ref() {
+        Some(vm) => {
+            let expected_identity = VmImageIdentity {
+                image_reference: crate::manifest::image_reference(&template.image),
+                image_identity: expected_vm_image_identity(
+                    &template.openshell_cli.version,
+                    &template.image.index_digest,
+                    &vm.image_account,
+                ),
+            };
+            push_adapter_check(
+                &mut checks,
+                "vm-image-identity",
+                adapter
+                    .read_vm_image_identity(&sandbox.instance_id)
+                    .map(|identity| identity == Some(expected_identity)),
+                "host-side image identity matches the pinned template".to_string(),
+            );
+        }
+        None => {
+            checks.push(SandboxVerificationCheck {
+                name: "vm-image-identity".to_string(),
+                status: SandboxCheckStatus::Skipped,
+                detail: "host has no vm driver configured".to_string(),
+            });
+        }
+    }
 
     verify_policy(
         repository_root,
@@ -2254,10 +2267,12 @@ fn verify_sandbox(
         &mut checks,
     )?;
 
-    let status = if checks
-        .iter()
-        .all(|check| check.status == SandboxCheckStatus::Ok)
-    {
+    let status = if checks.iter().all(|check| {
+        matches!(
+            check.status,
+            SandboxCheckStatus::Ok | SandboxCheckStatus::Skipped
+        )
+    }) {
         SandboxVerificationStatus::Healthy
     } else {
         SandboxVerificationStatus::Unhealthy

@@ -28,6 +28,7 @@ const BETA_POLICY: &str = "version: 1\nname: beta\n";
 const ADAPTER: &str = "print(\"adapter\")\n";
 const ALPHA_MISE: &str = "[tools]\nalpha = \"1.0.0\"\n";
 const BETA_MISE: &str = "[tools]\nbeta = \"2.0.0\"\n";
+const LLM_ENV: &str = "export LLM_BASE_URL=http://<llm-host>:8000\n";
 const GITHUB_PROFILE: &str = "id: github\ndisplay_name: GitHub\ndescription: GitHub API and Git operations\ncategory: source_control\ncredentials:\n  - name: api_token\n    description: GitHub token\n    env_vars: [GITHUB_TOKEN, GH_TOKEN]\n    required: true\n    auth_style: bearer\n    header_name: authorization\ndiscovery:\n  credentials: [api_token]\nendpoints:\n  - host: api.github.com\n    port: 443\n    protocol: rest\n    access: read-only\n    enforcement: enforce\nbinaries:\n  - /usr/bin/gh\n";
 
 #[test]
@@ -1266,7 +1267,11 @@ fn expected_identity(template: &SandboxTemplate, host_config: &HostConfig) -> Vm
         image_identity: expected_vm_image_identity(
             &template.openshell_cli.version,
             &template.image.index_digest,
-            &host_config.vm.image_account,
+            &host_config
+                .vm
+                .as_ref()
+                .expect("vm host config")
+                .image_account,
         ),
     }
 }
@@ -1395,6 +1400,7 @@ fn write_catalog_fixture(destination: &Path) {
     fs::write(destination.join("guest/adapter.py"), ADAPTER).expect("adapter");
     fs::write(destination.join("guest/alpha-mise.toml"), ALPHA_MISE).expect("alpha mise");
     fs::write(destination.join("guest/beta-mise.toml"), BETA_MISE).expect("beta mise");
+    fs::write(destination.join("guest/llm.env"), LLM_ENV).expect("llm env");
     fs::write(
         destination.join("providers/github.profile.yaml"),
         GITHUB_PROFILE,
@@ -1410,6 +1416,7 @@ fn write_catalog_fixture(destination: &Path) {
     let adapter_hash = sha256_file(&destination.join("guest/adapter.py"));
     let alpha_mise_hash = sha256_file(&destination.join("guest/alpha-mise.toml"));
     let beta_mise_hash = sha256_file(&destination.join("guest/beta-mise.toml"));
+    let llm_env_hash = sha256_file(&destination.join("guest/llm.env"));
     let github_hash = sha256_file(&destination.join("providers/github.profile.yaml"));
 
     let text = format!(
@@ -1446,6 +1453,11 @@ sandbox_templates:
         destination: /sandbox/.config/mise/config.toml
         hash: {alpha_mise_hash}
         mode: "0644"
+    guest_environment:
+      source: repo://guest/llm.env
+      destination: /sandbox/.llm.env
+      hash: {llm_env_hash}
+      mode: "0600"
     host_substitutions:
       - placeholder: <llm-host>
         host_config_key: llm_host
@@ -1515,6 +1527,7 @@ sandbox_templates:
         index_b = "d".repeat(64),
         amd64_b = "e".repeat(64),
         arm64_b = "f".repeat(64),
+        llm_env_hash = llm_env_hash,
     );
     fs::write(destination.join("ods.lock.yaml"), text).expect("catalog manifest");
     catalog::CatalogManifest::load(destination).expect("fixture catalog should validate");
@@ -1526,3 +1539,130 @@ fn sha256_file(path: &Path) -> String {
 }
 
 use std::process::Command;
+
+#[test]
+fn create_renders_guest_environment_from_catalog_artifact() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    let adapter = mock_adapter(&catalog, &template, &host_config, vec![foreign_sandbox()])
+        .with_created_instance_id("foo-instance");
+    sandbox::create(
+        home.path(),
+        ALIAS,
+        TEMPLATE_NAME,
+        "foo",
+        Some("ods-foo"),
+        &host_config,
+        &adapter,
+        &adapter,
+    )
+    .expect("create sandbox");
+
+    let rendered =
+        fs::read_to_string(catalog.root().join(".llm.env")).expect("rendered environment file");
+    assert_eq!(
+        rendered,
+        format!("export LLM_BASE_URL=http://{LLM_HOST}:8000\n")
+    );
+}
+
+#[test]
+fn create_renders_legacy_llm_env_when_catalog_omits_artifact() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let template = catalog_template(&catalog, "beta");
+    assert!(template.guest_environment.is_none());
+
+    let adapter = mock_adapter(&catalog, &template, &host_config, vec![foreign_sandbox()])
+        .with_created_instance_id("foo-instance");
+    sandbox::create(
+        home.path(),
+        ALIAS,
+        "beta",
+        "foo",
+        Some("ods-foo"),
+        &host_config,
+        &adapter,
+        &adapter,
+    )
+    .expect("create sandbox");
+
+    let rendered =
+        fs::read_to_string(catalog.root().join(".llm.env")).expect("rendered environment file");
+    assert_eq!(
+        rendered,
+        format!("export LLM_BASE_URL=https://{LLM_HOST}\n")
+    );
+}
+
+#[test]
+fn verify_skips_vm_image_identity_without_vm_host_config() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let mac_config = HostConfig::new(LLM_HOST).expect("mac host config");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &mac_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+
+    let gateways = vec![
+        foreign_sandbox(),
+        managed_gateway(&template, "foo-instance", "ods-foo"),
+    ];
+    let healthy = healthy_adapter(&catalog, &template, &mac_config, gateways);
+    let host_config = HostConfig {
+        llm_host: LLM_HOST.to_string(),
+        vm: None,
+    };
+    let report = sandbox::verify(&host_config, home.path(), &healthy, "foo")
+        .expect("verify without vm config");
+    assert_eq!(
+        report.status,
+        SandboxVerificationStatus::Healthy,
+        "{}",
+        report.human_readable()
+    );
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.name == "vm-image-identity")
+        .expect("vm-image-identity check is reported as skipped");
+    assert_eq!(check.status, ods::sandbox::SandboxCheckStatus::Skipped);
+}
+
+#[test]
+fn host_config_loads_without_a_vm_section() {
+    let home = tempfile::tempdir().expect("home");
+    let config_directory = home.path().join(".config/ods");
+    fs::create_dir_all(&config_directory).expect("config directory");
+    let state_directory = home.path().join(".local/state/ods");
+    fs::create_dir_all(&state_directory).expect("state directory");
+    let config_path = config_directory.join("config.yaml");
+    fs::write(&config_path, "llm_host: llm.internal.example.test\n").expect("host config");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&config_directory, fs::Permissions::from_mode(0o700))
+            .expect("config directory mode");
+        fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600))
+            .expect("config file mode");
+    }
+
+    let host_config = HostConfig::load(home.path()).expect("vm-less host config loads");
+    assert!(host_config.vm.is_none());
+    assert_eq!(host_config.llm_host, LLM_HOST);
+}

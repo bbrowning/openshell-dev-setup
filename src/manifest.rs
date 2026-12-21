@@ -645,6 +645,47 @@ pub(crate) fn validate_endpoint_substitution(
     Ok(())
 }
 
+pub(crate) fn validate_substitution_placeholders(
+    artifact_name: &str,
+    text: &str,
+    placeholders: &BTreeSet<String>,
+) -> Result<(), ManifestError> {
+    let mut rest = text;
+    loop {
+        let Some(start) = rest.find('<') else {
+            return Ok(());
+        };
+        let after_open = &rest[start + 1..];
+        let next_open = after_open.find('<');
+        let next_close = after_open.find('>');
+        let stray_open = match (next_open, next_close) {
+            (Some(_), None) => true,
+            (Some(open), Some(close)) => open < close,
+            (None, _) => false,
+        };
+        if stray_open {
+            rest = after_open;
+            continue;
+        }
+        let Some(end) = next_close else {
+            rest = after_open;
+            continue;
+        };
+        let token = &after_open[..end];
+        if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            rest = &after_open[end + 1..];
+            continue;
+        }
+        let placeholder = format!("<{token}>");
+        if !placeholders.contains(&placeholder) {
+            return invalid(format!(
+                "{artifact_name} uses undeclared host substitution '{placeholder}'"
+            ));
+        }
+        rest = &after_open[end + 1..];
+    }
+}
+
 fn yaml_value_to_json(value: serde_yaml::Value) -> Result<serde_json::Value, ManifestError> {
     match value {
         serde_yaml::Value::Null => Ok(serde_json::Value::Null),

@@ -35,7 +35,8 @@ fn invalid<T>(message: impl Into<String>) -> Result<T, PlanError> {
 #[serde(deny_unknown_fields)]
 pub struct HostConfig {
     pub llm_host: String,
-    pub vm: VmHostConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm: Option<VmHostConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -66,10 +67,10 @@ impl HostConfig {
         validate_vm_image_account(&image_account)?;
         Ok(Self {
             llm_host,
-            vm: VmHostConfig {
+            vm: Some(VmHostConfig {
                 state_dir,
                 image_account,
-            },
+            }),
         })
     }
 
@@ -94,8 +95,10 @@ impl HostConfig {
 
         let config: HostConfig = serde_yaml::from_str(&fs::read_to_string(config_path)?)?;
         validate_hostname(&config.llm_host)?;
-        validate_vm_state_dir(&config.vm.state_dir)?;
-        validate_vm_image_account(&config.vm.image_account)?;
+        if let Some(vm) = &config.vm {
+            validate_vm_state_dir(&vm.state_dir)?;
+            validate_vm_image_account(&vm.image_account)?;
+        }
         Ok(config)
     }
 
@@ -466,9 +469,11 @@ pub(crate) fn render_prevalidated(
         image_reference: crate::manifest::image_reference(&template.image),
     });
 
+    let (rendered_environment, environment_destination, environment_mode) =
+        rendered_guest_environment(repository_root, template, host_config)?;
     let guest_files =
         crate::manifest::all_guest_files(&template.guest_adapter, &template.guest_files);
-    let directories = guest_files
+    let mut directories = guest_files
         .iter()
         .filter_map(|file| {
             PathBuf::from(file.destination.as_ref())
@@ -477,6 +482,12 @@ pub(crate) fn render_prevalidated(
         })
         .filter(|path| path != "/sandbox")
         .collect::<std::collections::BTreeSet<_>>();
+    if let Some(parent) = PathBuf::from(&environment_destination).parent() {
+        let parent = parent.to_string_lossy().to_string();
+        if parent != "/sandbox" {
+            directories.insert(parent);
+        }
+    }
     commands.push(PlanCommand::MakeDirectories {
         sandbox: sandbox_name.clone(),
         guest_paths: directories
@@ -497,8 +508,7 @@ pub(crate) fn render_prevalidated(
             mode: file.mode.clone(),
         });
     }
-    let rendered_environment = format!("export LLM_BASE_URL=https://{}\n", host_config.llm_host);
-    let environment_destination = GuestPath::try_from("/sandbox/.llm.env".to_string())?;
+    let environment_destination = GuestPath::try_from(environment_destination)?;
     commands.push(PlanCommand::RenderGuestEnvironment {
         destination: environment_destination.clone(),
         rendered_hash: Digest::from_sha256_bytes(rendered_environment.as_bytes()),
@@ -511,7 +521,7 @@ pub(crate) fn render_prevalidated(
     commands.push(PlanCommand::SetGuestFileMode {
         sandbox: sandbox_name.clone(),
         path: environment_destination,
-        mode: FileMode::try_from("0600".to_string())?,
+        mode: environment_mode,
     });
     commands.push(PlanCommand::InstallPinnedTools {
         sandbox: sandbox_name.clone(),
@@ -529,6 +539,35 @@ pub(crate) fn render_prevalidated(
         resources: template.resources.clone(),
         commands,
     })
+}
+
+pub(crate) fn rendered_guest_environment(
+    repository_root: &Path,
+    template: &SandboxTemplate,
+    host_config: &HostConfig,
+) -> Result<(String, String, FileMode), PlanError> {
+    match &template.guest_environment {
+        Some(artifact) => {
+            let source = artifact.source.as_ref().trim_start_matches("repo://");
+            let mut rendered = fs::read_to_string(repository_root.join(source))?;
+            for substitution in &template.host_substitutions {
+                rendered = rendered.replace(
+                    substitution.placeholder.as_str(),
+                    host_config.value(substitution.host_config_key),
+                );
+            }
+            Ok((
+                rendered,
+                artifact.destination.as_ref().to_string(),
+                artifact.mode.clone(),
+            ))
+        }
+        None => Ok((
+            format!("export LLM_BASE_URL=https://{}\n", host_config.llm_host),
+            "/sandbox/.llm.env".to_string(),
+            FileMode::try_from("0600".to_string())?,
+        )),
+    }
 }
 
 pub(crate) fn rendered_provider_profile_text(

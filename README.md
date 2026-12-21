@@ -54,7 +54,7 @@ The base image is built by CI in [`openshell-sandbox-catalog`](https://github.co
 
    The install records the exact commit and a catalog digest; every sandbox created from it pins that digest.
 
-2. Host configuration lives in `~/.config/ods/config.yaml` (`llm_host`, plus `vm.state_dir` and `vm.image_account` for the Apple Silicon `vm` driver).
+2. Host configuration lives in `~/.config/ods/config.yaml` (`llm_host`; the `vm` section — `vm.state_dir` and `vm.image_account` — is optional and only needed for the Apple Silicon `vm` driver).
 
 3. Create, then verify:
 

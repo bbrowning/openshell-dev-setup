@@ -509,6 +509,7 @@ fn fixture_template() -> SandboxTemplate {
         },
         guest_adapter: adapter_file,
         guest_files: Vec::new(),
+        guest_environment: None,
         host_substitutions: Vec::new(),
         policy: PolicyArtifact {
             source: artifact("policies/alpha.yaml"),

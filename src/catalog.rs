@@ -76,6 +76,8 @@ pub struct SandboxTemplate {
     pub base_policy: PolicyArtifact,
     pub guest_adapter: GuestFile,
     pub guest_files: Vec<GuestFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_environment: Option<GuestFile>,
     pub host_substitutions: Vec<HostSubstitution>,
     pub policy: PolicyArtifact,
     pub providers: Vec<Provider>,
@@ -194,6 +196,30 @@ fn validate_template(
                 template.name
             ));
         }
+    }
+
+    if let Some(artifact) = &template.guest_environment {
+        crate::manifest::validate_guest_file(artifact, repository_root)
+            .map_err(template_manifest_error)?;
+        if !destinations.insert(artifact.destination.as_ref()) {
+            return invalid(format!(
+                "duplicate guest destination '{}' in template '{}'",
+                artifact.destination.as_ref(),
+                template.name
+            ));
+        }
+        let source = artifact.source.as_ref().trim_start_matches("repo://");
+        let text = crate::manifest::read_regular_file(
+            &repository_root.join(source),
+            MAX_STRING_BYTES as u64,
+        )
+        .map_err(template_manifest_error)?;
+        crate::manifest::validate_substitution_placeholders(
+            artifact.source.as_ref(),
+            &text,
+            &placeholders,
+        )
+        .map_err(template_manifest_error)?;
     }
 
     let mut provider_ids = BTreeSet::new();
@@ -632,6 +658,7 @@ mod tests {
     const ADAPTER: &str = "print(\"adapter\")\n";
     const ALPHA_MISE: &str = "[tools]\nalpha = \"1.0.0\"\n";
     const BETA_MISE: &str = "[tools]\nbeta = \"1.0.0\"\n";
+    const LLM_ENV: &str = "export LLM_BASE_URL=http://<llm-host>:8000\n";
 
     fn sha256_file(path: &Path) -> String {
         let bytes = fs::read(path).expect("read fixture file");
@@ -651,6 +678,7 @@ mod tests {
         fs::write(root.join("guest/adapter.py"), ADAPTER).expect("adapter");
         fs::write(root.join("guest/alpha-mise.toml"), ALPHA_MISE).expect("alpha mise");
         fs::write(root.join("guest/beta-mise.toml"), BETA_MISE).expect("beta mise");
+        fs::write(root.join("guest/llm.env"), LLM_ENV).expect("llm env");
         fs::write(
             root.join("providers/github.profile.yaml"),
             provider_profile(
@@ -714,6 +742,7 @@ mod tests {
         let adapter_hash = sha256_file(&root.join("guest/adapter.py"));
         let alpha_mise_hash = sha256_file(&root.join("guest/alpha-mise.toml"));
         let beta_mise_hash = sha256_file(&root.join("guest/beta-mise.toml"));
+        let llm_env_hash = sha256_file(&root.join("guest/llm.env"));
         let github_hash = sha256_file(&root.join("providers/github.profile.yaml"));
         let llm_hash = sha256_file(&root.join("providers/llm-selfhosted.profile.yaml"));
 
@@ -806,6 +835,11 @@ sandbox_templates:
         destination: /sandbox/.config/mise/config.toml
         hash: {beta_mise_hash}
         mode: "0644"
+    guest_environment:
+      source: repo://guest/llm.env
+      destination: /sandbox/.llm.env
+      hash: {llm_env_hash}
+      mode: "0600"
     host_substitutions:
       - placeholder: <llm-host>
         host_config_key: llm_host
@@ -837,6 +871,7 @@ sandbox_templates:
             index_beta = "d".repeat(64),
             amd64_beta = "e".repeat(64),
             arm64_beta = "f".repeat(64),
+            llm_env_hash = llm_env_hash,
         )
     }
 
@@ -1160,5 +1195,96 @@ sandbox_templates:
         let error = validation_error(&edited, repository.path());
 
         assert!(error.contains("secret-shaped value"), "{error}");
+    }
+
+    #[test]
+    fn guest_environment_artifact_is_accepted() {
+        let (repository, text) = valid_catalog();
+
+        let manifest = CatalogManifest::parse(&text).expect("catalog parses");
+        manifest
+            .validate(repository.path())
+            .expect("catalog with guest environment validates");
+        let beta = manifest.template("beta").expect("beta template");
+        let artifact = beta
+            .guest_environment
+            .as_ref()
+            .expect("beta declares a guest environment artifact");
+        assert_eq!(artifact.source.as_ref(), "repo://guest/llm.env");
+        assert_eq!(artifact.destination.as_ref(), "/sandbox/.llm.env");
+        assert_eq!(artifact.mode.as_ref(), "0600");
+    }
+
+    #[test]
+    fn guest_environment_with_undeclared_placeholder_is_rejected() {
+        let (repository, text) = valid_catalog();
+        let artifact = repository.path().join("guest/llm.env");
+        let original = sha256_file(&artifact);
+        fs::write(&artifact, "export LLM_BASE_URL=http://<extra-host>:8000\n")
+            .expect("overwrite artifact");
+        let replacement = sha256_file(&artifact);
+        let edited = text.replace(&original, &replacement);
+        assert_ne!(edited, text, "fixture must contain the artifact hash");
+
+        let error = validation_error(&edited, repository.path());
+
+        assert!(
+            error.contains("undeclared host substitution '<extra-host>'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn guest_environment_with_mistyped_placeholder_is_rejected() {
+        for mistyped in ["<llm_host>", "<LLM_HOST>", "<llm.host>", "<llm-host-typo>"] {
+            let (repository, text) = valid_catalog();
+            let artifact = repository.path().join("guest/llm.env");
+            let original = sha256_file(&artifact);
+            fs::write(
+                &artifact,
+                format!("export LLM_BASE_URL=http://{mistyped}:8000\n"),
+            )
+            .expect("overwrite artifact");
+            let replacement = sha256_file(&artifact);
+            let edited = text.replace(&original, &replacement);
+
+            let error = validation_error(&edited, repository.path());
+
+            assert!(
+                error.contains(&format!("undeclared host substitution '{mistyped}'")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn guest_environment_shell_syntax_is_accepted() {
+        let (repository, text) = valid_catalog();
+        let artifact = repository.path().join("guest/llm.env");
+        let original = sha256_file(&artifact);
+        fs::write(
+            &artifact,
+            "export LLM_BASE_URL=http://<llm-host>:8000\nexport REDIRECT=a < b > c # a < b > c\nexport EMPTY=<>\nexport SPACED=< >\n",
+        )
+        .expect("overwrite artifact");
+        let replacement = sha256_file(&artifact);
+        let edited = text.replace(&original, &replacement);
+
+        let manifest = CatalogManifest::parse(&edited).expect("catalog parses");
+        manifest
+            .validate(repository.path())
+            .expect("shell syntax in the artifact is allowed");
+    }
+
+    #[test]
+    fn guest_environment_hash_mismatch_is_rejected() {
+        let (repository, text) = valid_catalog();
+        let artifact = repository.path().join("guest/llm.env");
+        fs::write(&artifact, "export LLM_BASE_URL=https://<llm-host>\n")
+            .expect("overwrite artifact");
+
+        let error = validation_error(&text, repository.path());
+
+        assert!(error.contains("guest file hash mismatch"), "{error}");
     }
 }

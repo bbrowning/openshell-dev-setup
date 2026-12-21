@@ -77,10 +77,11 @@ pub fn execute_internal_command(
             )?;
         }
         PlanCommand::RenderGuestEnvironment { rendered_hash, .. } => {
-            let rendered = format!(
-                "export LLM_BASE_URL=https://{}\n",
-                context.host_config.llm_host
-            );
+            let (rendered, _, _) = crate::plan::rendered_guest_environment(
+                context.repository_root,
+                context.template,
+                context.host_config,
+            )?;
             write_rendered_file(
                 &context.repository_root.join(".llm.env"),
                 rendered.as_bytes(),

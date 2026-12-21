@@ -1235,7 +1235,11 @@ fn expected_identity(template: &SandboxTemplate, host_config: &HostConfig) -> Vm
         image_identity: expected_vm_image_identity(
             &template.openshell_cli.version,
             &template.image.index_digest,
-            &host_config.vm.image_account,
+            &host_config
+                .vm
+                .as_ref()
+                .expect("vm host config")
+                .image_account,
         ),
     }
 }

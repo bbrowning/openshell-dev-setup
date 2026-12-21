@@ -946,7 +946,7 @@ impl<'de> Deserialize<'de> for BinaryProfileDescription {
 #[derive(Clone, Debug)]
 pub struct RealOpenShell {
     executable: String,
-    vm: VmHostConfig,
+    vm: Option<VmHostConfig>,
     root: PathBuf,
 }
 
@@ -995,21 +995,21 @@ impl RealOpenShell {
     pub fn new(executable: impl Into<String>) -> Self {
         Self::with_vm(
             executable,
-            VmHostConfig {
+            Some(VmHostConfig {
                 state_dir: PathBuf::from("/opt/homebrew/var/openshell/vm-driver"),
                 image_account: "image-account".to_string(),
-            },
+            }),
         )
     }
 
-    pub fn with_vm(executable: impl Into<String>, vm: VmHostConfig) -> Self {
+    pub fn with_vm(executable: impl Into<String>, vm: Option<VmHostConfig>) -> Self {
         let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Self::with_vm_and_root(executable, vm, root)
     }
 
     pub fn with_vm_and_root(
         executable: impl Into<String>,
-        vm: VmHostConfig,
+        vm: Option<VmHostConfig>,
         root: impl Into<PathBuf>,
     ) -> Self {
         Self {
@@ -1607,7 +1607,10 @@ impl OpenShellAdapter for RealOpenShell {
             return invalid("OpenShell returned an unsafe sandbox ID");
         }
 
-        let sandbox_directory = self.vm.state_dir.join("sandboxes").join(sandbox_id);
+        let Some(vm) = &self.vm else {
+            return Ok(None);
+        };
+        let sandbox_directory = vm.state_dir.join("sandboxes").join(sandbox_id);
         let image_reference = read_vm_identity_file(&sandbox_directory.join("image-reference"))?;
         let image_identity = read_vm_identity_file(&sandbox_directory.join("image-identity"))?;
 

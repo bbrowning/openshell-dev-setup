@@ -74,7 +74,14 @@ absence fails closed. Renaming `foo` to `bar` changes only ODS state and never m
 sandbox or its recorded creation-plan hash. Creating a new `foo` is possible after the previous
 `foo` record is renamed or retired.
 
-A sandbox template is reusable and names its image, policy, guest files, providers, and host substitutions. A
+A sandbox template is reusable and names its image, policy, guest files, providers, and host substitutions. A template may also
+declare an optional `guest_environment` artifact (a host-substituted guest file, e.g. `/sandbox/.llm.env`). When declared, the
+create plan renders it with the template's host substitutions (fail-closed: every `<...>` span in the artifact that is non-empty and contains no
+ASCII whitespace must be a declared substitution — a malformed or mistyped token such as `<llm_host>` is rejected at catalog validation;
+spans with whitespace (`a < b > c`, `< >`, `<>`) are treated as shell syntax and are not tokens; the declared file hash pins the pre-render source), uploads it with its declared mode, and the rendered
+bytes are pinned into the plan hash at creation time. The `verify` command does not audit the rendered artifact (same as before this
+section existed). When absent, the create plan renders the legacy default (`export LLM_BASE_URL=https://<llm_host>`),
+byte-identical to previous catalogs. A
 created instance records the template digest, its logical name, physical name, and exact instance ID.
 
 ## Command surface
@@ -112,7 +119,7 @@ operator-reviewed OpenShell commands.
 
 ## Host layout
 
-- `~/.config/ods/config.yaml` — host configuration (`llm_host`, plus `vm.state_dir` and `vm.image_account`); directory mode 0700, file mode 0600.
+- `~/.config/ods/config.yaml` — host configuration (`llm_host`; the `vm` section — `vm.state_dir` and `vm.image_account` — is optional and only read by hosts running the Apple Silicon `vm` driver, where the `vm-image-identity` verify check applies; `vm.image_account` must be `image-account` when present). Directory mode 0700, file mode 0600. A host without a `vm` section loads fine; `ods sandbox verify` reports `vm-image-identity` as `skipped` and does not fail the health verdict on it.
 - `~/.config/ods/catalogs.yaml` — the catalog registry.
 - `~/.config/ods/ssh_config` — the managed SSH fragment (see below).
 - `~/.local/share/ods/catalogs/<catalog-digest>` — content-addressed catalog installs.
