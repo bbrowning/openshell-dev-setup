@@ -391,6 +391,8 @@ pub(crate) enum GatewayLookupError {
 
 #[doc(hidden)]
 pub const OPENSHELL_NAME_MAX_BYTES: usize = 19;
+/// Minimum bytes reserved for the unique suffix of an auto-generated gateway name.
+pub const GATEWAY_NAME_MIN_SUFFIX_BYTES: usize = 6;
 
 pub(crate) fn validate_gateway_summaries(
     summaries: &[GatewaySandbox],

@@ -19,7 +19,8 @@ use crate::migration::{self, MigrationError};
 use crate::plan::{self, GuestFileReconciliation, HostConfig, PlanCommand};
 use crate::status::{
     expected_vm_image_identity, GatewayLookupError, GatewaySandbox, OpenShellAdapter,
-    ProviderIdentityStatus, StatusError, VmImageIdentity, OPENSHELL_NAME_MAX_BYTES,
+    ProviderIdentityStatus, StatusError, VmImageIdentity, GATEWAY_NAME_MIN_SUFFIX_BYTES,
+    OPENSHELL_NAME_MAX_BYTES,
 };
 use crate::verify::{self, parse_mode_output, parse_sha256_output, VerificationError};
 
@@ -28,7 +29,6 @@ pub const SANDBOX_PLAN_SCHEMA_VERSION: u32 = 3;
 const STATE_FILE_NAME: &str = "state.yaml";
 const MAX_STATE_BYTES: u64 = 1024 * 1024;
 const MAX_STRING_BYTES: usize = 4096;
-const GATEWAY_NAME_MIN_SUFFIX_BYTES: usize = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SandboxError {

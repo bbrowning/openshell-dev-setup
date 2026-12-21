@@ -146,6 +146,18 @@ The latter passes iff the installed CLI == catalog pin (see #6). The former
 now reports `skipped` (not drift) when the host config has no `vm` section
 (see #1).
 
+## Catalog incident: tier1-local-vllm gateway prefix too long — RESOLVED 2026-12-21
+`ods sandbox create` failed closed before any mutation for
+`tier1-local-vllm` (`ods-tier1-local` left only 3 bytes of the 19-character
+OpenShell gateway name limit for the >= 6-byte unique suffix). Fixed in the
+catalog: `gateway_name_prefix: ods-vllm` (commit `3317524`, catalog digest
+`sha256:40a841dba1a4d7c115e3a8bd3907ca539d919266c3a917b13f07270da3371726`).
+ods now also rejects such prefixes at `ods catalog validate` time
+(`SandboxTemplate::validate_shape` in src/catalog.rs). NOTE: the RHEL host is
+intentionally running the pre-validate-rule binary (`latest` @ `9c5cd49`);
+the new check takes effect for RHEL only after the next ods push + CI + rpm
+refresh there. Do not reinstall the binary on RHEL just for this.
+
 ## Build artifacts (2026-12-21, this builder)
 - `cargo fmt --check` clean; `cargo test` green (one transient
   `real_adapter_smoke` failure seen once under parallel load; 3/3 isolated

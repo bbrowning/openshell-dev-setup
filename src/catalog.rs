@@ -162,7 +162,17 @@ impl CatalogManifest {
 impl SandboxTemplate {
     fn validate_shape(&self) -> Result<(), CatalogError> {
         validate_identifier(&self.name, "template name")?;
-        validate_identifier(&self.gateway_name_prefix, "gateway name prefix")
+        validate_identifier(&self.gateway_name_prefix, "gateway name prefix")?;
+        if self.gateway_name_prefix.len() + 1 + crate::status::GATEWAY_NAME_MIN_SUFFIX_BYTES
+            > crate::status::OPENSHELL_NAME_MAX_BYTES
+        {
+            return invalid(format!(
+                "template gateway name prefix '{}' leaves no room for a unique suffix within OpenShell's {}-character limit",
+                self.gateway_name_prefix,
+                crate::status::OPENSHELL_NAME_MAX_BYTES
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1185,6 +1195,41 @@ sandbox_templates:
         let error = validation_error(&edited, repository.path());
 
         assert!(error.contains("traverses a symlink"), "{error}");
+    }
+
+    #[test]
+    fn gateway_name_prefix_that_leaves_no_suffix_room_is_rejected() {
+        let (repository, text) = valid_catalog();
+        for prefix in ["ods-alphabeta", "ods-beta-toolong"] {
+            let edited = text.replace(
+                "gateway_name_prefix: ods-beta",
+                &format!("gateway_name_prefix: {prefix}"),
+            );
+            assert_ne!(
+                edited, text,
+                "fixture must contain the beta template prefix"
+            );
+
+            let error = validation_error(&edited, repository.path());
+
+            assert!(
+                error.contains("leaves no room for a unique suffix"),
+                "{prefix}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn gateway_name_prefix_at_the_suffix_boundary_is_accepted() {
+        let (repository, text) = valid_catalog();
+        let edited = text.replace(
+            "gateway_name_prefix: ods-beta",
+            "gateway_name_prefix: ods-alphabet",
+        );
+        let manifest = CatalogManifest::parse(&edited).expect("catalog parses");
+        manifest
+            .validate(repository.path())
+            .expect("a 12-byte prefix leaves exactly the minimum suffix room");
     }
 
     #[test]

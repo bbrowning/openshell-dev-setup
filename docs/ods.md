@@ -25,7 +25,7 @@ rewrite of pre-catalog state.
 - The record pins the source URL, the requested ref, the exact resolved commit, the path inside the repository, and
   the catalog digest (the canonical hash of the catalog manifest).
 - `ods catalog list` re-hashes the installed root and prints the pinned identities; a content mismatch fails closed.
-- `ods catalog validate [path]` validates a catalog checkout (defaults to the current directory) without installing it.
+- `ods catalog validate [path]` validates a catalog checkout (defaults to the current directory) without installing it. Validation fails closed on an unusable gateway name prefix: `prefix + 1 byte separator + the 6-byte minimum unique suffix must fit OpenShell's 19-character gateway name limit`. The rule is checked before any gateway mutation, so an over-long prefix is a catalog authoring error, not a create-time surprise.
 
 Every sandbox created from an installed catalog records the catalog digest, source, ref, commit, template name, the
 template digest, and the resolved image digest. Verification and reconcile resolve content strictly through the
