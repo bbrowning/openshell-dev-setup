@@ -80,8 +80,8 @@ TLS-service sandbox and one vllm sandbox on one RHEL box, and moves wire-mode
 out of the reviewed catalog into host config. Guest side confirmed ready:
 guest/llm-scrubd.py speaks plain HTTPConnection for non-https LLM_BASE_URL.
 
-IMPLEMENTED 2026-12-21 (catalog clone at /sandbox/.tmp/openshell-sandbox-catalog,
-UNCOMMITTED — needs a reviewed push before RHEL can install it):
+IMPLEMENTED 2026-12-21 (catalog checkout at /sandbox/src/openshell-sandbox-catalog
+committed as `815cd4c` on `main`; needs a reviewed push before RHEL can install it):
 - new `providers/llm-local.profile.yaml` (`tls: skip`, `protocol: rest`,
   `allow_uninspected_credentials: true`, port 8000; placeholder tunnels
   verbatim, never substituted) — profile_hash
