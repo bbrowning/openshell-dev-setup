@@ -28,3 +28,10 @@
 - Do not hardcode current sandbox instance IDs or physical names into reusable gates. Accept exact IDs
   as explicit parameters when a real-host test genuinely needs them.
 - Never ask the Mac operator to mutate the foreign source sandbox during backup development.
+
+## Mac failure regressions
+
+- Turn Mac runtime failures into scrubbed CI regressions; document host-only gaps explicitly.
+- Process/argv/JSON bugs: `tests/real_adapter_smoke.rs`; multi-step flows: `tests/sandbox_*.rs` + `MockOpenShell`.
+- Write the failing test first. Never weaken assertions or make the mock unfaithful to pass.
+- Update `docs/ods.md` if command behavior, invariants, state, or migration workflow change.
