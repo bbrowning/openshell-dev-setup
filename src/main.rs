@@ -5,10 +5,17 @@ use ods::{
 };
 use std::path::PathBuf;
 
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("ODS_BUILD_COMMIT"),
+    ")"
+);
+
 #[derive(Debug, Parser)]
 #[command(
     name = "ods",
-    version,
+    version = VERSION,
     about = "Host-side OpenShell provisioning manager"
 )]
 struct Cli {

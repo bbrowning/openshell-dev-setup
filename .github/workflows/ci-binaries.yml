@@ -1,0 +1,101 @@
+name: CI binaries
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-binaries
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: ods-x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: ods-aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: ods-x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            artifact: ods-aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-binaries-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build binary
+        env:
+          ODS_GIT_SHA: ${{ github.sha }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Smoke-test the binary
+        run: target/${{ matrix.target }}/release/ods --version
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/ods
+          retention-days: 30
+
+  prerelease:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Stage release files
+        run: |
+          mkdir -p dist
+          for dir in artifacts/*/; do
+            name=$(basename "$dir")
+            cp "$dir/ods" "dist/$name"
+          done
+          cd dist
+          sha256sum ods-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Replace floating latest prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/* \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "latest (main)" \
+            --notes "Floating prerelease built from main @ ${{ github.sha }}. Not a versioned release; assets are replaced on every push to main. See SHA256SUMS for checksums."
