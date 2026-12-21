@@ -1022,9 +1022,13 @@ impl RealOpenShell {
     }
 
     fn run(&self, args: &[String]) -> Result<String, StatusError> {
+        self.run_with_cwd(&self.root, args)
+    }
+
+    fn run_with_cwd(&self, cwd: &Path, args: &[String]) -> Result<String, StatusError> {
         let output = Command::new(&self.executable)
             .args(args)
-            .current_dir(&self.root)
+            .current_dir(cwd)
             .output()
             .map_err(|error| StatusError::OpenShell {
                 message: format!("failed to start '{}': {error}", self.executable),
@@ -1056,11 +1060,11 @@ impl RealOpenShell {
         })
     }
 
-    fn run_planned_command(&self, argv: &[String]) -> Result<String, StatusError> {
+    fn run_planned_command_in(&self, cwd: &Path, argv: &[String]) -> Result<String, StatusError> {
         if argv.first().map(String::as_str) != Some("openshell") {
             return invalid("planned external command must begin with 'openshell'");
         }
-        self.run(&argv[1..])
+        self.run_with_cwd(cwd, &argv[1..])
     }
 
     fn require_exact_sandbox(
@@ -1113,6 +1117,7 @@ impl RealOpenShell {
         providers: &[String],
         expected_phase_before: &str,
         expected_phase_after: Option<&str>,
+        cwd: &Path,
     ) -> Result<ExecutionOutcome, crate::execution::ExecutionError> {
         self.require_exact_sandbox(instance_id, name, providers, &[expected_phase_before])
             .map_err(|error| crate::execution::ExecutionError::Validation {
@@ -1123,7 +1128,7 @@ impl RealOpenShell {
             .ok_or_else(|| crate::execution::ExecutionError::Validation {
                 message: "deletion command has no argv".to_string(),
             })?;
-        self.run_planned_command(&argv).map_err(|error| {
+        self.run_planned_command_in(cwd, &argv).map_err(|error| {
             crate::execution::ExecutionError::Validation {
                 message: error.to_string(),
             }
@@ -2306,11 +2311,11 @@ impl PlanExecutor for RealOpenShell {
                         .ok_or_else(|| crate::execution::ExecutionError::Validation {
                             message: "sandbox-create command has no argv".to_string(),
                         })?;
-                let output = self.run_planned_command(&argv).map_err(|error| {
-                    crate::execution::ExecutionError::Validation {
+                let output = self
+                    .run_planned_command_in(context.repository_root, &argv)
+                    .map_err(|error| crate::execution::ExecutionError::Validation {
                         message: error.to_string(),
-                    }
-                })?;
+                    })?;
                 let parsed: SandboxCreateOutput =
                     serde_json::from_str(output.trim()).map_err(|error| {
                         crate::execution::ExecutionError::Validation {
@@ -2342,6 +2347,7 @@ impl PlanExecutor for RealOpenShell {
                 providers,
                 "Ready",
                 Some("Ready"),
+                context.repository_root,
             ),
             command => {
                 let argv =
@@ -2350,11 +2356,10 @@ impl PlanExecutor for RealOpenShell {
                         .ok_or_else(|| crate::execution::ExecutionError::Validation {
                             message: format!("external command {command:?} has no argv"),
                         })?;
-                self.run_planned_command(&argv).map_err(|error| {
-                    crate::execution::ExecutionError::Validation {
+                self.run_planned_command_in(context.repository_root, &argv)
+                    .map_err(|error| crate::execution::ExecutionError::Validation {
                         message: error.to_string(),
-                    }
-                })?;
+                    })?;
                 Ok(ExecutionOutcome::Completed)
             }
         }

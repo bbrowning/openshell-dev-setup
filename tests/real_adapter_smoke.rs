@@ -79,6 +79,62 @@ fn real_executor_does_not_duplicate_the_openshell_program() {
 }
 
 #[test]
+fn real_executor_runs_planned_commands_in_the_pinned_repository_root() {
+    let directory = tempfile::tempdir().expect("temporary executable directory");
+    let executable = directory.path().join("openshell");
+    let record_path = directory.path().join("pwd");
+    fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\ntest -f providers/pinned.profile.yaml\nprintf '%s\n' \"$PWD\" > {}\n",
+            record_path.display()
+        ),
+    )
+    .expect("fixture executable");
+    fs::set_permissions(&executable, PermissionsExt::from_mode(0o755))
+        .expect("fixture executable mode");
+
+    let repository_root = directory.path().join("catalog");
+    fs::create_dir_all(repository_root.join("providers")).expect("catalog root");
+    fs::write(
+        repository_root
+            .join("providers")
+            .join("pinned.profile.yaml"),
+        "id: pinned\n",
+    )
+    .expect("pinned provider profile");
+
+    let template = fixture_template();
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let command = PlanCommand::ProfileLint {
+        profile: "providers/pinned.profile.yaml".to_string(),
+        profile_hash: Digest::try_from(
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_string(),
+        )
+        .expect("digest"),
+    };
+    let adapter = RealOpenShell::new(executable.to_string_lossy().into_owned());
+
+    let outcome = adapter
+        .execute(
+            &command,
+            ExecutionContext {
+                repository_root: &repository_root,
+                template: &template,
+                host_config: &host_config,
+            },
+        )
+        .expect("execute profile lint");
+
+    assert_eq!(outcome, ExecutionOutcome::Completed);
+    let recorded = fs::read_to_string(&record_path).expect("recorded working directory");
+    assert_eq!(
+        recorded.trim_end(),
+        repository_root.to_str().expect("utf-8 root")
+    );
+}
+
+#[test]
 fn real_adapter_reads_base_and_effective_policy_payloads() {
     let directory = tempfile::tempdir().expect("temporary executable directory");
     let executable = directory.path().join("openshell");

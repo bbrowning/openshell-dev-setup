@@ -84,6 +84,8 @@ section existed). When absent, the create plan renders the legacy default (`expo
 byte-identical to previous catalogs. A
 created instance records the template digest, its logical name, physical name, and exact instance ID.
 
+Planned external commands (profile lint/import, provider creation, gateway operations, guest uploads, policy set) all execute with the digest-pinned installed catalog root as their working directory — never with the caller's current directory. Relative catalog paths in the plan (`providers/...`, `policies/...`, `.llm.env`) therefore always resolve against the pinned content that was validated and hashed at install time.
+
 ## Command surface
 
 ```text

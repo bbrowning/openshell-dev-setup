@@ -158,6 +158,19 @@ intentionally running the pre-validate-rule binary (`latest` @ `9c5cd49`);
 the new check takes effect for RHEL only after the next ods push + CI + rpm
 refresh there. Do not reinstall the binary on RHEL just for this.
 
+## Create fails: openshell profile lint -f providers/github.profile.yaml — 'No such file or directory'
+Planned external commands ran with cwd = the caller's cwd (`RealOpenShell::with_vm` used
+`std::env::current_dir`), while the plan's paths are relative to the digest-pinned
+installed catalog root — so lint/upload/policy commands broke unless ods was
+invoked from inside the catalog checkout (which would also have linted the mutable
+checkout, not the pinned content). Found on RHEL 2026-12-21; failed closed before
+any gateway mutation. Fixed in ods: all planned external commands now execute with
+cwd = the installed catalog root; regression test
+`real_executor_runs_planned_commands_in_the_pinned_repository_root`. The fix ships
+with the next ods push + CI; until then, on this RHEL host, run create from the
+installed catalog root (`cd $(ods catalog list` root path)). Track as an
+acceptance-criterion delta until the RHEL binary is refreshed.
+
 ## Build artifacts (2026-12-21, this builder)
 - `cargo fmt --check` clean; `cargo test` green (one transient
   `real_adapter_smoke` failure seen once under parallel load; 3/3 isolated
