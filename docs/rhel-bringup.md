@@ -171,6 +171,16 @@ with the next ods push + CI; until then, on this RHEL host, run create from the
 installed catalog root (`cd $(ods catalog list` root path)). Track as an
 acceptance-criterion delta until the RHEL binary is refreshed.
 
+## Create fails: "configure a non-root workload user present in the pinned image"
+`policies/{base,tier1}.yaml` pinned `process.run_as_user: sandbox`, but the
+pinned base image ships no `sandbox` account (MicroVM creates it at runtime;
+Docker/Podman otherwise default to numeric 1000). The Podman driver refused the
+named selector. Fixed in the catalog (commit `d9cbc98`): numeric `1000` /
+`1000` in both policies; semantic hashes re-pinned in `ods.lock.yaml`; catalog
+digest is now
+`sha256:39792360c4afac77ae43ca3c616654ba962e126e6b0cfad8e1d67147a55aef46`.
+Committed locally; the RHEL reinstall needs the new ref after push.
+
 ## Build artifacts (2026-12-21, this builder)
 - `cargo fmt --check` clean; `cargo test` green (one transient
   `real_adapter_smoke` failure seen once under parallel load; 3/3 isolated
