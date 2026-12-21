@@ -49,5 +49,5 @@ Recovery:
    `cp ~/.config/openshell/gateway.toml ~/.config/openshell/gateway.toml.bak-$(date +%Y%m%d)`
 3. `openshell-gateway config preflight --path ~/.config/openshell/gateway.toml`
 4. `brew services restart openshell`
-5. If `start` now reports the sandbox is in phase `Error`, run `openshell sandbox stop <physical-name>` first (transitions `Error` → `Stopped`), then `openshell sandbox start <physical-name>`.
+5. If `start` now reports the sandbox is in phase `Error`, run `ods sandbox stop --name <name>` first (transitions `Error` → `Stopped`; it does not sync the guest in the `Error` phase), then `ods sandbox start --name <name>`.
 6. Confirm managed identity afterwards: `ods sandbox verify --name <name>` (expect only the known policy drift, if any, to be flagged).

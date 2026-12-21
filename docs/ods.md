@@ -89,6 +89,8 @@ ods sandbox create --catalog <alias> --template <name> --name <name> [--gateway-
 ods sandbox rename --name <old-name> --to <new-name>
 ods sandbox verify --name <name>
 ods sandbox reconcile --name <name>
+ods sandbox stop --name <name>
+ods sandbox start --name <name>
 ods sandbox backup --name <name>
 ods sandbox backup --instance <exact-instance-id>
 ods sandbox preflight --backup <backup-id> --target-name <name>
@@ -97,7 +99,7 @@ ods sandbox delete --name <name> --instance <exact-instance-id> [--retire-stale-
 ods sandbox ssh-config --name <name> [--write]
 ```
 
-`backup`, `preflight`, `restore`, `delete`, `list`, `show`, `rename`, and `ssh-config` are catalog-free: they operate on
+`backup`, `preflight`, `restore`, `delete`, `stop`, `start`, `list`, `show`, `rename`, and `ssh-config` are catalog-free: they operate on
 host state, the backup, and gateway summaries without loading a catalog. `create` selects the installed catalog by
 alias; `verify` and `reconcile` resolve content through the record's pinned catalog digest, with no alias required.
 
@@ -282,6 +284,24 @@ overwritten with the source versions. It is re-runnable against the same target.
 sandbox need not exist at restore time; the verified archive is the source of truth. Restore never
 writes the pinned managed files, and it never mutates the source. The backup ID and restore plan
 are recorded in host state schema v3 as `restore` metadata on the target record.
+
+## Stop and start
+
+`ods sandbox stop --name <name>` and `ods sandbox start --name <name>` stop and start one managed sandbox without
+changing host state:
+
+1. The logical name resolves to exactly one ODS-managed record; absence or ambiguity fails closed. Only ODS-created
+   records in the `Complete` transaction phase are eligible, and foreign sandboxes are never selected.
+2. The recorded exact instance ID is revalidated at the gateway immediately before any mutation; the physical name
+   must match the record. Ambiguous or missing instances fail closed without touching the gateway.
+3. `stop` syncs the guest first when the phase is `Ready`; an `Error` sandbox is stopped without a sync because the
+   guest may be unreachable. `stop` transitions the sandbox to `Stopped`. An already-`Stopped` sandbox is a no-op
+   that only revalidates the exact gateway identity.
+4. `start` accepts `Stopped` or `Error` and requires the gateway to report `Ready` afterwards. An already-`Ready`
+   sandbox is a no-op that only revalidates the exact gateway identity.
+5. Neither command modifies host state, the managed SSH fragment, or the recorded creation-plan hash.
+6. A failed `start` surfaces the openshell error and leaves the managed record unchanged. When the failure mentions
+   an overlay disk size mismatch, follow the recovery steps in `gateway/macos-vm/README.md` and retry.
 
 ## Delete contract
 

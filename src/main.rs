@@ -108,6 +108,18 @@ enum SandboxCommand {
         #[arg(long)]
         name: String,
     },
+    /// Stop one managed sandbox (syncs the guest first when it is Ready)
+    Stop {
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
+    },
+    /// Start one managed sandbox (fails unless the gateway reports Ready afterwards)
+    Start {
+        /// Exact logical sandbox name
+        #[arg(long)]
+        name: String,
+    },
     /// Delete an exact managed sandbox and its state record
     Delete {
         /// Exact current logical sandbox name
@@ -320,6 +332,12 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             SandboxCommand::Reconcile { name } => {
                 run_sandbox_reconcile(&name).map(|output| print!("{output}"))
+            }
+            SandboxCommand::Stop { name } => {
+                run_sandbox_stop(&name).map(|output| print!("{output}"))
+            }
+            SandboxCommand::Start { name } => {
+                run_sandbox_start(&name).map(|output| print!("{output}"))
             }
             SandboxCommand::Delete {
                 name,
@@ -665,6 +683,51 @@ fn run_sandbox_ssh_config(name: &str, write: bool) -> Result<String, String> {
     ))
 }
 
+fn run_sandbox_stop(name: &str) -> Result<String, String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let summary = sandbox::stop(&home, &adapter, name).map_err(|error| {
+        format!(
+            "Failed to stop the sandbox.\nState: {}\nReason: {error}\nFix: run 'ods sandbox list' and resolve the reported managed-record or gateway issue; stop does not use an ODS catalog. The managed record is unchanged.\n",
+            home.join(".local/state/ods/state.yaml").display()
+        )
+    })?;
+
+    Ok(format!(
+        "Sandbox stop complete.\nName: {}\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPhase: {} -> {}\nGuest synced: {}\n",
+        summary.name,
+        summary.managed_id,
+        summary.gateway_name,
+        summary.instance_id,
+        summary.previous_phase,
+        summary.phase,
+        if summary.synced { "yes" } else { "no" },
+    ))
+}
+
+fn run_sandbox_start(name: &str) -> Result<String, String> {
+    let home = home_directory()?;
+    let host_config = plan::HostConfig::load(&home).map_err(|_| host_config_error(&home))?;
+    let adapter = status::RealOpenShell::with_vm("openshell", host_config.vm.clone());
+    let summary = sandbox::start(&home, &adapter, name).map_err(|error| {
+        format!(
+            "Failed to start the sandbox.\nState: {}\nReason: {error}\nFix: run 'ods sandbox show --name {name}' for the recorded instance and inspect the openshell error; if the failure mentions an overlay disk size mismatch, follow the recovery steps in gateway/macos-vm/README.md. The managed record is unchanged.\n",
+            home.join(".local/state/ods/state.yaml").display()
+        )
+    })?;
+
+    Ok(format!(
+        "Sandbox start complete.\nName: {}\nManaged ID: {}\nGateway name: {}\nInstance ID: {}\nPhase: {} -> {}\n",
+        summary.name,
+        summary.managed_id,
+        summary.gateway_name,
+        summary.instance_id,
+        summary.previous_phase,
+        summary.phase,
+    ))
+}
+
 fn run_sandbox_delete(
     name: &str,
     instance_id: &str,
@@ -991,6 +1054,29 @@ mod tests {
         assert_eq!(name, "foo-retired-20261216");
         assert_eq!(instance, "exact-instance-id");
         assert!(!retire_stale_record);
+    }
+
+    #[test]
+    fn stop_and_start_parse_the_exact_name() {
+        let cli = Cli::try_parse_from(["ods", "sandbox", "stop", "--name", "foo"])
+            .expect("stop command should parse");
+        let Command::Sandbox {
+            command: SandboxCommand::Stop { name },
+        } = cli.command
+        else {
+            panic!("expected sandbox stop command");
+        };
+        assert_eq!(name, "foo");
+
+        let cli = Cli::try_parse_from(["ods", "sandbox", "start", "--name", "foo"])
+            .expect("start command should parse");
+        let Command::Sandbox {
+            command: SandboxCommand::Start { name },
+        } = cli.command
+        else {
+            panic!("expected sandbox start command");
+        };
+        assert_eq!(name, "foo");
     }
 
     #[test]

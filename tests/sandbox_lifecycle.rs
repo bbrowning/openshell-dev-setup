@@ -331,6 +331,444 @@ fn delete_requires_the_exact_instance_id_and_only_touches_managed_records() {
 }
 
 #[test]
+fn stop_and_start_roundtrip_for_a_managed_sandbox() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let store = SandboxStateStore::for_home(home.path());
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &host_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+    let managed = || managed_gateway(&template, "foo-instance", "ods-foo");
+    let healthy = || {
+        healthy_adapter(
+            &catalog,
+            &template,
+            &host_config,
+            vec![foreign_sandbox(), managed()],
+        )
+    };
+
+    sandbox::verify(&host_config, home.path(), &healthy(), "foo").expect("verify to complete");
+    let record_before = store
+        .read()
+        .expect("read state")
+        .expect("state")
+        .find_by_name("foo")
+        .expect("record")
+        .clone();
+
+    let adapter = healthy();
+    let summary = sandbox::stop(home.path(), &adapter, "foo").expect("stop managed sandbox");
+    assert_eq!(summary.instance_id, "foo-instance");
+    assert_eq!(summary.previous_phase, "Ready");
+    assert_eq!(summary.phase, "Stopped");
+    assert!(summary.synced);
+    assert_eq!(adapter.guest_sync_calls(), vec!["foo-instance".to_string()]);
+    assert_eq!(adapter.stop_calls(), vec!["foo-instance".to_string()]);
+    assert_eq!(adapter.start_calls(), Vec::<String>::new());
+    assert_eq!(
+        adapter
+            .list_sandboxes()
+            .expect("gateway sandboxes")
+            .iter()
+            .find(|sandbox| sandbox.id == "foo-instance")
+            .expect("managed sandbox present")
+            .phase,
+        "Stopped"
+    );
+
+    let record_after_stop = store
+        .read()
+        .expect("read state")
+        .expect("state")
+        .find_by_name("foo")
+        .expect("record")
+        .clone();
+    assert_eq!(record_after_stop, record_before);
+
+    let mut stopped_gateway = managed_gateway(&template, "foo-instance", "ods-foo");
+    stopped_gateway.phase = "Stopped".to_string();
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![foreign_sandbox(), stopped_gateway],
+    );
+    let summary = sandbox::start(home.path(), &adapter, "foo").expect("start managed sandbox");
+    assert_eq!(summary.previous_phase, "Stopped");
+    assert_eq!(summary.phase, "Ready");
+    assert_eq!(adapter.start_calls(), vec!["foo-instance".to_string()]);
+    assert_eq!(
+        adapter
+            .list_sandboxes()
+            .expect("gateway sandboxes")
+            .iter()
+            .find(|sandbox| sandbox.id == "foo-instance")
+            .expect("managed sandbox present")
+            .phase,
+        "Ready"
+    );
+
+    let state = store.read().expect("read state").expect("state");
+    let record = state.find_by_name("foo").expect("record");
+    assert_eq!(record.transaction_phase, TransactionPhase::Complete);
+    assert_eq!(record.instance_id, "foo-instance");
+
+    drop(fixture);
+}
+
+#[test]
+fn stop_from_error_skips_sync_and_start_recovers() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &host_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+    let healthy = || {
+        healthy_adapter(
+            &catalog,
+            &template,
+            &host_config,
+            vec![
+                foreign_sandbox(),
+                managed_gateway(&template, "foo-instance", "ods-foo"),
+            ],
+        )
+    };
+    sandbox::verify(&host_config, home.path(), &healthy(), "foo").expect("verify to complete");
+
+    let mut error_gateway = managed_gateway(&template, "foo-instance", "ods-foo");
+    error_gateway.phase = "Error".to_string();
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![foreign_sandbox(), error_gateway],
+    );
+    let summary = sandbox::stop(home.path(), &adapter, "foo").expect("stop from Error phase");
+    assert_eq!(summary.previous_phase, "Error");
+    assert_eq!(summary.phase, "Stopped");
+    assert!(!summary.synced);
+    assert_eq!(adapter.guest_sync_calls(), Vec::<String>::new());
+    assert_eq!(adapter.stop_calls(), vec!["foo-instance".to_string()]);
+
+    let mut error_gateway = managed_gateway(&template, "foo-instance", "ods-foo");
+    error_gateway.phase = "Error".to_string();
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![foreign_sandbox(), error_gateway],
+    );
+    let summary = sandbox::start(home.path(), &adapter, "foo").expect("start from Error phase");
+    assert_eq!(summary.previous_phase, "Error");
+    assert_eq!(summary.phase, "Ready");
+    assert_eq!(adapter.start_calls(), vec!["foo-instance".to_string()]);
+
+    drop(fixture);
+}
+
+#[test]
+fn stop_and_start_are_idempotent_noops_in_stable_phases() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &host_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+    let healthy = || {
+        healthy_adapter(
+            &catalog,
+            &template,
+            &host_config,
+            vec![
+                foreign_sandbox(),
+                managed_gateway(&template, "foo-instance", "ods-foo"),
+            ],
+        )
+    };
+    sandbox::verify(&host_config, home.path(), &healthy(), "foo").expect("verify to complete");
+
+    let adapter = healthy();
+    let summary = sandbox::start(home.path(), &adapter, "foo").expect("start on a Ready sandbox");
+    assert_eq!(summary.previous_phase, "Ready");
+    assert_eq!(summary.phase, "Ready");
+    assert_eq!(adapter.start_calls(), Vec::<String>::new());
+
+    let mut stopped_gateway = managed_gateway(&template, "foo-instance", "ods-foo");
+    stopped_gateway.phase = "Stopped".to_string();
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![foreign_sandbox(), stopped_gateway],
+    );
+    let summary = sandbox::stop(home.path(), &adapter, "foo").expect("stop on a Stopped sandbox");
+    assert_eq!(summary.previous_phase, "Stopped");
+    assert_eq!(summary.phase, "Stopped");
+    assert!(!summary.synced);
+    assert_eq!(adapter.guest_sync_calls(), Vec::<String>::new());
+    assert_eq!(adapter.stop_calls(), Vec::<String>::new());
+
+    drop(fixture);
+}
+
+#[test]
+fn stop_and_start_fail_closed_without_a_managed_record() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    let adapter = healthy_adapter(&catalog, &template, &host_config, vec![foreign_sandbox()]);
+    let error = sandbox::stop(home.path(), &adapter, "foo").expect_err("no managed record");
+    assert!(error.to_string().contains("foo"), "{error}");
+    assert_eq!(adapter.stop_calls(), Vec::<String>::new());
+
+    let adapter = healthy_adapter(&catalog, &template, &host_config, vec![foreign_sandbox()]);
+    let error = sandbox::start(home.path(), &adapter, "foo").expect_err("no managed record");
+    assert!(error.to_string().contains("foo"), "{error}");
+    assert_eq!(adapter.start_calls(), Vec::<String>::new());
+
+    let _ = template;
+    drop(fixture);
+}
+
+#[test]
+fn stop_and_start_fail_closed_on_incomplete_transactions() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let store = SandboxStateStore::for_home(home.path());
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &host_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![
+            foreign_sandbox(),
+            managed_gateway(&template, "foo-instance", "ods-foo"),
+        ],
+    );
+    let error =
+        sandbox::stop(home.path(), &adapter, "foo").expect_err("verifying record must fail closed");
+    assert!(
+        error.to_string().contains("incomplete transaction"),
+        "{error}"
+    );
+    assert_eq!(adapter.stop_calls(), Vec::<String>::new());
+
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![
+            foreign_sandbox(),
+            managed_gateway(&template, "foo-instance", "ods-foo"),
+        ],
+    );
+    let error = sandbox::start(home.path(), &adapter, "foo")
+        .expect_err("verifying record must fail closed");
+    assert!(
+        error.to_string().contains("incomplete transaction"),
+        "{error}"
+    );
+    assert_eq!(adapter.start_calls(), Vec::<String>::new());
+
+    let record = store
+        .read()
+        .expect("read state")
+        .expect("state")
+        .find_by_name("foo")
+        .expect("record")
+        .clone();
+    assert_eq!(record.transaction_phase, TransactionPhase::Verifying);
+
+    drop(fixture);
+}
+
+#[test]
+fn stop_and_start_fail_closed_on_gateway_identity_mismatch() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let store = SandboxStateStore::for_home(home.path());
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    create_sandbox(
+        &catalog,
+        home.path(),
+        &host_config,
+        "foo",
+        Some("ods-foo"),
+        "foo-instance",
+        vec![foreign_sandbox()],
+    );
+    let healthy = || {
+        healthy_adapter(
+            &catalog,
+            &template,
+            &host_config,
+            vec![
+                foreign_sandbox(),
+                managed_gateway(&template, "foo-instance", "ods-foo"),
+            ],
+        )
+    };
+    sandbox::verify(&host_config, home.path(), &healthy(), "foo").expect("verify to complete");
+
+    let mut wrong_name = managed_gateway(&template, "foo-instance", "ods-foo");
+    wrong_name.name = "ods-somebody-else".to_string();
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![foreign_sandbox(), wrong_name],
+    );
+    let error = sandbox::stop(home.path(), &adapter, "foo")
+        .expect_err("physical name mismatch must fail closed");
+    assert!(error.to_string().contains("physical name"), "{error}");
+    assert_eq!(adapter.stop_calls(), Vec::<String>::new());
+
+    let mut missing = managed_gateway(&template, "foo-instance", "ods-foo");
+    missing.id = "other-instance".to_string();
+    let adapter = healthy_adapter(
+        &catalog,
+        &template,
+        &host_config,
+        vec![foreign_sandbox(), missing],
+    );
+    let error = sandbox::start(home.path(), &adapter, "foo")
+        .expect_err("missing exact instance must fail closed");
+    assert!(error.to_string().contains("foo-instance"), "{error}");
+    assert_eq!(adapter.start_calls(), Vec::<String>::new());
+
+    let state = store.read().expect("read state").expect("state");
+    assert!(state.find_by_name("foo").is_ok());
+
+    drop(fixture);
+}
+
+#[test]
+fn stop_and_start_target_only_the_named_record() {
+    let fixture = Fixture::new();
+    let home = tempfile::tempdir().expect("home");
+    let catalog = install_fixture(home.path(), &fixture);
+    let host_config = HostConfig::new(LLM_HOST).expect("host config");
+    let store = SandboxStateStore::for_home(home.path());
+    let template = catalog_template(&catalog, TEMPLATE_NAME);
+
+    for (name, gateway_name, instance_id) in [
+        ("foo", "ods-foo", "foo-instance"),
+        ("bar", "ods-bar", "bar-instance"),
+    ] {
+        create_sandbox(
+            &catalog,
+            home.path(),
+            &host_config,
+            name,
+            Some(gateway_name),
+            instance_id,
+            if name == "foo" {
+                vec![foreign_sandbox()]
+            } else {
+                vec![
+                    foreign_sandbox(),
+                    managed_gateway(&template, "foo-instance", "ods-foo"),
+                ]
+            },
+        );
+    }
+    let both = || {
+        healthy_adapter(
+            &catalog,
+            &template,
+            &host_config,
+            vec![
+                foreign_sandbox(),
+                managed_gateway(&template, "foo-instance", "ods-foo"),
+                managed_gateway(&template, "bar-instance", "ods-bar"),
+            ],
+        )
+    };
+    sandbox::verify(&host_config, home.path(), &both(), "foo").expect("verify foo");
+    sandbox::verify(&host_config, home.path(), &both(), "bar").expect("verify bar");
+
+    let adapter = both();
+    let summary = sandbox::stop(home.path(), &adapter, "foo").expect("stop foo only");
+    assert_eq!(summary.instance_id, "foo-instance");
+    assert_eq!(adapter.stop_calls(), vec!["foo-instance".to_string()]);
+    assert_eq!(adapter.guest_sync_calls(), vec!["foo-instance".to_string()]);
+
+    let sandboxes = adapter.list_sandboxes().expect("gateway sandboxes");
+    assert_eq!(
+        sandboxes
+            .iter()
+            .find(|sandbox| sandbox.id == "bar-instance")
+            .expect("bar present")
+            .phase,
+        "Ready"
+    );
+    assert_eq!(
+        sandboxes
+            .iter()
+            .find(|sandbox| sandbox.id == FOREIGN_INSTANCE_ID)
+            .expect("foreign present")
+            .phase,
+        "Ready"
+    );
+
+    let state = store.read().expect("read state").expect("state");
+    assert!(state.find_by_name("foo").is_ok());
+    assert!(state.find_by_name("bar").is_ok());
+
+    drop(fixture);
+}
+
+#[test]
 fn verify_fails_closed_with_install_instruction_when_catalog_is_missing() {
     let fixture = Fixture::new();
     let home = tempfile::tempdir().expect("home");

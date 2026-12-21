@@ -521,6 +521,7 @@ pub trait OpenShellAdapter {
     ) -> Result<(), StatusError>;
     fn sync_guest(&self, instance_id: &str) -> Result<(), StatusError>;
     fn stop_sandbox(&self, instance_id: &str) -> Result<(), StatusError>;
+    fn start_sandbox(&self, instance_id: &str) -> Result<(), StatusError>;
     fn delete_sandbox(&self, instance_id: &str) -> Result<(), StatusError>;
     fn stream_guest_backup(
         &self,
@@ -967,6 +968,7 @@ pub struct MockOpenShell {
     tar_failure: Rc<RefCell<bool>>,
     guest_sync_calls: Rc<RefCell<Vec<String>>>,
     stop_calls: Rc<RefCell<Vec<String>>>,
+    start_calls: Rc<RefCell<Vec<String>>>,
     delete_calls: Rc<RefCell<Vec<String>>>,
     tool_versions: Option<String>,
 }
@@ -1027,6 +1029,7 @@ impl MockOpenShell {
             tar_failure: Rc::new(RefCell::new(false)),
             guest_sync_calls: Rc::new(RefCell::new(Vec::new())),
             stop_calls: Rc::new(RefCell::new(Vec::new())),
+            start_calls: Rc::new(RefCell::new(Vec::new())),
             delete_calls: Rc::new(RefCell::new(Vec::new())),
             tool_versions: None,
         })
@@ -1134,6 +1137,10 @@ impl MockOpenShell {
 
     pub fn stop_calls(&self) -> Vec<String> {
         self.stop_calls.borrow().clone()
+    }
+
+    pub fn start_calls(&self) -> Vec<String> {
+        self.start_calls.borrow().clone()
     }
 
     pub fn delete_calls(&self) -> Vec<String> {
@@ -1389,7 +1396,7 @@ impl OpenShellAdapter for MockOpenShell {
                 "gateway does not report exactly one sandbox with ID '{instance_id}'"
             ));
         }
-        if matching[0].phase != "Ready" {
+        if !matches!(matching[0].phase.as_str(), "Ready" | "Error") {
             return invalid(format!(
                 "sandbox '{instance_id}' has unsupported phase '{}'",
                 matching[0].phase
@@ -1401,6 +1408,35 @@ impl OpenShellAdapter for MockOpenShell {
             .expect("matched sandbox is present");
         sandbox.phase = "Stopped".to_string();
         self.stop_calls.borrow_mut().push(instance_id.to_string());
+        Ok(())
+    }
+
+    fn start_sandbox(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot start an unsafe sandbox instance ID");
+        }
+        let mut sandboxes = self.sandboxes.borrow_mut();
+        let matching = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matching.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        if !matches!(matching[0].phase.as_str(), "Stopped" | "Error") {
+            return invalid(format!(
+                "sandbox '{instance_id}' has unsupported phase '{}'",
+                matching[0].phase
+            ));
+        }
+        let sandbox = sandboxes
+            .iter_mut()
+            .find(|sandbox| sandbox.id == instance_id)
+            .expect("matched sandbox is present");
+        sandbox.phase = "Ready".to_string();
+        self.start_calls.borrow_mut().push(instance_id.to_string());
         Ok(())
     }
 
@@ -1844,7 +1880,7 @@ impl RealOpenShell {
         instance_id: &str,
         name: &str,
         providers: &[String],
-        phase: &str,
+        expected_phases: &[&str],
     ) -> Result<GatewaySandbox, StatusError> {
         let sandboxes = self.list_sandboxes()?;
         let matches = sandboxes
@@ -1867,10 +1903,14 @@ impl RealOpenShell {
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
-        if sandbox.name != name || sandbox.phase != phase || actual_providers != expected_providers
+        if sandbox.name != name
+            || !expected_phases.contains(&sandbox.phase.as_str())
+            || actual_providers != expected_providers
         {
             return invalid(format!(
-                "sandbox '{instance_id}' changed name, phase, or provider set before the planned command"
+                "sandbox '{instance_id}' changed name, phase, or provider set before the planned command (expected phase one of {{{}}}, found '{}')",
+                expected_phases.join(", "),
+                sandbox.phase
             ));
         }
 
@@ -1886,7 +1926,7 @@ impl RealOpenShell {
         expected_phase_before: &str,
         expected_phase_after: Option<&str>,
     ) -> Result<ExecutionOutcome, crate::execution::ExecutionError> {
-        self.require_exact_sandbox(instance_id, name, providers, expected_phase_before)
+        self.require_exact_sandbox(instance_id, name, providers, &[expected_phase_before])
             .map_err(|error| crate::execution::ExecutionError::Validation {
                 message: error.to_string(),
             })?;
@@ -1903,7 +1943,7 @@ impl RealOpenShell {
 
         match expected_phase_after {
             Some(phase) => {
-                self.require_exact_sandbox(instance_id, name, providers, phase)
+                self.require_exact_sandbox(instance_id, name, providers, &[phase])
                     .map_err(|error| crate::execution::ExecutionError::Validation {
                         message: error.to_string(),
                     })?;
@@ -2572,9 +2612,31 @@ impl OpenShellAdapter for RealOpenShell {
         }
         let name = matches[0].name.clone();
         let providers = matches[0].attached_providers.clone();
-        self.require_exact_sandbox(instance_id, &name, &providers, "Ready")?;
+        self.require_exact_sandbox(instance_id, &name, &providers, &["Ready", "Error"])?;
         self.run(&["sandbox".to_string(), "stop".to_string(), name.clone()])?;
-        self.require_exact_sandbox(instance_id, &name, &providers, "Stopped")?;
+        self.require_exact_sandbox(instance_id, &name, &providers, &["Stopped"])?;
+        Ok(())
+    }
+
+    fn start_sandbox(&self, instance_id: &str) -> Result<(), StatusError> {
+        if !is_safe_sandbox_id(instance_id) {
+            return invalid("cannot start an unsafe sandbox instance ID");
+        }
+        let sandboxes = self.list_sandboxes()?;
+        let matches = sandboxes
+            .iter()
+            .filter(|sandbox| sandbox.id == instance_id)
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return invalid(format!(
+                "gateway does not report exactly one sandbox with ID '{instance_id}'"
+            ));
+        }
+        let name = matches[0].name.clone();
+        let providers = matches[0].attached_providers.clone();
+        self.require_exact_sandbox(instance_id, &name, &providers, &["Stopped", "Error"])?;
+        self.run(&["sandbox".to_string(), "start".to_string(), name.clone()])?;
+        self.require_exact_sandbox(instance_id, &name, &providers, &["Ready"])?;
         Ok(())
     }
 
@@ -2594,7 +2656,7 @@ impl OpenShellAdapter for RealOpenShell {
         }
         let name = matches[0].name.clone();
         let providers = matches[0].attached_providers.clone();
-        self.require_exact_sandbox(instance_id, &name, &providers, "Stopped")?;
+        self.require_exact_sandbox(instance_id, &name, &providers, &["Stopped"])?;
         self.run(&["sandbox".to_string(), "delete".to_string(), name])?;
         let after = self.read_sandbox_summaries()?;
         if after.iter().any(|sandbox| sandbox.id == instance_id) {

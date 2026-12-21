@@ -1756,6 +1756,133 @@ pub fn delete(
     })
 }
 
+/// Stop or start one ODS-managed sandbox without touching its state record.
+///
+/// The logical name resolves to exactly one managed record; the recorded exact
+/// instance ID is revalidated at the gateway before and after any gateway
+/// mutation. Host state is never modified. Foreign sandboxes are never
+/// selected, and a managed record whose transaction is incomplete fails
+/// closed. Stopping a `Ready` sandbox syncs the guest first; stopping an
+/// `Error` sandbox skips the sync because the guest may be unreachable. Both
+/// commands are idempotent: repeating them reports the already-stable phase
+/// without mutating anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SandboxPowerSummary {
+    pub name: String,
+    pub managed_id: String,
+    pub gateway_name: String,
+    pub instance_id: String,
+    pub previous_phase: String,
+    pub phase: String,
+    pub synced: bool,
+}
+
+fn resolve_managed_power_target(
+    store: &SandboxStateStore,
+    adapter: &dyn OpenShellAdapter,
+    name: &str,
+    action: &str,
+) -> Result<(SandboxRecord, GatewaySandbox), SandboxError> {
+    let state = store.read()?.ok_or_else(|| SandboxError::NameNotFound {
+        name: name.to_string(),
+    })?;
+    let record = state.find_by_name(name)?.clone();
+    if record.provenance != Provenance::OdsCreated {
+        return invalid_lifecycle(format!(
+            "sandbox '{name}' was not created by ods; foreign sandboxes cannot be {action}"
+        ));
+    }
+    if record.transaction_phase != TransactionPhase::Complete {
+        return invalid_lifecycle(format!(
+            "sandbox '{name}' is in an incomplete transaction phase"
+        ));
+    }
+    let summaries = adapter.list_sandboxes()?;
+    validate_gateway_summaries(&summaries)?;
+    let summary = exact_gateway(&summaries, &record.instance_id, &record.gateway_name)?;
+    Ok((record, summary.clone()))
+}
+
+/// Stop one ODS-managed sandbox.
+///
+/// A `Ready` sandbox is synced and then stopped; an `Error` sandbox is
+/// stopped without a sync. An already-`Stopped` sandbox is a no-op that only
+/// revalidates the exact gateway identity. The managed record is unchanged.
+pub fn stop(
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    name: &str,
+) -> Result<SandboxPowerSummary, SandboxError> {
+    let store = SandboxStateStore::for_home(home);
+    let _guard = store.inner.try_acquire_mutation_lock()?;
+    let (record, summary) = resolve_managed_power_target(&store, adapter, name, "stopped")?;
+    let previous_phase = summary.phase.clone();
+    let synced = match previous_phase.as_str() {
+        "Ready" => {
+            adapter.sync_guest(&record.instance_id)?;
+            adapter.stop_sandbox(&record.instance_id)?;
+            true
+        }
+        "Error" => {
+            adapter.stop_sandbox(&record.instance_id)?;
+            false
+        }
+        "Stopped" => false,
+        other => {
+            return invalid_lifecycle(format!(
+                "gateway instance '{}' has unsupported phase '{other}'",
+                record.instance_id
+            ));
+        }
+    };
+    Ok(SandboxPowerSummary {
+        name: record.name,
+        managed_id: record.managed_id,
+        gateway_name: record.gateway_name,
+        instance_id: record.instance_id,
+        previous_phase,
+        phase: "Stopped".to_string(),
+        synced,
+    })
+}
+
+/// Start one ODS-managed sandbox.
+///
+/// A `Stopped` or `Error` sandbox is started and must report `Ready`
+/// afterwards. An already-`Ready` sandbox is a no-op that only revalidates
+/// the exact gateway identity. The managed record is unchanged.
+pub fn start(
+    home: &Path,
+    adapter: &dyn OpenShellAdapter,
+    name: &str,
+) -> Result<SandboxPowerSummary, SandboxError> {
+    let store = SandboxStateStore::for_home(home);
+    let _guard = store.inner.try_acquire_mutation_lock()?;
+    let (record, summary) = resolve_managed_power_target(&store, adapter, name, "started")?;
+    let previous_phase = summary.phase.clone();
+    match previous_phase.as_str() {
+        "Ready" => {}
+        "Stopped" | "Error" => {
+            adapter.start_sandbox(&record.instance_id)?;
+        }
+        other => {
+            return invalid_lifecycle(format!(
+                "gateway instance '{}' has unsupported phase '{other}'",
+                record.instance_id
+            ));
+        }
+    }
+    Ok(SandboxPowerSummary {
+        name: record.name,
+        managed_id: record.managed_id,
+        gateway_name: record.gateway_name,
+        instance_id: record.instance_id,
+        previous_phase,
+        phase: "Ready".to_string(),
+        synced: false,
+    })
+}
+
 #[derive(Serialize)]
 struct SandboxReconciliationPlanHashInput<'a> {
     schema_version: u32,

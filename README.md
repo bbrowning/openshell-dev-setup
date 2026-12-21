@@ -72,7 +72,7 @@ The base image is built by CI in [`openshell-sandbox-catalog`](https://github.co
 
 ### 3. Backups, restore, and retirement
 
-`ods sandbox backup` creates a target-independent backup of any exact source (managed or foreign). Restore is plan-hash-gated: `ods sandbox preflight` reviews a backup against the exact managed target and prints the plan hash; `ods sandbox restore --backup <backup-id> --target-name <name> --plan-hash <hash>` executes it. `ods sandbox delete --name <name> --instance <exact-instance-id>` retires a managed sandbox. See [`docs/ods.md`](docs/ods.md) for the full contracts.
+`ods sandbox backup` creates a target-independent backup of any exact source (managed or foreign). Restore is plan-hash-gated: `ods sandbox preflight` reviews a backup against the exact managed target and prints the plan hash; `ods sandbox restore --backup <backup-id> --target-name <name> --plan-hash <hash>` executes it. `ods sandbox delete --name <name> --instance <exact-instance-id>` retires a managed sandbox. `ods sandbox stop --name <name>` and `ods sandbox start --name <name>` reboot a managed sandbox (exact-instance revalidated, no state change). See [`docs/ods.md`](docs/ods.md) for the full contracts.
 
 ## Further Reading
 
