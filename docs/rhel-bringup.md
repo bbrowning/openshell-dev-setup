@@ -175,10 +175,13 @@ acceptance-criterion delta until the RHEL binary is refreshed.
 `policies/{base,tier1}.yaml` pinned `process.run_as_user: sandbox`, but the
 pinned base image ships no `sandbox` account (MicroVM creates it at runtime;
 Docker/Podman otherwise default to numeric 1000). The Podman driver refused the
-named selector. Fixed in the catalog (commit `d9cbc98`): numeric `1000` /
-`1000` in both policies; semantic hashes re-pinned in `ods.lock.yaml`; catalog
-digest is now
-`sha256:39792360c4afac77ae43ca3c616654ba962e126e6b0cfad8e1d67147a55aef46`.
+named selector. Fixed in the catalog (commit `0d70df4`): selectors are now the
+quoted strings `"1000"` / `"1000"` (unquoted YAML ints fail OpenShell policy
+decode; reviewer-verified lint guidance), semantic hashes re-pinned in
+`ods.lock.yaml`; catalog digest is now
+`sha256:fb8d717d20de91ca8e0181cea32c767a7cbbf438a320e7b595459865b3606d8c`.
+`ods catalog validate` only hashes policies — it does not schema-check them;
+consider wiring `openshell policy lint` into catalog CI before tagging v1.0.2.
 Committed locally; the RHEL reinstall needs the new ref after push.
 
 ## Build artifacts (2026-12-21, this builder)
